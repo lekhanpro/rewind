@@ -16,6 +16,9 @@ pub type StepId = u32;
 /// One continuous line of work by the model. A race has several at once.
 pub type RunId = u32;
 
+/// One set of file changes. Separate from steps because a layer opens before its step has a number.
+pub type LayerId = u32;
+
 pub const ROOT: StepId = 0;
 
 // ---------------------------------------------------------------- conversation
@@ -110,6 +113,8 @@ pub struct Step {
     pub title: String,
     /// What this step adds to the conversation.
     pub messages: Vec<Message>,
+    /// Where the files of this step live. None when it could not have changed any (root and user steps).
+    pub layer: Option<LayerId>,
     pub changes: Vec<Change>,
     pub usage: Usage,
     /// Milliseconds since the Unix epoch.
@@ -140,6 +145,13 @@ impl Tree {
     }
     pub fn children(&self, id: StepId) -> impl Iterator<Item = &Step> {
         self.steps.iter().filter(move |s| s.parent == Some(id))
+    }
+    /// The layers that make up the files at `id`, root first.
+    pub fn layers(&self, id: StepId) -> Vec<LayerId> {
+        self.path(id)
+            .into_iter()
+            .filter_map(|s| self.steps[s as usize].layer)
+            .collect()
     }
     pub fn conversation(&self, id: StepId) -> Vec<Message> {
         self.path(id)
@@ -214,7 +226,7 @@ pub struct ExecResult {
     pub timed_out: bool,
 }
 
-/// What applying a step to the real folder would do.
+/// What applying a layer to the real folder would do.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ApplyPlan {
     pub changes: Vec<Change>,
@@ -228,32 +240,32 @@ pub struct ApplyPlan {
 /// escapes it, by `..`, an absolute path or a symlink, is an error.
 #[async_trait]
 pub trait Files: Send + Sync {
-    /// Start a writable layer on top of the layers of `parents` (root first). The layer belongs to `step`
-    /// but is not part of history until `commit`.
-    async fn begin(&self, step: StepId, parents: &[StepId]) -> anyhow::Result<()>;
-    /// Run a shell command inside the open layer of `step`. Output arrives on `out` as it is produced.
+    /// Start a writable layer on top of the layers of `parents` (root first). The engine picks the id, never reuses
+    /// one, and records it on the step once the layer is committed.
+    async fn begin(&self, layer: LayerId, parents: &[LayerId]) -> anyhow::Result<()>;
+    /// Run a shell command inside the open `layer`. Output arrives on `out` as it is produced.
     async fn exec(
         &self,
-        step: StepId,
+        layer: LayerId,
         cmd: Exec,
         out: mpsc::Sender<(Stream, String)>,
         cancel: CancellationToken,
     ) -> anyhow::Result<ExecResult>;
-    /// Reads as seen from `step`, open or committed. None when missing.
-    async fn read(&self, step: StepId, path: &str) -> anyhow::Result<Option<Vec<u8>>>;
-    /// Write a whole file into the open layer of `step`, creating folders.
-    async fn write(&self, step: StepId, path: &str, data: &[u8]) -> anyhow::Result<()>;
-    /// Close the layer and list what changed against the parent step. `.git` and ignored files are kept in the
+    /// Reads as seen from `layer`, open or committed. None when missing.
+    async fn read(&self, layer: LayerId, path: &str) -> anyhow::Result<Option<Vec<u8>>>;
+    /// Write a whole file into the open `layer`, creating folders.
+    async fn write(&self, layer: LayerId, path: &str, data: &[u8]) -> anyhow::Result<()>;
+    /// Close the layer and list what changed against its parents. `.git` and ignored files are kept in the
     /// layer but not listed.
-    async fn commit(&self, step: StepId) -> anyhow::Result<Vec<Change>>;
+    async fn commit(&self, layer: LayerId) -> anyhow::Result<Vec<Change>>;
     /// Give up on an open layer. Its files are left for the next cleanup.
-    async fn abandon(&self, step: StepId) -> anyhow::Result<()>;
-    /// Unified diff for one step against its parent, or against the untouched project when `whole`.
-    async fn diff(&self, step: StepId, whole: bool) -> anyhow::Result<String>;
-    async fn plan_apply(&self, step: StepId) -> anyhow::Result<ApplyPlan>;
-    /// Copy the files of `step` into the real project, keeping a backup. Refuses when there are conflicts.
+    async fn abandon(&self, layer: LayerId) -> anyhow::Result<()>;
+    /// Unified diff for one layer against its parents, or against the untouched project when `whole`.
+    async fn diff(&self, layer: LayerId, whole: bool) -> anyhow::Result<String>;
+    async fn plan_apply(&self, layer: LayerId) -> anyhow::Result<ApplyPlan>;
+    /// Copy the files as seen from `layer` into the real project, keeping a backup. Refuses when there are conflicts.
     /// Returns an id for `unapply`.
-    async fn apply(&self, step: StepId) -> anyhow::Result<String>;
+    async fn apply(&self, layer: LayerId) -> anyhow::Result<String>;
     /// Put back what the last apply overwrote. Refuses if those files changed again since.
     async fn unapply(&self, id: &str) -> anyhow::Result<()>;
 }

@@ -184,6 +184,7 @@ fn messages(history: &[Message], strip_before: usize) -> Vec<Value> {
         |text: &str| (!text.trim().is_empty()).then(|| json!({"type": "text", "text": text}));
     for (i, message) in history.iter().enumerate() {
         match message {
+            Message::Files { .. } => {}
             Message::User { text } => {
                 let block = text_block(text).or_else(|| text_block("(empty message)"));
                 push("user", block.into_iter().collect());

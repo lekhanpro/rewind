@@ -445,7 +445,9 @@ impl Http {
                 let mut deltas = vec![];
                 let flow = decoder.event(&event, &mut deltas);
                 for delta in deltas {
-                    let (Delta::Text(text) | Delta::Thinking(text)) = &delta;
+                    let (Delta::Text(text) | Delta::Thinking(text)) = &delta else {
+                        continue;
+                    };
                     if !text.is_empty() {
                         *sent = true;
                         // Nobody listening is fine: the full reply is still returned.

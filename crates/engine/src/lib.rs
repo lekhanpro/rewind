@@ -325,6 +325,7 @@ impl Engine {
     fn command(self: &Arc<Self>, command: Command, jobs: &mut JoinSet<()>) {
         let engine = self.clone();
         match command {
+            Command::RetryNow { .. } => lock(&self.model).model.hurry(),
             Command::Prompt { at, text } => {
                 self.begin(jobs, at, text.into(), None, VecDeque::new());
             }

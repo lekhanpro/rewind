@@ -146,6 +146,7 @@ struct Rules<'a> {
 /// `strip` leaves out the reasoning of a reply.
 fn message(message: &Message, rules: &Rules, strip: bool) -> Option<Value> {
     Some(match message {
+        Message::Files { .. } => return None,
         Message::User { text } => json!({"role": "user", "content": text}),
         Message::Tool {
             call_id,

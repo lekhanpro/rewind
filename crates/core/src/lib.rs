@@ -36,11 +36,27 @@ pub enum Message {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         opaque: Option<Value>,
     },
+    /// Pictures and documents for the model to look at. Always follows a user message or the tool results it
+    /// belongs to; providers put it into the same turn.
+    Files {
+        files: Vec<Media>,
+    },
     Tool {
         call_id: String,
         output: String,
         ok: bool,
     },
+}
+
+/// A picture or document, kept next to the session so the tree stays small.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Media {
+    /// As the user or model named it.
+    pub name: String,
+    /// "image/png", "image/jpeg", "image/webp", "image/gif" or "application/pdf".
+    pub mime: String,
+    /// The stored copy. Named by content, never changed.
+    pub path: PathBuf,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -176,6 +192,11 @@ pub struct Request {
 pub enum Delta {
     Text(String),
     Thinking(String),
+    /// The server asked for patience. Nothing is lost; the provider goes on by itself, or at once on `hurry`.
+    Wait {
+        seconds: u64,
+        reason: String,
+    },
 }
 
 #[derive(Clone, Debug, Default)]
@@ -192,6 +213,8 @@ pub struct Reply {
 pub trait Provider: Send + Sync {
     /// Shown in the interface, such as "claude-opus-5-6".
     fn name(&self) -> String;
+    /// End any wait for a rate limit or a broken connection now.
+    fn hurry(&self) {}
     /// Streams deltas as they come and returns the full reply. Retries temporary failures itself, but never after
     /// it has sent a delta. Returns promptly with an error once `cancel` fires.
     async fn reply(
@@ -230,10 +253,13 @@ pub struct ExecResult {
 /// What applying a layer to the real folder would do.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ApplyPlan {
+    /// A path that ends in a slash is a folder. Those are listed only when they are empty; others come and go with
+    /// their files.
     pub changes: Vec<Change>,
     /// Files the user changed since the agent first touched them. Applying is refused while there are any.
     pub conflicts: Vec<PathBuf>,
-    /// Changes left out on purpose, with the reason: .git, ignored build output, links that leave the folder.
+    /// Changes left out on purpose, with the reason: .git, ignored build output, links that leave the folder, new
+    /// permissions of a folder.
     pub skipped: Vec<(PathBuf, String)>,
 }
 
@@ -243,6 +269,9 @@ pub struct ApplyPlan {
 pub trait Files: Send + Sync {
     /// Start a writable layer on top of the layers of `parents` (root first). The engine picks the id, never reuses
     /// one, and records it on the step once the layer is committed.
+    ///
+    /// Without parents a layer shows the project as it was when the session began, also after an apply: what applies
+    /// have changed is seen as it was before the first of them. Only what the user changes elsewhere shows through.
     async fn begin(&self, layer: LayerId, parents: &[LayerId]) -> anyhow::Result<()>;
     /// Run a shell command inside the open `layer`. Output arrives on `out` as it is produced.
     async fn exec(
@@ -420,6 +449,17 @@ pub enum Event {
         step: Option<StepId>,
         note: String,
     },
+    /// The run waits for the model's server until `until` (milliseconds since the epoch). RetryNow ends it.
+    Waiting {
+        run: RunId,
+        until: u64,
+        reason: String,
+    },
+    /// What the language server or checker says about the files of a step. Empty means they are clean.
+    Diagnostics {
+        step: StepId,
+        items: Vec<Diagnostic>,
+    },
     /// Text to show the user that is not from the model, such as the answer to `Action`.
     Notice {
         title: String,
@@ -499,6 +539,10 @@ pub enum Command {
     Compact {
         at: StepId,
     },
+    /// Stop waiting for the server and try again.
+    RetryNow {
+        run: RunId,
+    },
     /// Run a check on one step's files without changing anything.
     Check {
         step: StepId,
@@ -518,6 +562,27 @@ pub enum Command {
         id: String,
     },
     Quit,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Severity {
+    Error,
+    Warning,
+    Hint,
+}
+
+/// One finding of a language server or checker.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Diagnostic {
+    pub path: PathBuf,
+    /// 1-based.
+    pub line: u32,
+    pub column: u32,
+    pub severity: Severity,
+    pub message: String,
+    /// Such as "rustc" or "pyright".
+    pub source: String,
 }
 
 /// Something the user can start by typing a slash.

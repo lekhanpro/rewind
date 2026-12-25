@@ -87,6 +87,7 @@ fn write(out: &mut String, part: &Part, each: usize) {
         match m {
             // What the user said matters most.
             Message::User { text } => add("User", text),
+            Message::Files { files } => files.iter().for_each(|f| add("Attached", &f.name)),
             Message::Assistant { text, calls, .. } => {
                 add("Agent", text);
                 for c in calls {
@@ -121,7 +122,7 @@ pub fn outline(before: Option<&Note>, parts: &[Part], max: usize) -> String {
                         ));
                     }
                 }
-                Message::Tool { .. } => {}
+                Message::Tool { .. } | Message::Files { .. } => {}
             }
         }
         if !part.changed.is_empty() {

@@ -113,6 +113,7 @@ fn call_id(id: &str) -> &str {
 
 fn push(input: &mut Vec<Value>, message: &Message, source: &str, strip: bool) {
     match message {
+        Message::Files { .. } => {}
         Message::User { text } => input.push(json!({"role": "user", "content": text})),
         Message::Tool {
             call_id: id,

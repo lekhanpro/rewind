@@ -219,6 +219,8 @@ pub fn shortened(mut message: Message) -> Message {
 pub fn tokens(message: &Message) -> usize {
     let bytes = match message {
         Message::User { text } => text.len(),
+        // Providers count a picture as roughly 1,500 tokens.
+        Message::Files { files } => files.len() * 4_500,
         Message::Tool { output, .. } => output.len(),
         Message::Assistant {
             text,

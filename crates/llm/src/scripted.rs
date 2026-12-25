@@ -191,6 +191,7 @@ pub fn replies_since_user(messages: &[Message]) -> usize {
 
 fn length(m: &Message) -> usize {
     match m {
+        Message::Files { .. } => 0,
         Message::User { text } => text.len(),
         Message::Assistant { text, calls, .. } => {
             text.len()

@@ -613,6 +613,11 @@ impl Run {
         let reply = self.model.reply(request, tx, self.cancel.clone());
         let reply = pump(reply, rx, |delta| {
             self.engine.emit(match delta {
+                Delta::Wait { seconds, reason } => Event::Waiting {
+                    run,
+                    until: now_ms() + seconds * 1000,
+                    reason,
+                },
                 Delta::Text(text) => {
                     self.unsaved.push_str(&text);
                     Event::Text { run, text }

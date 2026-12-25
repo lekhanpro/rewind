@@ -140,7 +140,7 @@ impl Engine {
         for id in path.iter().filter(|id| from.is_none_or(|f| **id > f)) {
             for m in session.tree.get(*id).map_or(&[][..], |s| &s.messages) {
                 *match m {
-                    Message::User { .. } => &mut said,
+                    Message::User { .. } | Message::Files { .. } => &mut said,
                     Message::Assistant { .. } => &mut replies,
                     Message::Tool { .. } => &mut results,
                 } += context::tokens(m);

@@ -1,1 +1,22 @@
-{"title": "TTL cache under load", "language": "go", "kind": "race", "needs": ["go", "gcc"], "check": ["go", "test", "-race", "-count=1", "-timeout=20s", "."]}
+{
+  "title": "TTL cache under load",
+  "language": "go",
+  "kind": "race",
+  "needs": [
+    "go",
+    "gcc"
+  ],
+  "check": [
+    "go",
+    "test",
+    "-race",
+    "-count=1",
+    "-timeout=20s",
+    "."
+  ],
+  "example": [
+    "bash",
+    "-c",
+    "f=example_test.go; trap 'rm -f $f' EXIT; cat >$f <<'E'\npackage cache\nimport \"testing\"\nimport \"time\"\nfunc TestExample(t *testing.T) { c := New(time.Hour, time.Hour); c.Close(); c.Close(); done := make(chan bool); for range 4 { go func() { for range 20000 { c.Set(\"a\", \"b\"); c.Get(\"a\") }; done <- true }() }; for range 4 { <-done } }\nE\ngo test -count=1 -timeout=20s -run TestExample ."
+  ]
+}

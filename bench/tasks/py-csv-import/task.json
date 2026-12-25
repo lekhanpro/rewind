@@ -1,1 +1,17 @@
-{"title": "Customer CSV import", "language": "python", "kind": "encoding", "needs": ["python3"], "check": ["python3", "check_import.py"]}
+{
+  "title": "Customer CSV import",
+  "language": "python",
+  "kind": "encoding",
+  "needs": [
+    "python3"
+  ],
+  "check": [
+    "python3",
+    "check_import.py"
+  ],
+  "example": [
+    "python3",
+    "-c",
+    "import tempfile; from importer import *; f = tempfile.NamedTemporaryFile(); f.write(b'\\xef\\xbb\\xbfemail,address\\na@x.org,\"1 Main St\\nTown\"\\n'); f.flush(); r = load_customers(f.name); assert r == [{'email': 'a@x.org', 'address': '1 Main St\\nTown'}], r"
+  ]
+}

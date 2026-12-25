@@ -2,7 +2,7 @@
 //! Usage: undo-probe PROJECT DATA, then one JSON request per line on standard input and one answer per line back.
 
 use anyhow::{Context, Result};
-use rw_core::{CancellationToken, Exec, Files, LayerId};
+use rw_core::{CancellationToken, Exec, Files, LayerId, Stream};
 use rw_layers::{Layers, Options};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -25,7 +25,7 @@ async fn answer(files: &Layers, op: Op) -> Result<Value> {
         Op::Exec { parents, command, keep } => {
             let layer = files.next_layer()?;
             files.begin(layer, &parents).await?;
-            let (tx, mut rx) = mpsc::channel(64);
+            let (tx, mut rx) = mpsc::channel::<(Stream, String)>(64);
             let read = tokio::spawn(async move {
                 let mut out = String::new();
                 while let Some((_, text)) = rx.recv().await {
@@ -61,7 +61,7 @@ async fn main() -> Result<()> {
     };
     let files = Layers::open(Path::new(project), Path::new(data), Options::default()).context("cannot open the session")?;
     for line in std::io::stdin().lock().lines() {
-        let result = match serde_json::from_str(&line?) {
+        let result = match serde_json::from_str::<Op>(&line?) {
             Ok(op) => answer(&files, op).await,
             Err(e) => Err(e.into()),
         };

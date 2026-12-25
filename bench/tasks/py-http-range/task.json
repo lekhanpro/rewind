@@ -1,1 +1,17 @@
-{"title": "HTTP byte ranges", "language": "python", "kind": "off-by-one", "needs": ["python3"], "check": ["python3", "check_range.py"]}
+{
+  "title": "HTTP byte ranges",
+  "language": "python",
+  "kind": "off-by-one",
+  "needs": [
+    "python3"
+  ],
+  "check": [
+    "python3",
+    "check_range.py"
+  ],
+  "example": [
+    "python3",
+    "-c",
+    "from ranges import *; assert parse_range('bytes=0-99', 1000) == (0, 100); assert parse_range('bytes=-500', 1000) == (500, 1000)"
+  ]
+}

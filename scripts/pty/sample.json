@@ -6,7 +6,7 @@
   "stream": [{"type": "go"}, {"wait": "working"}],
   "finished": [{"wait": "done"}],
   "quit": [{"key": "ctrl+c"}],
-  "panic": {"steps": [{"key": "!"}], "says": "sample panicked"},
+  "panic": [{"where": "on a key", "steps": [{"key": "!"}], "says": "sample panicked"}],
   "idle_seconds": 4,
   "steps": [
     {"wait": "ready"},

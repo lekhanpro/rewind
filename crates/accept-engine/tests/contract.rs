@@ -582,32 +582,48 @@ async fn a_panicking_model_fails_its_run_only() {
 
 #[tokio::test]
 async fn long_conversations_are_shortened_but_stay_valid() {
-    let model = Model::new(|s| {
-        if s.turn() < 30 {
-            vec![bash("flood 200")]
-        } else {
-            vec![Act::text("ok")]
+    // The engine may ask for a summary, without tools. The run must survive any answer to that.
+    let answers = [
+        vec![Act::text("NOTE: the user said REMEMBER THIS")],
+        vec![Act::Fail("no summaries today")],
+        vec![],
+    ];
+    for summary in answers {
+        let good = matches!(summary[..], [Act::Text(_)]);
+        let turns = std::sync::atomic::AtomicU32::new(0);
+        let model = Model::new(move |s| {
+            if s.tools.is_empty() {
+                summary.clone()
+            } else if turns.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 60 {
+                vec![bash("flood 200")]
+            } else {
+                vec![Act::text("ok")]
+            }
+        });
+        let mut r = Rig::with(rig::base_files(), model, |o| o.context_tokens = 12_000).await;
+        let last = r.ask(ROOT, "REMEMBER THIS").await;
+        let seen = r.model.seen();
+        let request = &seen.last().unwrap().messages;
+        let json = |m: &[Message]| serde_json::to_string(m).unwrap();
+        let whole = r
+            .check
+            .tree
+            .conversation(r.check.tree.get(last).unwrap().parent.unwrap());
+        assert_eq!(whole.len(), 121, "the tree keeps everything");
+        for s in &seen {
+            // Four bytes a token is generous for this text.
+            let size = json(&s.messages).len();
+            assert!(size < 12_000 * 4, "request {} has {size} bytes", s.n);
         }
-    });
-    let mut r = Rig::with(rig::base_files(), model, |o| o.context_tokens = 12_000).await;
-    let last = r.ask(ROOT, "REMEMBER THIS").await;
-    let seen = r.model.seen();
-    let request = &seen.last().unwrap().messages;
-    let size = |m: &[Message]| serde_json::to_string(m).unwrap().len();
-    let whole = r
-        .check
-        .tree
-        .conversation(r.check.tree.get(last).unwrap().parent.unwrap());
-    assert_eq!(request.len(), whole.len());
-    assert!(
-        size(request) < size(&whole) / 2,
-        "{} of {}",
-        size(request),
-        size(&whole)
-    );
-    assert_eq!(request[0], whole[0], "what the user said stays");
-    assert_eq!(request.last(), whole.last(), "the newest result stays");
-    r.quit().await;
+        assert_eq!(request.last(), whole.last(), "the newest result stays");
+        if good {
+            assert!(
+                json(request).contains("REMEMBER THIS"),
+                "what the user said is lost"
+            );
+        }
+        r.quit().await;
+    }
 }
 
 // ---------------------------------------------------------------- tree

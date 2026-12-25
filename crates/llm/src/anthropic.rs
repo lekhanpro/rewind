@@ -1,23 +1,41 @@
 //! The Anthropic messages API.
 //!
-//! Thinking blocks are signed over everything before them, so a conversation must only ever grow: the same system
-//! prompt and tools, and earlier replies sent back exactly as they came.
+//! Thinking blocks are signed over everything before them, so a conversation should only ever grow: the same system
+//! prompt and tools, and earlier replies sent back exactly as they came. The engine breaks that when it shortens old
+//! outputs. Newer models then refuse the request, and the documented way on is to ask for "drop_block" from then on,
+//! for that conversation alone. Leaving the thinking out ourselves is for servers that do not know the setting.
+//! See "Prefix checks on thinking blocks" and "Fix a thinking block bound to a different conversation" in the docs.
 
 use crate::{
-    Config, args_object,
-    http::{Decoder, Failure, Flow, Quirks, Wire, stream_error},
+    Config, args_object, host,
+    http::{Ask, Decoder, Failure, Flow, Old, Quirks, Wire, stream_error},
     parse_args, sse,
 };
-use rw_core::{Delta, Message, Reply, Request, ToolCall, Usage};
+use rw_core::{Delta, Message, Reply, ToolCall, Usage};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 pub(crate) struct Anthropic;
 
+/// Needed to say what should happen to thinking that no longer fits.
+const BINDING: &str = "thinking-binding-controls-2026-08-01";
+
+fn endpoint(config: &Config, path: &str) -> String {
+    let base = config.base_url.trim_end_matches('/');
+    format!("{}/v1/{path}", base.strip_suffix("/v1").unwrap_or(base))
+}
+
 impl Wire for Anthropic {
+    fn name(&self) -> &'static str {
+        "anthropic"
+    }
+
     fn url(&self, config: &Config) -> String {
-        let base = config.base_url.trim_end_matches('/');
-        format!("{}/v1/messages", base.strip_suffix("/v1").unwrap_or(base))
+        endpoint(config, "messages")
+    }
+
+    fn list_url(&self, config: &Config) -> String {
+        endpoint(config, "models?limit=1000")
     }
 
     fn headers(&self, config: &Config) -> Vec<(&'static str, String)> {
@@ -32,9 +50,19 @@ impl Wire for Anthropic {
         headers
     }
 
-    fn body(&self, config: &Config, req: &Request, quirks: &Quirks) -> Value {
+    fn beta(&self, ask: &Ask) -> Option<&'static str> {
+        (ask.quirks.old.drop && can_bind(ask.config, &ask.quirks)).then_some(BINDING)
+    }
+
+    fn body(&self, ask: &Ask) -> Value {
+        let (config, req, quirks) = (ask.config, ask.req, &ask.quirks);
         let mark = json!({"type": "ephemeral"});
-        let mut messages = messages(&req.messages, quirks.drop_old_thinking);
+        let mut strip_before = quirks.old.strip_before;
+        if quirks.old.drop && !can_bind(config, quirks) && adaptive(&config.model) {
+            // Decided for a server or model that could be asked to do it.
+            strip_before = Old::ALL;
+        }
+        let mut messages = messages(&req.messages, strip_before);
         // Two marks: the last one is written now, the one before is where the previous request left its cache.
         let users = messages.iter_mut().rev().filter(|m| m["role"] == "user");
         for message in users.take(2) {
@@ -48,7 +76,7 @@ impl Wire for Anthropic {
             "messages": messages,
             "stream": true,
         });
-        if !req.system.is_empty() {
+        if !req.system.trim().is_empty() {
             body["system"] = json!([{"type": "text", "text": req.system, "cache_control": mark}]);
         }
         if !req.tools.is_empty() {
@@ -69,19 +97,37 @@ impl Wire for Anthropic {
         }
         if adaptive(&config.model) && !quirks.no_thinking_field {
             body["thinking"] = json!({"type": "adaptive", "display": "summarized"});
+            if self.beta(ask).is_some() {
+                body["thinking"]["block_binding"] =
+                    json!({"prefix_mismatch_behavior": "drop_block"});
+            }
+        }
+        if let Some(effort) = ask.effort {
+            body["output_config"] = json!({"effort": effort});
         }
         body
     }
 
-    fn decoder(&self, _: &Config, _: &Request) -> Box<dyn Decoder> {
+    fn decoder(&self, _: &Ask) -> Box<dyn Decoder> {
         Box::new(Decode::default())
     }
 
-    fn learn(&self, message: &str, quirks: &mut Quirks) {
+    fn learn(&self, message: &str, config: &Config, quirks: &mut Quirks) {
         let m = message.to_lowercase();
-        if m.contains("thinking") {
-            if m.contains("signature") || m.contains("different conversation") {
-                quirks.drop_old_thinking = true;
+        let bound = m.contains("bound to a different conversation");
+        if bound && !quirks.old.drop && can_bind(config, quirks) {
+            quirks.old.drop = true;
+        } else if bound {
+            // Still refused, so the setting did not get through.
+            quirks.no_binding |= quirks.old.drop;
+            quirks.old = STRIP;
+        } else if quirks.old.drop && (m.contains("block_binding") || m.contains("anthropic-beta")) {
+            quirks.no_binding = true;
+            quirks.old = STRIP;
+        } else if m.contains("thinking") && !m.contains("effort") {
+            // Damaged, or signed by some other server.
+            if m.contains("signature") || m.contains("cannot be modified") {
+                quirks.old = STRIP;
             } else if m.contains("support") || m.contains("permitted") {
                 quirks.no_thinking_field = true;
             }
@@ -89,8 +135,19 @@ impl Wire for Anthropic {
     }
 }
 
+const STRIP: Old = Old {
+    drop: false,
+    strip_before: Old::ALL,
+};
+
 fn official(config: &Config) -> bool {
-    reqwest::Url::parse(&config.base_url).is_ok_and(|u| u.host_str() == Some("api.anthropic.com"))
+    host(config) == "api.anthropic.com"
+}
+
+/// Whether the server can be asked to drop thinking that no longer fits. That takes adaptive thinking, which every
+/// model that checks has.
+fn can_bind(config: &Config, quirks: &Quirks) -> bool {
+    adaptive(&config.model) && !quirks.no_thinking_field && !quirks.no_binding
 }
 
 /// Claude 4.6 and later think adaptively. Older models would need a token budget, so they run without.
@@ -106,7 +163,7 @@ fn adaptive(model: &str) -> bool {
     (numbers.next().unwrap_or(0), numbers.next().unwrap_or(0)) >= (4, 6)
 }
 
-fn messages(history: &[Message], drop_thinking: bool) -> Vec<Value> {
+fn messages(history: &[Message], strip_before: usize) -> Vec<Value> {
     let mut out: Vec<Value> = vec![];
     // All results of one reply must arrive in a single user message.
     let mut push = |role: &str, blocks: Vec<Value>| {
@@ -122,22 +179,32 @@ fn messages(history: &[Message], drop_thinking: bool) -> Vec<Value> {
             None => out.push(json!({"role": role, "content": blocks})),
         }
     };
+    // Text of nothing but spaces is refused everywhere.
     let text_block =
         |text: &str| (!text.trim().is_empty()).then(|| json!({"type": "text", "text": text}));
-    for message in history {
+    for (i, message) in history.iter().enumerate() {
         match message {
-            Message::User { text } => push("user", text_block(text).into_iter().collect()),
+            Message::User { text } => {
+                let block = text_block(text).or_else(|| text_block("(empty message)"));
+                push("user", block.into_iter().collect());
+            }
             Message::Tool {
                 call_id,
                 output,
                 ok,
-            } => push(
-                "user",
-                vec![
-                    json!({"type": "tool_result", "tool_use_id": valid_id(call_id),
+            } => {
+                let output = match output.trim().is_empty() {
+                    true => "(no output)",
+                    false => output,
+                };
+                push(
+                    "user",
+                    vec![
+                        json!({"type": "tool_result", "tool_use_id": valid_id(call_id),
                     "content": output, "is_error": !ok}),
-                ],
-            ),
+                    ],
+                )
+            }
             Message::Assistant {
                 text,
                 calls,
@@ -146,11 +213,13 @@ fn messages(history: &[Message], drop_thinking: bool) -> Vec<Value> {
                 let kept = opaque
                     .as_ref()
                     .filter(|o| o["kind"] == "anthropic")
-                    .and_then(|o| o["content"].as_array());
+                    .and_then(|o| o["content"].as_array())
+                    .filter(|content| same_calls(content, calls));
                 let blocks = match kept {
                     Some(content) => content
                         .iter()
-                        .filter(|b| !(drop_thinking && is_thinking(b)))
+                        .filter(|b| !(i < strip_before && is_thinking(b)))
+                        .filter(|b| b["type"] != "text" || !string(&b["text"]).trim().is_empty())
                         .cloned()
                         .collect(),
                     None => text_block(text)
@@ -163,6 +232,13 @@ fn messages(history: &[Message], drop_thinking: bool) -> Vec<Value> {
         }
     }
     out
+}
+
+/// The engine may have given a call another id, and its result goes by that one.
+fn same_calls(content: &[Value], calls: &[ToolCall]) -> bool {
+    let kept = content.iter().filter(|b| b["type"] == "tool_use");
+    kept.map(|b| string(&b["id"]))
+        .eq(calls.iter().map(|c| valid_id(&c.id)))
 }
 
 fn is_thinking(block: &Value) -> bool {
@@ -257,18 +333,26 @@ impl Decoder for Decode {
 
     fn finish(self: Box<Self>) -> Result<Reply, Failure> {
         let Some(stop) = self.stop else {
-            return Err(Failure::new(
-                "the connection closed before the reply was complete",
-                true,
-            ));
+            return Err(Failure::cut_off());
         };
-        if stop == "refusal" {
-            let why = self.refusal.map(|c| format!(" ({c})")).unwrap_or_default();
-            return Err(Failure::new(
-                format!("the model declined this request{why}"),
-                false,
-            ));
-        }
+        let truncated = match stop.as_str() {
+            "end_turn" | "tool_use" | "stop_sequence" => false,
+            "max_tokens" | "model_context_window_exceeded" | "pause_turn" => true,
+            "refusal" => {
+                let why = self.refusal.map(|c| format!(" ({c})")).unwrap_or_default();
+                return Err(Failure::new(
+                    format!("the model declined this request{why}"),
+                    false,
+                ));
+            }
+            // Whatever it is, the reply is not known to be whole, and its calls may not be meant.
+            other => {
+                return Err(Failure::new(
+                    format!("the reply is incomplete: it stopped with \"{other}\""),
+                    false,
+                ));
+            }
+        };
         let [fresh, written, cached, output] = self.usage;
         let mut reply = Reply {
             usage: Usage {
@@ -276,10 +360,7 @@ impl Decoder for Decode {
                 output,
                 cached,
             },
-            truncated: matches!(
-                stop.as_str(),
-                "max_tokens" | "model_context_window_exceeded"
-            ),
+            truncated,
             ..Reply::default()
         };
         let mut content = vec![];
@@ -296,7 +377,7 @@ impl Decoder for Decode {
                 "tool_use" => {
                     // Some proxies send the whole input with the start of the block.
                     let args = if json.is_empty() {
-                        args_object(&block["input"])
+                        parse_args(&block["input"].to_string())
                     } else {
                         parse_args(&json)
                     };
@@ -349,7 +430,7 @@ fn append(block: &mut Value, field: &str, more: &Value) -> String {
 mod tests {
     use super::*;
     use crate::Kind;
-    use rw_core::ToolSpec;
+    use rw_core::{Request, ToolSpec};
 
     fn config(base_url: &str) -> Config {
         Config {
@@ -420,11 +501,15 @@ mod tests {
             tools: vec![tool("ls"), tool("read")],
             lane: 0,
         };
-        let body = Anthropic.body(
-            &config("https://api.anthropic.com"),
-            &req,
-            &Quirks::default(),
-        );
+        let build = |base_url: &str, quirks| {
+            Anthropic.body(&Ask {
+                config: &config(base_url),
+                effort: Some("high"),
+                req: &req,
+                quirks,
+            })
+        };
+        let body = build("https://api.anthropic.com", Quirks::default());
         let m = body["messages"].as_array().unwrap();
         assert_eq!(m.len(), 3);
         assert_eq!(m[1]["content"], content);
@@ -443,16 +528,82 @@ mod tests {
         assert_eq!(body["thinking"]["type"], "adaptive");
         assert_eq!(body["tools"][0]["eager_input_streaming"], true);
 
+        assert_eq!(body["output_config"]["effort"], "high");
+
         let quirks = Quirks {
-            drop_old_thinking: true,
+            old: STRIP,
             ..Quirks::default()
         };
-        let body = Anthropic.body(&config("http://proxy/v1/"), &req, &quirks);
+        let body = build("http://proxy/v1/", quirks);
         assert_eq!(body["messages"][1]["content"].as_array().unwrap().len(), 2);
         assert!(body["tools"][0].get("eager_input_streaming").is_none());
         assert_eq!(
             Anthropic.url(&config("http://proxy/v1/")),
             "http://proxy/v1/messages"
         );
+    }
+
+    #[test]
+    fn never_sends_blank_text() {
+        let user = |t: &str| Message::User { text: t.into() };
+        let content = json!([{"type": "text", "text": " \n"}, {"type": "thinking", "thinking": "", "signature": "s"}]);
+        let assistant = |text: &str, opaque| Message::Assistant {
+            text: text.into(),
+            calls: vec![],
+            opaque,
+        };
+        let sent = messages(
+            &[
+                user("\n"),
+                assistant("  ", Some(json!({"kind": "anthropic", "content": content}))),
+                Message::Tool {
+                    call_id: "a".into(),
+                    output: " \n".into(),
+                    ok: true,
+                },
+                assistant("\t", None),
+            ],
+            0,
+        );
+        assert_eq!(
+            sent,
+            [
+                json!({"role": "user", "content": [{"type": "text", "text": "(empty message)"}]}),
+                json!({"role": "assistant", "content": [{"type": "thinking", "thinking": "", "signature": "s"}]}),
+                json!({"role": "user", "content": [{"type": "tool_result", "tool_use_id": "a", "content": "(no output)",
+                    "is_error": false}]}),
+            ]
+        );
+    }
+
+    #[test]
+    fn learns_from_refusals() {
+        let learn = |quirks: &mut Quirks, message: &str| {
+            Anthropic.learn(message, &config("https://api.anthropic.com"), quirks)
+        };
+        let bound = "messages.1.content.0: Invalid `signature` in `thinking` block. The block is bound to a different \
+            conversation. Remove the block, or set `thinking.block_binding.prefix_mismatch_behavior` to \"drop_block\".";
+        let mut q = Quirks::default();
+        learn(&mut q, bound);
+        assert!(q.old.drop && q.old.strip_before == 0);
+        // The header got lost on the way.
+        let mut lost = q;
+        learn(
+            &mut lost,
+            "thinking.adaptive.block_binding: Extra inputs are not permitted",
+        );
+        assert!(lost.old == STRIP && lost.no_binding && !lost.no_thinking_field);
+        learn(&mut q, bound);
+        assert!(q.old == STRIP && q.no_binding);
+
+        let mut q = Quirks::default();
+        learn(&mut q, "Invalid `signature` in `thinking` block");
+        assert!(q.old == STRIP && !q.no_binding);
+        let mut q = Quirks::default();
+        learn(&mut q, "adaptive thinking is not supported on this model");
+        assert!(q.no_thinking_field);
+        let mut q = Quirks::default();
+        learn(&mut q, "max_tokens: too large");
+        assert_eq!(q, Quirks::default());
     }
 }

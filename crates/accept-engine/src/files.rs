@@ -121,8 +121,8 @@ impl MemFiles {
 
     fn fault(&self, of: impl Fn(&Faults) -> u64, what: &str) -> anyhow::Result<()> {
         if let Some((rng, f)) = &mut self.inner.lock().unwrap().faults {
-anyhow::ensure!(!rng.percent(of(f)), "injected {what} failure");
-}
+            anyhow::ensure!(!rng.percent(of(f)), "injected {what} failure");
+        }
         Ok(())
     }
     fn open<'a>(

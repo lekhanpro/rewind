@@ -1,1 +1,20 @@
-{"title": "Log summary with long lines", "language": "go", "kind": "API misuse", "needs": ["go"], "check": ["go", "test", "-count=1", "-timeout=20s", "."]}
+{
+  "title": "Log summary with long lines",
+  "language": "go",
+  "kind": "API misuse",
+  "needs": [
+    "go"
+  ],
+  "check": [
+    "go",
+    "test",
+    "-count=1",
+    "-timeout=20s",
+    "."
+  ],
+  "example": [
+    "bash",
+    "-c",
+    "f=example_test.go; trap 'rm -f $f' EXIT; cat >$f <<'E'\npackage summary\nimport \"testing\"\nimport \"strings\"\nfunc TestExample(t *testing.T) { s, err := Summarize(strings.NewReader(`{\"level\":\"a\",\"x\":\"` + strings.Repeat(\"x\", 100000) + \"\\\"}\\n{\\\"level\\\":\\\"b\\\"}\")); if err != nil || s.Levels[\"a\"] != 1 || s.Levels[\"b\"] != 1 { t.Fatal(s, err) } }\nE\ngo test -count=1 -timeout=20s -run TestExample ."
+  ]
+}

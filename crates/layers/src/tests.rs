@@ -15,6 +15,7 @@ fn reopen(temp: &TempDir) -> Layers {
     let at = |s: &str| temp.path().join(s);
     let opts = Options {
         expose: vec![at("home/shown")],
+        ..Options::default()
     };
     Layers::open_as(
         &at("home/my project"),
@@ -484,7 +485,11 @@ async fn unsafe_folders_are_refused() {
     fs::create_dir_all(at("home/p")).unwrap();
     let open = |project: &Path, data: &Path, expose: &[PathBuf]| {
         let expose = expose.to_vec();
-        Layers::open_as(project, data, Options { expose }, &at("home"), vars()).is_ok()
+        let opts = Options {
+            expose,
+            ..Options::default()
+        };
+        Layers::open_as(project, data, opts, &at("home"), vars()).is_ok()
     };
     assert!(!open(&at("home"), &at("data"), &[]));
     assert!(!open(temp.path(), &at("data"), &[]));
@@ -496,17 +501,36 @@ async fn unsafe_folders_are_refused() {
 }
 
 #[tokio::test]
-async fn caches_stay_and_the_users_own_are_safe() {
+async fn caches_follow_the_steps_and_lanes_cannot_touch_each_other() {
     let b = bench();
-    b.layers.begin(1, &[]).await.unwrap();
-    b.sh(1, "echo c > ~/.cache/c").await;
-    b.exec(1, "echo r > ~/.cargo/registry/r", 5, true).await;
-    b.sh(1, "echo gone > ~/.cargo/registry/g").await;
-    b.layers.begin(2, &[]).await.unwrap();
-    assert_eq!(
-        b.sh(2, "cat ~/.cache/c; ls ~/.cargo/registry").await,
-        "c\nr\n"
-    );
+    b.step(
+        1,
+        &[],
+        "echo c > ~/.cache/c; echo r > ~/.cargo/registry/r; echo x > ~/.cache/x",
+    )
+    .await;
+    b.layers.begin(2, &[1]).await.unwrap();
+    b.layers.begin(3, &[1]).await.unwrap();
+    b.sh(
+        2,
+        "echo broken > ~/.cache/c; rm -r ~/.cache/x ~/.cargo/registry/r",
+    )
+    .await;
+    let see = "cat ~/.cache/c; ls ~/.cache ~/.cargo/registry | xargs";
+    let home = b.temp.path().join("home").canonicalize().unwrap();
+    let list = format!("{0}/.cache: c x {0}/.cargo/registry: r\n", home.display());
+    assert_eq!(b.sh(3, see).await, format!("c\n{list}"));
+    b.layers.commit(2).await.unwrap();
+    b.layers.commit(3).await.unwrap();
+    b.step(
+        4,
+        &[1, 2],
+        "test $(cat ~/.cache/c) = broken && test ! -e ~/.cache/x",
+    )
+    .await;
+    b.step(5, &[1, 3], "test $(cat ~/.cache/c) = c").await;
+    b.step(6, &[], "test ! -e ~/.cache/c").await;
+    assert_eq!(b.layers.diff(5, true).await.unwrap(), "");
     assert!(!b.temp.path().join("home/.cargo/registry").exists());
 }
 
@@ -687,4 +711,615 @@ async fn speed_on_twenty_thousand_files() {
     let (total, begin, exec) = times[10];
     println!("median: begin {begin:?}, exec {exec:?}, all with commit {total:?}");
     assert!(total < Duration::from_millis(500));
+}
+
+// ---------------------------------------------------------------- applies and the steps before them
+
+/// SplitMix64.
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 = self.0.wrapping_add(0x9e3779b97f4a7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
+        ((z ^ (z >> 31)) % n as u64) as usize
+    }
+}
+
+/// Everything a command sees in a new layer on `chain`: kind, mode, content and names, sorted.
+async fn seen(b: &Bench, id: &mut LayerId, chain: &[LayerId]) -> String {
+    *id += 1;
+    b.layers.begin(*id, chain).await.unwrap();
+    let look = "find . -mindepth 1 -printf '%p %y %m %l\\n' | sort; find . -type f -print0 | sort -z | xargs -0r sha256sum";
+    let out = b.sh(*id, look).await;
+    b.layers.abandon(*id).await.unwrap();
+    out
+}
+
+/// The same from outside, by the code that reads layers without the kernel.
+fn tree(view: &View) -> BTreeMap<PathBuf, Print> {
+    fn go(view: &View, rel: &Path, out: &mut BTreeMap<PathBuf, Print>) {
+        let node = view.node(rel).unwrap();
+        for name in view::names(node.dirs()).unwrap() {
+            let rel = rel.join(name);
+            let node = view.node(&rel).unwrap();
+            if !matches!(node, Node::Missing) {
+                out.insert(rel.clone(), print(&node));
+                if node.is_dir() {
+                    go(view, &rel, out);
+                }
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    go(view, Path::new(""), &mut out);
+    out
+}
+
+/// Random trees of steps with random applies and takings back in between. No step may ever look different.
+async fn steps_never_change(seed: u64) {
+    let b = bench();
+    symlink("docs", b.real("doclink")).unwrap();
+    fs::create_dir(b.real("docs/empty")).unwrap();
+    let mut r = Rng(seed);
+    let paths = [
+        "a.txt",
+        "src",
+        "src/main.rs",
+        "src/deep",
+        "src/deep/x",
+        "src/deep/y",
+        "docs",
+        "docs/guide.md",
+        "docs/empty/z",
+        "doclink",
+        "n",
+        "n/m",
+        "n/m/k",
+    ];
+    // Ids for looking are far above those of the steps.
+    let mut look = 10_000;
+    // Each step with its chain and what it showed at first.
+    let mut steps: Vec<(Vec<LayerId>, String, BTreeMap<PathBuf, Print>)> = vec![];
+    let start = seen(&b, &mut look, &[]).await;
+    steps.push((vec![], start, tree(&b.layers.inner.base())));
+    let mut applied: Vec<(String, Vec<String>)> = vec![];
+    let mut log = vec![];
+    for round in 1..=30u32 {
+        let from = r.below(steps.len());
+        let chain = steps[from].0.clone();
+        let mut script = String::new();
+        for k in 0..1 + r.below(4) {
+            let p = paths[r.below(paths.len())];
+            // Parents that are files or links are replaced by folders.
+            let room = format!(
+                "d=$(dirname {p}); while ! mkdir -p $d 2>/dev/null; do rm -f n n/m docs src src/deep; done; "
+            );
+            script += &match r.below(7) {
+                6 => format!(
+                    "{room} rm -rf {p}; ln -s {} {p}; ",
+                    ["src", "docs", "a.txt"][r.below(3)]
+                ),
+                0..3 => format!("{room} rm -rf {p}; echo {round}.{k} > {p}; "),
+                3 => format!("rm -rf {p}; "),
+                4 => format!("{room} rm -rf {p}; mkdir {p}; echo {round}.{k} > {p}/in; "),
+                _ => format!(
+                    "{room} rm -rf {p}; echo {round} > {p}; chmod 7{}0 {p}; ",
+                    r.below(8)
+                ),
+            };
+        }
+        log.push(format!("step {round} on {chain:?}: {script}"));
+        // Removing something below a link that leads in a circle fails, and that is fine.
+        script += "true";
+        b.step(round, &chain, &script).await;
+        let mut chain = chain;
+        chain.push(round);
+        let view = seen(&b, &mut look, &chain).await;
+        steps.push((chain, view, tree(&b.layers.inner.view(round).unwrap())));
+        if r.below(3) > 0 {
+            let id = 1 + r.below(round as usize) as u32;
+            let before = b.snapshot();
+            let plan = b.layers.plan_apply(id).await.unwrap();
+            log.push(format!("apply {id}"));
+            assert_eq!(
+                plan.conflicts,
+                Vec::<PathBuf>::new(),
+                "seed {seed}\n{}",
+                log.join("\n")
+            );
+            let n = b
+                .layers
+                .apply(id)
+                .await
+                .unwrap_or_else(|e| panic!("seed {seed}: {e:#}\n{}", log.join("\n")));
+            applied.push((n, before));
+            // Links that lead nowhere in the project or in a circle are left out.
+            if !plan.skipped.is_empty() {
+                continue;
+            }
+            // The files are now those of the step.
+            assert_eq!(b.layers.plan_apply(id).await.unwrap().changes, []);
+        }
+        while !applied.is_empty() && r.below(3) == 0 {
+            let (n, before) = applied.pop().unwrap();
+            log.push(format!("unapply {n}"));
+            b.layers.unapply(&n).await.unwrap();
+            assert_eq!(b.snapshot(), before, "seed {seed}\n{}", log.join("\n"));
+        }
+        for (chain, first, outside) in &steps {
+            let now = match chain.last() {
+                Some(id) => tree(&b.layers.inner.view(*id).unwrap()),
+                None => tree(&b.layers.inner.base()),
+            };
+            assert_eq!(now, *outside, "seed {seed}, {chain:?}\n{}", log.join("\n"));
+            // Mounting takes longer.
+            if r.below(6) == 0 {
+                let now = seen(&b, &mut look, chain).await;
+                assert_eq!(now, *first, "seed {seed}, {chain:?}\n{}", log.join("\n"));
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn steps_stay_the_same_whatever_is_applied() {
+    let first = env::var("RW_SEED").ok().and_then(|s| s.parse().ok());
+    let count = env::var("RW_SEEDS").ok().and_then(|s| s.parse().ok());
+    let first: u64 = first.unwrap_or(1);
+    for chunk in (first..first + count.unwrap_or(12))
+        .collect::<Vec<_>>()
+        .chunks(6)
+    {
+        let runs: Vec<_> = chunk
+            .iter()
+            .map(|s| tokio::spawn(steps_never_change(*s)))
+            .collect();
+        for run in runs {
+            run.await.unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn after_an_apply_only_later_edits_are_conflicts() {
+    let b = bench();
+    b.step(1, &[], "echo one > a.txt; echo one > only-one")
+        .await;
+    b.step(2, &[], "echo two > docs/guide.md").await;
+    b.layers.apply(1).await.unwrap();
+    // The other attempt never heard of these files, so they go back to what it saw.
+    let plan = b.layers.plan_apply(2).await.unwrap();
+    assert_eq!((plan.conflicts.len(), plan.changes.len()), (0, 3));
+    fs::write(b.real("a.txt"), "user\n").unwrap();
+    let plan = b.layers.plan_apply(2).await.unwrap();
+    assert_eq!(plan.conflicts, [PathBuf::from("a.txt")]);
+    fs::write(b.real("a.txt"), "one\n").unwrap();
+    let id = b.layers.apply(2).await.unwrap();
+    assert_eq!(b.real_text("a.txt").unwrap(), "one\ntwo\nthree\n");
+    assert!(!b.real("only-one").exists());
+    // Taken back, then edited: that is the user's business, whichever step is applied.
+    b.layers.unapply(&id).await.unwrap();
+    b.layers.unapply("1").await.unwrap();
+    fs::write(b.real("a.txt"), "user\n").unwrap();
+    let plan = b.layers.plan_apply(2).await.unwrap();
+    assert_eq!((plan.conflicts.len(), plan.changes.len()), (0, 1));
+    b.step(3, &[2], "echo three > a.txt").await;
+    let plan = b.layers.plan_apply(3).await.unwrap();
+    assert_eq!(plan.conflicts, [PathBuf::from("a.txt")]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_apply_while_a_command_runs() {
+    let b = bench();
+    b.step(1, &[], "echo x > a.txt").await;
+    b.layers.begin(2, &[]).await.unwrap();
+    let (_, error) = tokio::join!(b.sh(2, "sleep 4; cat a.txt"), async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        // Other work goes on meanwhile.
+        b.layers.read(1, "a.txt").await.unwrap();
+        b.layers.apply(1).await.unwrap_err().to_string()
+    });
+    assert!(error.contains("still running"), "{error}");
+    b.layers.apply(1).await.unwrap();
+}
+
+// ---------------------------------------------------------------- an apply that was cut off
+
+#[tokio::test]
+async fn an_interrupted_apply_is_found_and_put_back() {
+    let mut b = bench();
+    let before = b.snapshot();
+    b.step(
+        1,
+        &[],
+        "echo x > a.txt; rm -r docs; echo n > new; mkdir d; echo d > d/d; echo m > src/main.rs",
+    )
+    .await;
+    let id = b.layers.apply(1).await.unwrap();
+    assert_eq!(b.layers.interrupted().await.unwrap(), []);
+    // As if the power had gone in the middle, once on the way there and once on the way back.
+    for state in ["Started", "Undoing"] {
+        let path = b.temp.path().join("data/backups/1/manifest.json");
+        let text = fs::read_to_string(&path).unwrap();
+        fs::write(&path, text.replace("\"Applied\"", &format!("\"{state}\""))).unwrap();
+        fs::write(b.real("a.txt"), "one\ntwo\nthree\n").unwrap();
+        let _ = fs::remove_file(b.real("new"));
+        let tag = &fsx::hash(
+            b.layers
+                .inner
+                .data
+                .join("backups")
+                .as_os_str()
+                .as_encoded_bytes(),
+        )[..8];
+        fs::write(b.real(&format!(".rewind-{tag}-1-0.new")), "hal").unwrap();
+        b.layers = reopen(&b.temp);
+        assert_eq!(b.layers.interrupted().await.unwrap(), [(id.clone(), 5)]);
+        let error = b.layers.apply(1).await.unwrap_err();
+        assert!(format!("{error:#}").contains("restore"), "{error:#}");
+        assert_eq!(b.text(1, "docs/guide.md").await, None);
+        b.layers.restore(&id).await.unwrap();
+        assert_eq!(b.snapshot(), before);
+        assert_eq!(b.layers.interrupted().await.unwrap(), []);
+        assert!(b.layers.restore(&id).await.is_err());
+        if state == "Started" {
+            let next = b.layers.apply(1).await.unwrap();
+            // Reuse the first one for the second turn.
+            b.layers.unapply(&next).await.unwrap();
+            fs::write(&path, &text).unwrap();
+            for (p, t) in [("src/main.rs", "m\n"), ("a.txt", "x\n")] {
+                fs::write(b.real(p), t).unwrap();
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn restore_keeps_what_the_user_saved_since() {
+    let b = bench();
+    b.step(1, &[], "echo x > a.txt; echo x > docs/guide.md")
+        .await;
+    b.layers.apply(1).await.unwrap();
+    let path = b.temp.path().join("data/backups/1/manifest.json");
+    let text = fs::read_to_string(&path).unwrap();
+    fs::write(&path, text.replace("Applied", "Started")).unwrap();
+    fs::write(b.real("a.txt"), "user\n").unwrap();
+    b.layers.restore("1").await.unwrap();
+    assert_eq!(b.real_text("a.txt").unwrap(), "user\n");
+    assert_eq!(b.real_text("docs/guide.md").unwrap(), "guide\n");
+}
+
+// ---------------------------------------------------------------- limits
+
+fn with(b: &mut Bench, limits: Limits) {
+    let opts = Options {
+        limits,
+        ..Options::default()
+    };
+    let at = |s: &str| b.temp.path().join(s);
+    b.layers = Layers::open_as(
+        &at("home/my project"),
+        &at("data"),
+        opts,
+        &at("home"),
+        vars(),
+    )
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn limits_hold() {
+    let mut b = bench();
+    let limits = Limits {
+        processes: 60,
+        memory: 400 << 20,
+        disk: 300 << 20,
+    };
+    with(&mut b, limits);
+    b.layers.begin(1, &[]).await.unwrap();
+    let out = b.exec(1, "ulimit -u; for i in $(seq 200); do sleep 2 & done; echo \"$1 $0\" '$HOME' ${HOME:+set}", 20, false).await;
+    assert!(out.output.starts_with("60\n"), "{}", out.output);
+    assert!(out.output.contains("Resource temporarily unavailable"));
+    let hog = "python3 -c 'x = bytearray(900 << 20); print(\"got\", \"it\")'; echo after $?";
+    let out = b.exec(1, hog, 20, false).await;
+    assert!(
+        !out.output.contains("got it") && out.output.contains("after"),
+        "{}",
+        out.output
+    );
+    let out = b
+        .exec(
+            1,
+            "head -c 900M /dev/zero > /tmp/x; echo after $?",
+            20,
+            false,
+        )
+        .await;
+    assert_eq!(out.code, Some(0));
+    assert!(out.output.contains("No space left"), "{}", out.output);
+    let out = b
+        .exec(1, "head -c 100M /dev/zero > ok; echo fine", 20, false)
+        .await;
+    assert_eq!(out.output, "fine\n");
+    let start = Instant::now();
+    let fill = "for i in $(seq 200); do head -c 50M /dev/urandom > f$i; done; echo never";
+    let out = b.exec(1, fill, 60, false).await;
+    assert_eq!((out.code, out.timed_out), (None, false), "{}", out.output);
+    assert!(out.output.contains("disk space") && !out.output.contains("never"));
+    assert!(start.elapsed() < Duration::from_secs(20));
+    b.layers.abandon(1).await.unwrap();
+}
+
+#[test]
+fn memory_limits_without_systemd_hold_per_process() {
+    let limits = Limits {
+        memory: 200 << 20,
+        ..Limits::default()
+    };
+    let script = limits.script(false) + "python3 -c 'x = bytearray(500 << 20)'";
+    let out = std::process::Command::new("bash")
+        .args(["-c", &script])
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&out.stderr).contains("MemoryError"));
+    assert!(Limits::default().memory > 1 << 30);
+}
+
+// ---------------------------------------------------------------- what the user does meanwhile
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_deleted_during_the_command_that_changes_it_is_a_conflict() {
+    let b = bench();
+    let git = |args: &[&str]| {
+        let ok = std::process::Command::new("git")
+            .args(args)
+            .current_dir(b.real(""))
+            .output()
+            .unwrap();
+        assert!(ok.status.success(), "{ok:?}");
+    };
+    fs::write(b.real("loose"), "loose\n").unwrap();
+    git(&["init", "-q"]);
+    git(&["add", "a.txt"]);
+    b.layers.begin(1, &[]).await.unwrap();
+    // One changed in place, which leaves a mark, and one replaced, which git knows of.
+    tokio::join!(
+        b.sh(
+            1,
+            "echo more >> loose; sed -i s/two/2/ a.txt; echo n > new; sleep 1"
+        ),
+        async {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            fs::remove_file(b.real("a.txt")).unwrap();
+            fs::remove_file(b.real("loose")).unwrap();
+        }
+    );
+    b.layers.commit(1).await.unwrap();
+    let plan = b.layers.plan_apply(1).await.unwrap();
+    assert_eq!(plan.conflicts, [PathBuf::from("a.txt"), "loose".into()]);
+}
+
+#[tokio::test]
+async fn files_git_tracks_are_not_ignored() {
+    for (version, format) in [("2", "sha1"), ("4", "sha1"), ("3", "sha256")] {
+        let b = bench();
+        fs::write(b.real(".gitignore"), "gen/\n*.log\n").unwrap();
+        fs::create_dir_all(b.real("gen/sub")).unwrap();
+        for p in ["gen/a", "gen/sub/kept", "kept.log", "gen/loose", "i"] {
+            fs::write(b.real(p), "0\n").unwrap();
+        }
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(b.real(""))
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+        };
+        git(&["init", "-q", &format!("--object-format={format}")]);
+        git(&["config", "index.version", version]);
+        git(&["add", "-f", "gen/a", "gen/sub/kept", "kept.log", "docs"]);
+        // Needs the longer entries of version 3.
+        git(&["add", "-N", "i"]);
+        git(&["update-index", "--index-version", version]);
+        let changes = b
+            .step(
+                1,
+                &[],
+                "echo 1 | tee gen/a gen/sub/kept kept.log gen/loose gen/new other.log > /dev/null",
+            )
+            .await;
+        let paths: Vec<_> = changes.iter().map(|c| c.path.to_str().unwrap()).collect();
+        assert_eq!(
+            paths,
+            ["gen/a", "gen/sub/kept", "kept.log"],
+            "version {version}"
+        );
+        b.layers.apply(1).await.unwrap();
+        assert_eq!(b.real_text("gen/loose").unwrap(), "0\n");
+        assert_eq!(b.real_text("gen/sub/kept").unwrap(), "1\n");
+    }
+}
+
+// ---------------------------------------------------------------- the reviewer's findings
+
+/// Without a command that must win a race: the link is already there when the path is opened.
+#[test]
+fn nothing_is_opened_through_a_link() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    fs::create_dir(root.join("real")).unwrap();
+    fs::write(root.join("real/f"), "secret").unwrap();
+    symlink("real", root.join("link")).unwrap();
+    assert!(fsx::open(&root.join("real/f")).is_ok());
+    for bad in ["link/f", "link"] {
+        assert!(fsx::open(&root.join(bad)).is_err(), "{bad}");
+        assert!(fsx::list(&root.join(bad)).is_err(), "{bad}");
+    }
+    assert!(stat(&root.join("link/f")).is_err());
+    assert!(stat(&root.join("link")).unwrap().unwrap().is_symlink());
+    assert_eq!(
+        fsx::read_link(&root.join("link")).unwrap(),
+        Path::new("real")
+    );
+}
+
+#[tokio::test]
+async fn very_deep_folders_do_no_harm() {
+    let mut b = bench();
+    b.layers.begin(1, &[]).await.unwrap();
+    let deep = "echo x > a.txt; python3 -c \"
+import os
+for i in range(3000):
+    os.mkdir('some-folder'); os.chdir('some-folder')
+open('end', 'w')
+os.chmod('.', 0)\"";
+    b.sh(1, deep).await;
+    b.layers.abandon(1).await.unwrap();
+    // Only one program at a time cleans up, so the first must be gone.
+    b.layers = bench().layers.clone();
+    b.layers = reopen(&b.temp);
+    assert!(!b.temp.path().join("data/layers/1").exists());
+    // And committed.
+    b.layers.begin(1, &[]).await.unwrap();
+    b.sh(1, deep).await;
+    assert_eq!(b.layers.commit(1).await.unwrap().len(), 1);
+    b.layers = reopen(&b.temp);
+    let plan = b.layers.plan_apply(1).await.unwrap();
+    assert!(plan.skipped.iter().any(|s| s.1 == "nested too deep"));
+    let mut chain = vec![1];
+    for id in 2..60 {
+        b.layers.begin(id, &chain).await.unwrap();
+        b.layers.commit(id).await.unwrap();
+        chain.push(id);
+    }
+    b.layers.apply(59).await.unwrap();
+    assert_eq!(b.real_text("a.txt").unwrap(), "x\n");
+}
+
+#[tokio::test]
+async fn the_env_of_the_host_is_hidden_even_in_proc() {
+    let b = bench();
+    b.layers.begin(1, &[]).await.unwrap();
+    let out = b
+        .sh(
+            1,
+            "cat /proc/[0-9]*/environ | tr '\\0' '\\n'; cat /proc/keys 2>&1; true",
+        )
+        .await;
+    assert!(
+        !out.contains("API_KEY") && !out.contains("CARGO_MANIFEST") && !out.contains("keyring"),
+        "{out}"
+    );
+}
+
+/// The way for kernels before 6.12: no Unix sockets but connected pairs, and the key ring closed as well.
+#[test]
+fn confinement_with_and_without_landlock() {
+    use std::os::unix::{net::UnixListener, process::CommandExt};
+    let name = format!("rewind-test-{}", std::process::id());
+    let address = {
+        use std::os::linux::net::SocketAddrExt;
+        std::os::unix::net::SocketAddr::from_abstract_name(&name).unwrap()
+    };
+    let _listener = UnixListener::bind_addr(&address).unwrap();
+    let script = format!(
+        "
+import socket, ctypes
+def t(f):
+    try: f(); return 'yes'
+    except OSError as e: return e.errno
+print(t(lambda: socket.socket(socket.AF_UNIX).connect('\\0{name}')), t(socket.socketpair), t(socket.socket))
+c = ctypes.CDLL(None, use_errno=True)
+print(c.syscall(250 if __import__('platform').machine() == 'x86_64' else 219, 0, -3, 0), ctypes.get_errno(), c.syscall(425, 1, 0), ctypes.get_errno())"
+    );
+    let run = |confine: Confine| {
+        let mut c = std::process::Command::new("python3");
+        c.args(["-c", &script]);
+        // SAFETY: `enter` only makes system calls.
+        unsafe { c.pre_exec(move || confine.enter()) };
+        String::from_utf8(c.output().unwrap().stdout).unwrap()
+    };
+    // EPERM from Landlock, EAFNOSUPPORT from the filter. io_uring: EFAULT when allowed, EPERM when not.
+    let with = run(Confine::new(true));
+    assert!(with.starts_with("1 yes yes\n-1 1 -1 14"), "{with}");
+    let without = run(Confine::with(true, None));
+    assert!(without.starts_with("97 yes yes\n-1 1 -1 1"), "{without}");
+}
+
+#[tokio::test]
+async fn secrets_are_found_by_kind_and_at_any_depth() {
+    let temp = tempfile::tempdir().unwrap();
+    let at = |s: &str| temp.path().join(s);
+    let hidden = [
+        "x/.env.local",
+        "x/prod.env",
+        "x/tls.pem",
+        "x/tls.key",
+        "x/id_work",
+        "x/id_rsa_old",
+        "x/a/b/c/d/e/f/.env",
+        "x/a/b/c/d/e/f/g/.ssh/config",
+        "x/store.p12",
+        "x/credentials",
+    ];
+    let shown = [
+        "x/.env.example",
+        "x/ca.pem",
+        "x/id_rsa.pub",
+        "x/id_map.py",
+        "x/plain",
+        "x/aws/credentials/index.js",
+    ];
+    fs::create_dir_all(at("home/p")).unwrap();
+    for (list, text) in [(&hidden[..], "PRIVATE KEY TOPSECRET"), (&shown[..], "OPEN")] {
+        for p in list {
+            let p = at("home").join(p);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, text).unwrap();
+        }
+    }
+    let opts = Options {
+        expose: vec![at("home/x")],
+        ..Options::default()
+    };
+    let layers = Layers::open_as(&at("home/p"), &at("data"), opts, &at("home"), vars()).unwrap();
+    let b = Bench { temp, layers };
+    b.layers.begin(1, &[]).await.unwrap();
+    let out = b
+        .sh(1, "grep -rl OPEN ~/x | wc -l; grep -rs TOPSECRET ~/x; true")
+        .await;
+    assert_eq!(out.trim(), shown.len().to_string());
+    // One that goes away later must not stop every command.
+    fs::remove_file(b.temp.path().join("home/x/tls.pem")).unwrap();
+    b.sh(1, "true").await;
+}
+
+#[tokio::test]
+async fn skipped_names_can_be_sent_as_json() {
+    let b = bench();
+    fs::write(b.real(".gitignore"), "ign*\n").unwrap();
+    b.step(
+        1,
+        &[],
+        "echo > $'ign\\xff'; mkfifo $'p\\xfe'; echo > $'f\\xfd'; ln -s /etc $'l\\xfc'",
+    )
+    .await;
+    let plan = b.layers.plan_apply(1).await.unwrap();
+    assert_eq!(plan.skipped.len(), 4);
+    serde_json::to_string(&plan).unwrap();
+}
+
+#[tokio::test]
+async fn a_diff_ends_its_lines_whatever_the_file_does() {
+    let b = bench();
+    b.step(1, &[], "printf 'one\\rx\\r' > a.txt; printf 'z' > b")
+        .await;
+    let diff = b.layers.diff(1, false).await.unwrap();
+    let want = "-one\n-two\n-three\n+one\rx\r\n\\ No newline at end of file\ndiff --git a/b b/b\n";
+    assert!(diff.contains(want), "{diff:?}");
+    assert!(diff.ends_with("+z\n\\ No newline at end of file\n"));
 }

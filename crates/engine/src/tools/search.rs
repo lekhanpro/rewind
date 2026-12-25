@@ -16,7 +16,7 @@ pub fn quote(s: &str) -> String {
 }
 
 /// Starts with `./` so that a name like `-rf` can never be taken for a flag.
-fn quote_path(path: &str) -> String {
+pub fn quote_path(path: &str) -> String {
     match path {
         "." => ".".into(),
         p => quote(&format!("./{p}")),

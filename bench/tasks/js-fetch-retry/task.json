@@ -1,1 +1,18 @@
-{"title": "Retry only what is safe", "language": "javascript", "kind": "API misuse", "needs": ["node"], "check": ["node", "check.mjs"]}
+{
+  "title": "Retry only what is safe",
+  "language": "javascript",
+  "kind": "API misuse",
+  "needs": [
+    "node"
+  ],
+  "check": [
+    "node",
+    "check.mjs"
+  ],
+  "example": [
+    "node",
+    "--input-type=module",
+    "-e",
+    "import * as m from './fetch-json.mjs'; import assert from 'node:assert'; let n = 0; const fetch = async () => (n++, new Response('no', { status: 404 })); await assert.rejects(m.fetchJson('http://x', { fetch, delay: 1 }), m.HttpError); assert.equal(n, 1);"
+  ]
+}

@@ -25,7 +25,8 @@ class Task:
     language: str
     kind: str
     needs: tuple
-    check: tuple
+    check: tuple  # hidden from the agent
+    example: tuple  # a command that shows the main problem; the agent gets it, and a race picks its winner with it
 
     @property
     def prompt(self):
@@ -44,7 +45,7 @@ def load_tasks(patterns=()):
     tasks = []
     for file in sorted(TASKS.glob("*/task.json")):
         meta = json.loads(file.read_text())
-        meta["needs"], meta["check"] = tuple(meta["needs"]), tuple(meta["check"])
+        meta.update({k: tuple(meta[k]) for k in ("needs", "check", "example")})
         tasks.append(Task(name=file.parent.name, dir=file.parent, **meta))
     if patterns:
         for pattern in patterns:
@@ -90,12 +91,12 @@ def run_group(command, **options):
     return code, out.decode(errors="replace"), err.decode(errors="replace")
 
 
-def grade(task, folder):
-    """Runs the hidden check on a copy of `folder`, so that grading leaves the work as it was."""
+def grade(task, folder, example=False):
+    """Runs the hidden check, or the example, on a copy of `folder`, so that grading leaves the work as it was."""
     with tempfile.TemporaryDirectory(prefix="check-") as temp:
         copy = Path(temp) / "project"
         shutil.copytree(folder, copy, symlinks=True, ignore=shutil.ignore_patterns(".git"))
-        for file in (task.dir / "check").iterdir():
+        for file in [] if example else (task.dir / "check").iterdir():
             target = copy / file.name
             # A link left here by the agent must not redirect the write.
             if target.is_symlink() or target.is_file():
@@ -105,9 +106,10 @@ def grade(task, folder):
             shutil.copy2(file, target)
         env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "GOFLAGS": "-mod=mod", "GOPROXY": "off", "GOTOOLCHAIN": "local",
                "GOWORK": "off", "TMPDIR": temp}
+        command = task.example if example else task.check
         began = time.monotonic()
         try:
-            code, out, err = run_group(task.check, cwd=copy, env=env, timeout=KILL_AFTER)
+            code, out, err = run_group(command, cwd=copy, env=env, timeout=KILL_AFTER)
         except OSError as e:
             return Grade(False, True, 0, str(e))
         text = out + err + ("" if code is not None else f"\nstopped after {KILL_AFTER} s")

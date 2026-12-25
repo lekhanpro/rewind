@@ -1,14 +1,13 @@
 //! What a command can see: the system read-only, an empty home with only toolchains in it, and the project.
 
-use crate::fsx::chmod;
 use anyhow::{Context, Result, bail, ensure};
+use ignore::{WalkBuilder, WalkState};
 use std::{
     ffi::{OsStr, OsString},
-    fs,
+    fs::{self, File, FileType},
+    io::Read,
     path::{Path, PathBuf},
-    sync::Arc,
 };
-use tokio::sync::{Mutex, OwnedMutexGuard};
 
 /// Shown read-only from the home folder. Listed one by one so that tokens lying next to them stay out.
 const TOOLS: &[&str] = &[
@@ -36,9 +35,10 @@ const TOOLS: &[&str] = &[
     ".local/share/fnm",
 ];
 
-/// Download caches builds write to. The user's own copy is the read-only base, and what a command with network
-/// access adds is kept for the session.
-const CACHES: &[&str] = &[".cargo/registry", ".cargo/git", "go/pkg/mod"];
+/// Caches that builds write to. The user's own copy of a download cache is the read-only base; for `.cache` it is
+/// empty. What commands add lies in layers like the project's files, one per step. So a lane of a race cannot spoil
+/// the cache of another, and going back takes the caches along.
+const CACHES: &[&str] = &[".cache", ".cargo/registry", ".cargo/git", "go/pkg/mod"];
 
 /// Ends of paths that are masked wherever a shown folder holds them.
 const SECRETS: &[&str] = &[
@@ -48,7 +48,6 @@ const SECRETS: &[&str] = &[
     ".claude.json",
     ".codex",
     ".docker",
-    ".env",
     ".git-credentials",
     ".gnupg",
     ".kube",
@@ -59,16 +58,16 @@ const SECRETS: &[&str] = &[
     ".pypirc",
     ".ssh",
     ".vault-token",
-    "credentials",
     "credentials.json",
     "credentials.toml",
     ".config/gcloud",
     ".config/gh",
-    "id_ecdsa",
-    "id_ed25519",
-    "id_rsa",
     ".local/share/keyrings",
 ];
+/// Kinds of files that hold keys and nothing else.
+const KEY_FILES: &[&str] = &["p12", "pfx", "jks", "keystore", "kdbx", "ppk"];
+/// So many mounts would make every command slow, and bwrap's command line too long.
+const MAX_SECRETS: usize = 3000;
 
 const ENV: &[&str] = &[
     "PATH",
@@ -107,24 +106,27 @@ const SYSTEM: &[&str] = &[
 pub struct Sandbox {
     /// Everything up to the project mount, which differs per layer.
     base: Vec<OsString>,
+    /// Hidden files and folders, true for folders.
+    masks: Vec<(PathBuf, bool)>,
+    blank: PathBuf,
+    /// The session data, when it lies in a folder that is shown.
+    data: Option<PathBuf>,
     project: PathBuf,
-    caches: Vec<Cache>,
-    /// Held by the one command that may add to the download caches.
-    fetching: Arc<Mutex<()>>,
+    pub caches: Vec<Cache>,
 }
 
-struct Cache {
+pub struct Cache {
+    /// Names its folder in a layer.
+    pub name: String,
     host: PathBuf,
-    upper: PathBuf,
-    work: PathBuf,
     dest: PathBuf,
 }
 
-pub struct Mount<'a> {
-    /// Lowest first, without the project.
-    pub lowers: &'a [PathBuf],
-    pub upper: &'a Path,
-    pub work: &'a Path,
+pub struct Mount {
+    /// Lowest first, without the base.
+    pub lowers: Vec<PathBuf>,
+    pub upper: PathBuf,
+    pub work: PathBuf,
 }
 
 /// A command line made of pairs and triples reads better with this.
@@ -138,6 +140,7 @@ impl Sandbox {
         project: &Path,
         data: &Path,
         expose: &[PathBuf],
+        memory: u64,
         home: &Path,
         vars: &[(OsString, OsString)],
     ) -> Result<Sandbox> {
@@ -203,7 +206,12 @@ impl Sandbox {
             push(a, &[&"--symlink", &target, &"/home"]);
         }
         push(a, &[&"--dev", &"/dev", &"--proc", &"/proc"]);
+        // They live in memory. A full disk is an error a build can report; running out of memory kills it.
+        let size = memory / 2;
         for dir in ["/tmp", "/var/tmp"] {
+            if size > 0 {
+                push(a, &[&"--size", &size.to_string()]);
+            }
             push(a, &[&"--perms", &"1777", &"--tmpfs", &dir]);
         }
         push(a, &[&"--tmpfs", &"/run", &"--tmpfs", &home]);
@@ -215,6 +223,11 @@ impl Sandbox {
                 &"/run/current-system",
             ],
         );
+
+        // It lists the names of the user's keys.
+        if Path::new("/proc/keys").exists() {
+            push(a, &[&"--ro-bind", &"/dev/null", &"/proc/keys"]);
+        }
 
         let empty = data.join("cache/empty");
         fs::create_dir_all(&empty)?;
@@ -245,6 +258,7 @@ impl Sandbox {
             }
         }
         shown.retain(|p| p.exists());
+        let tools = shown.len();
         for path in expose {
             let path = path
                 .canonicalize()
@@ -257,75 +271,72 @@ impl Sandbox {
             }
             shown.push(path);
         }
-        shown.dedup();
-        for path in &shown {
-            push(a, &[&"--ro-bind", path, path]);
-            let mut secrets = vec![];
-            find_secrets(path, 3, &mut secrets);
-            for secret in secrets {
-                if secret.is_dir() {
-                    push(a, &[&"--tmpfs", &secret]);
-                } else {
-                    push(a, &[&"--ro-bind", &blank, &secret]);
-                }
+        let mut masks = vec![];
+        for (n, path) in shown.iter().enumerate() {
+            push(a, &[&"--ro-bind-try", path, path]);
+            // Toolchains have a known shape. What the user adds may be anything.
+            let depth = (n < tools).then_some(3);
+            for secret in find_secrets(path, depth) {
+                let is_dir = secret.is_dir();
+                masks.push((secret, is_dir));
             }
-            if data.starts_with(path) {
-                push(a, &[&"--tmpfs", &data]);
-            }
+            ensure!(
+                masks.len() <= MAX_SECRETS,
+                "{} holds too many files that look like keys; expose a smaller folder",
+                path.display()
+            );
         }
-
-        let cache = data.join("cache/home");
-        fs::create_dir_all(&cache)?;
-        push(a, &[&"--bind", &cache, &home.join(".cache")]);
+        let data = shown
+            .iter()
+            .any(|p| data.starts_with(p))
+            .then_some(data.into());
 
         let mut caches = vec![];
         for rel in CACHES {
             let dest = place(rel);
-            let own = data.join("cache").join(rel.replace('/', "-"));
             let host = if dest.is_dir() { &dest } else { &empty };
-            let cache = Cache {
+            // The rest of the user's own ~/.cache may hold anything, so it is not shown.
+            let host = if *rel == ".cache" { &empty } else { host };
+            caches.push(Cache {
+                name: rel.trim_start_matches('.').replace('/', "-"),
                 host: host.clone(),
-                upper: own.join("upper"),
-                work: own.join("work"),
                 dest,
-            };
-            fs::create_dir_all(&cache.upper)?;
-            fs::create_dir_all(&cache.work)?;
-            caches.push(cache);
+            });
         }
         Ok(Sandbox {
             base: args,
+            masks,
+            blank,
+            data,
             project: project.into(),
             caches,
-            fetching: Arc::default(),
         })
     }
 
-    pub fn unlock_caches(&self) {
-        for c in &self.caches {
-            let _ = chmod(&c.work.join("work"), 0o700);
-        }
-    }
-
-    /// Arguments for bwrap. Keep the guard until the command is gone.
+    /// Arguments for bwrap. `caches` go with `self.caches`. `limit` is shell code that runs before the command.
     pub fn args(
         &self,
-        mount: Mount,
+        mount: &Mount,
+        caches: &[Mount],
         network: bool,
+        limit: &str,
         command: &str,
-    ) -> (Vec<OsString>, Option<OwnedMutexGuard<()>>) {
+    ) -> Vec<OsString> {
         let mut args = self.base.clone();
         let a = &mut args;
-        let guard = network
-            .then(|| self.fetching.clone().try_lock_owned().ok())
-            .flatten();
-        for c in &self.caches {
-            push(a, &[&"--overlay-src", &c.host]);
-            if guard.is_some() {
-                push(a, &[&"--overlay", &c.upper, &c.work, &c.dest]);
-            } else {
-                push(a, &[&"--overlay-src", &c.upper, &"--tmp-overlay", &c.dest]);
+        for (path, is_dir) in &self.masks {
+            // One that is gone by now has nothing to mount on.
+            match path.symlink_metadata() {
+                Ok(m) if m.is_dir() && *is_dir => push(a, &[&"--tmpfs", path]),
+                Ok(m) if m.is_file() => push(a, &[&"--ro-bind", &self.blank, path]),
+                _ => {}
             }
+        }
+        if let Some(data) = &self.data {
+            push(a, &[&"--tmpfs", data]);
+        }
+        for (cache, mount) in self.caches.iter().zip(caches) {
+            overlay(a, &cache.host, mount, &cache.dest);
         }
         if network {
             // Often a link into /run, which is hidden.
@@ -340,33 +351,92 @@ impl Sandbox {
             push(a, &[&"--setenv", &"CARGO_NET_OFFLINE", &"true"]);
             push(a, &[&"--setenv", &"GOPROXY", &"off"]);
         }
-        push(a, &[&"--overlay-src", &self.project]);
-        for lower in mount.lowers {
-            push(a, &[&"--overlay-src", lower]);
-        }
-        push(a, &[&"--overlay", &mount.upper, &mount.work, &self.project]);
+        overlay(a, &self.project, mount, &self.project);
         push(a, &[&"--chdir", &self.project, &"--"]);
         let shell = ["/usr/bin/bash", "/bin/bash"]
             .into_iter()
             .find(|s| Path::new(s).exists())
             .unwrap_or("/bin/sh");
-        push(a, &[&shell, &"-c", &command]);
-        (args, guard)
+        // A limit on processes must be set in here: outside it would count those of the user's desktop, too.
+        let start = format!("{limit}\nexec \"$0\" -c \"$1\"");
+        push(a, &[&shell, &"-c", &start, &shell, &command]);
+        args
     }
 }
 
-fn find_secrets(path: &Path, depth: u32, out: &mut Vec<PathBuf>) {
+fn overlay(a: &mut Vec<OsString>, base: &Path, mount: &Mount, dest: &Path) {
+    push(a, &[&"--overlay-src", &base]);
+    for lower in &mount.lowers {
+        push(a, &[&"--overlay-src", lower]);
+    }
+    push(a, &[&"--overlay", &mount.upper, &mount.work, &dest]);
+}
+
+/// A mount cannot be placed on a link, and what it points to is hidden or masked by itself.
+fn is_secret(path: &Path, kind: FileType) -> bool {
+    if kind.is_symlink() {
+        return false;
+    }
     if SECRETS.iter().any(|s| path.ends_with(s)) {
-        // A mount cannot be placed on a link, and what it points to is hidden or masked by itself.
-        if !path.is_symlink() {
-            out.push(path.into());
-        }
-        return;
+        return true;
     }
-    if depth == 0 || path.is_symlink() || !path.is_dir() {
-        return;
+    let Some(name) = path.file_name().map(|n| n.to_string_lossy()) else {
+        return false;
+    };
+    // `.env.local` and such, but not the templates that show which settings there are.
+    if let Some(rest) = name.strip_prefix(".env") {
+        let template = ["example", "sample", "template", "dist"];
+        return rest.is_empty()
+            || rest.starts_with('.') && !template.iter().any(|t| rest.ends_with(t));
     }
-    for entry in path.read_dir().into_iter().flatten().flatten() {
-        find_secrets(&entry.path(), depth - 1, out);
+    if !kind.is_file() {
+        return false;
     }
+    let ending = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    let ssh = ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"];
+    if ending == "pub" {
+        return false;
+    }
+    name == "credentials"
+        || ending == "env"
+        || KEY_FILES.contains(&ending)
+        || ssh.iter().any(|s| name.starts_with(s))
+        || name.starts_with("id_") && !name.contains('.')
+        || matches!(ending, "pem" | "key") && holds_private_key(path)
+}
+
+/// Toolchains ship lists of public certificates as .pem files, and need them.
+fn holds_private_key(path: &Path) -> bool {
+    let mut text = vec![];
+    let read = File::open(path).and_then(|f| f.take(4 << 20).read_to_end(&mut text));
+    read.is_err() || text.windows(11).any(|w| w == b"PRIVATE KEY")
+}
+
+/// The secrets in `path`, itself included, as far down as `depth`.
+fn find_secrets(path: &Path, depth: Option<usize>) -> Vec<PathBuf> {
+    let found = std::sync::Mutex::new(vec![]);
+    let walk = WalkBuilder::new(path)
+        .standard_filters(false)
+        .follow_links(false)
+        .max_depth(depth)
+        .build_parallel();
+    walk.run(|| {
+        Box::new(|entry| {
+            let Ok(entry) = entry else {
+                return WalkState::Continue;
+            };
+            if entry
+                .file_type()
+                .is_some_and(|t| is_secret(entry.path(), t))
+            {
+                let mut found = found.lock().unwrap_or_else(|e| e.into_inner());
+                found.push(entry.into_path());
+                return WalkState::Skip;
+            }
+            WalkState::Continue
+        })
+    });
+    let mut found = found.into_inner().unwrap_or_else(|e| e.into_inner());
+    found.sort();
+    found
 }

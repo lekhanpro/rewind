@@ -1,17 +1,27 @@
 //! Small file helpers: fingerprints, copies, and removal that copes with odd modes.
 
-use crate::view::{Node, Src, stat};
+use crate::view::{Node, Src, stat, too_deep};
 use anyhow::{Context, Result, ensure};
-use rustix::fs::{CWD, FileType, Mode, OFlags, mknodat};
+use rustix::{
+    fs::{
+        AtFlags, CWD, Dir, FileType, Mode, OFlags, ResolveFlags, chmodat, fchmod, mknodat, openat,
+        openat2, readlinkat, renameat, unlinkat,
+    },
+    io::Errno,
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
-    fs::{self, File, OpenOptions, Permissions},
+    ffi::{CStr, OsStr, OsString},
+    fs::{self, File, Permissions},
     io::Read,
-    os::unix::{
-        ffi::OsStrExt,
-        fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink},
+    os::{
+        fd::OwnedFd,
+        unix::{
+            ffi::{OsStrExt, OsStringExt},
+            fs::{MetadataExt, PermissionsExt, symlink},
+        },
     },
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 /// What a path held at some moment. Two equal ones mean nothing changed.
@@ -49,7 +59,7 @@ pub fn print(node: &Node) -> Print {
 
 fn print_leaf(src: &Src) -> Result<Print> {
     if src.meta.is_symlink() {
-        let target = src.path.read_link()?;
+        let target = read_link(&src.path)?;
         return Ok(Print::Link(hash(target.as_os_str().as_bytes())));
     }
     let mut hasher = blake3::Hasher::new();
@@ -64,13 +74,45 @@ pub fn hash(data: &[u8]) -> String {
     blake3::hash(data).to_hex().to_string()
 }
 
+/// Open `path` with no link anywhere on the way. The folders of the layers and the project are given by their real
+/// paths, so a link can only be one that a running command put there a moment ago to lead us outside.
+pub fn beneath(path: &Path, flags: OFlags) -> rustix::io::Result<OwnedFd> {
+    openat2(
+        CWD,
+        path,
+        flags | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+        ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS,
+    )
+}
+
+pub fn read_link(path: &Path) -> Result<PathBuf> {
+    let target = readlinkat(beneath(path, OFlags::PATH)?, "", vec![])?;
+    Ok(OsString::from_vec(target.into_bytes()).into())
+}
+
+pub fn list(path: &Path) -> Result<Vec<OsString>> {
+    let context = || format!("cannot list {}", path.display());
+    let fd = beneath(path, OFlags::RDONLY | OFlags::DIRECTORY).with_context(context)?;
+    let mut out = vec![];
+    for entry in Dir::new(fd)? {
+        let entry = entry.with_context(context)?;
+        if !dots(entry.file_name()) {
+            out.push(OsStr::from_bytes(entry.file_name().to_bytes()).to_owned());
+        }
+    }
+    Ok(out)
+}
+
+fn dots(name: &CStr) -> bool {
+    matches!(name.to_bytes(), b"." | b"..")
+}
+
 /// Open a plain file. Never follows a link, and never blocks on a pipe.
 pub fn open(path: &Path) -> Result<File> {
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32)
-        .open(path)
-        .with_context(|| format!("cannot open {}", path.display()))?;
+    let file: File = beneath(path, OFlags::RDONLY | OFlags::NONBLOCK)
+        .with_context(|| format!("cannot open {}", path.display()))?
+        .into();
     ensure!(
         file.metadata()?.is_file(),
         "{} is not a plain file",
@@ -85,7 +127,7 @@ pub fn same(a: &Src, b: &Src) -> bool {
         return true;
     }
     if a.meta.is_symlink() && b.meta.is_symlink() {
-        return matches!((a.path.read_link(), b.path.read_link()), (Ok(x), Ok(y)) if x == y);
+        return matches!((read_link(&a.path), read_link(&b.path)), (Ok(x), Ok(y)) if x == y);
     }
     a.meta.is_file()
         && b.meta.is_file()
@@ -136,26 +178,85 @@ pub fn chmod(path: &Path, mode: u32) -> Result<()> {
         .with_context(|| format!("cannot change the mode of {}", path.display()))
 }
 
+/// How far `remove` goes down before it moves folders up instead.
+const DEEP: u32 = 64;
+
 /// Remove a file or a whole folder, even when it holds folders we may not list. The kernel leaves such a one
-/// in every overlay work folder.
+/// in every overlay work folder. Works at any depth, also where paths are longer than the kernel takes.
 pub fn remove(path: &Path) -> Result<()> {
     let Some(meta) = stat(path)? else {
         return Ok(());
     };
+    let context = || format!("cannot remove {}", path.display());
     if !meta.is_dir() {
-        return fs::remove_file(path).with_context(|| format!("cannot remove {}", path.display()));
+        return fs::remove_file(path).with_context(context);
     }
     if meta.mode() & 0o700 != 0o700 {
         chmod(path, 0o700)?;
     }
-    for entry in fs::read_dir(path)? {
-        remove(&entry?.path())?;
+    let top = beneath(path, OFlags::RDONLY | OFlags::DIRECTORY).with_context(context)?;
+    let mut moved = 0;
+    loop {
+        let before = moved;
+        clear(&top, &top, 0, &mut moved).with_context(context)?;
+        if moved == before {
+            break;
+        }
     }
-    fs::remove_dir(path).with_context(|| format!("cannot remove {}", path.display()))
+    fs::remove_dir(path).with_context(context)
+}
+
+fn clear(dir: &OwnedFd, top: &OwnedFd, depth: u32, moved: &mut u32) -> rustix::io::Result<()> {
+    for entry in Dir::read_from(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if dots(name) {
+            continue;
+        }
+        let kind = match entry.file_type() {
+            FileType::Unknown => {
+                let stat = rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
+                FileType::from_raw_mode(stat.st_mode)
+            }
+            k => k,
+        };
+        if kind != FileType::Directory {
+            unlinkat(dir, name, AtFlags::empty())?;
+            continue;
+        }
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        if depth >= DEEP {
+            chmodat(dir, name, Mode::RWXU, AtFlags::empty())?;
+            loop {
+                *moved += 1;
+                match renameat(dir, name, top, format!(".deep-{moved}")) {
+                    Err(Errno::EXIST | Errno::NOTEMPTY | Errno::NOTDIR) => {}
+                    done => break done?,
+                }
+            }
+            continue;
+        }
+        let sub = match openat(dir, name, flags, Mode::empty()) {
+            Err(Errno::ACCESS) => {
+                chmodat(dir, name, Mode::RWXU, AtFlags::empty())?;
+                openat(dir, name, flags, Mode::empty())?
+            }
+            other => other?,
+        };
+        fchmod(&sub, Mode::RWXU)?;
+        clear(&sub, top, depth + 1, moved)?;
+        unlinkat(dir, name, AtFlags::REMOVEDIR)?;
+    }
+    Ok(())
 }
 
 /// Make sure we can read `path` and all below it, so that a stray `chmod 000` does not make a layer unusable.
 pub fn make_readable(path: &Path) -> Result<()> {
+    readable(path, Path::new(""))
+}
+
+fn readable(root: &Path, rel: &Path) -> Result<()> {
+    let path = root.join(rel);
     let meta = path.symlink_metadata()?;
     let need = match (meta.is_dir(), meta.is_file()) {
         (true, _) => 0o500,
@@ -163,11 +264,11 @@ pub fn make_readable(path: &Path) -> Result<()> {
         _ => return Ok(()),
     };
     if meta.mode() & need != need {
-        chmod(path, meta.mode() & 0o7777 | need)?;
+        chmod(&path, meta.mode() & 0o7777 | need)?;
     }
-    if meta.is_dir() {
-        for entry in fs::read_dir(path)? {
-            make_readable(&entry?.path())?;
+    if meta.is_dir() && !too_deep(rel) {
+        for entry in fs::read_dir(&path)? {
+            readable(root, &rel.join(entry?.file_name()))?;
         }
     }
     Ok(())

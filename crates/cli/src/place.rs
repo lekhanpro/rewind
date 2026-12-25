@@ -158,15 +158,19 @@ impl Store {
         )
     }
 
-    pub fn open(&self, id: &str) -> Result<Session> {
-        let dir = self.sessions.join(id);
+    /// The file with the steps of a session that exists.
+    pub fn steps(&self, id: &str) -> Result<PathBuf> {
+        let file = self.sessions.join(id).join("steps.jsonl");
         ensure!(
-            !id.is_empty()
-                && !id.starts_with('.')
-                && !id.contains('/')
-                && dir.join("steps.jsonl").is_file(),
+            !id.is_empty() && !id.starts_with('.') && !id.contains('/') && file.is_file(),
             "there is no session \"{id}\" for this project; `rewind sessions` lists them"
         );
+        Ok(file)
+    }
+
+    pub fn open(&self, id: &str) -> Result<Session> {
+        self.steps(id)?;
+        let dir = self.sessions.join(id);
         let Some(lock) = lock(&dir)? else {
             bail!(
                 "session {id} is open in another Rewind. Close that one, or start another with --new."
@@ -207,6 +211,16 @@ impl Store {
 
     pub fn latest(&self) -> Result<Option<String>> {
         Ok(self.list()?.into_iter().next().map(|s| s.0))
+    }
+
+    /// Sessions that ever applied anything, newest first. Only these can hold an apply that was cut off.
+    pub fn with_applies(&self) -> Result<Vec<String>> {
+        let applied = |id: &String| {
+            let backups = self.sessions.join(id).join("files/backups");
+            fs::read_dir(backups).is_ok_and(|mut d| d.next().is_some())
+        };
+        let all = self.list()?.into_iter().map(|s| s.0);
+        Ok(all.filter(applied).collect())
     }
 
     pub fn is_open(&self, id: &str) -> bool {

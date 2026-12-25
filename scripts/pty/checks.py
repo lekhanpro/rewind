@@ -16,13 +16,13 @@ LIMITS = {
 
 
 class Suite:
-    def __init__(self, spec, command, do):
-        self.spec, self.command, self.do = spec, command, do
+    def __init__(self, spec, fill, do):
+        self.spec, self.fill, self.command, self.do = spec, fill, fill(spec), do
         self.limits = LIMITS | spec.get("limits", {})
         self.size = tuple(spec.get("size", (160, 45)))
 
-    def open(self, env=None, ready=True):
-        s = Session(self.command, self.size, (self.spec.get("env") or {}) | (env or {}))
+    def open(self, env=None, ready=True, command=None):
+        s = Session(command or self.command, self.size, (self.spec.get("env") or {}) | (env or {}))
         try:
             if ready:
                 s.wait(self.spec["ready"], 30)
@@ -79,17 +79,17 @@ class Suite:
         return rows
 
     def panic(self):
-        how = self.spec.get("panic")
-        if not how:
-            return [("panic", "no way to cause one is configured", "-", None)]
-        with self.open(how.get("env")) as s:
-            for step in how.get("steps", []):
-                self.do(s, step)
-            s.wait_exit(10)
-            shown = how.get("says", "panicked")
-            return [self.left(s, "after a panic"),
-                    ("panic message readable", bool(re.search(shown, s.term.main_text())), True,
-                     bool(re.search(shown, s.term.main_text())))]
+        rows = []
+        for how in self.spec.get("panic", []):
+            with self.open(how.get("env"), command=how.get("command") and self.fill(how)) as s:
+                for step in how.get("steps", []):
+                    self.do(s, step)
+                s.wait_exit(10)
+                rows.append(self.left(s, f"after a panic {how['where']}"))
+                # On the ordinary screen, where it stays. Printed any earlier it is wiped with the app.
+                shown = bool(re.search(how["says"], s.term.main_text()))
+                rows.append((f"message of a panic {how['where']}", shown, True, shown))
+        return rows or [("panic", "no way to cause one is configured", "-", None)]
 
     def resize(self):
         rows, slow = [], []
@@ -186,7 +186,7 @@ ALL = ("startup", "restore", "panic", "resize", "idle", "latency", "frames")
 
 def main(args, command, do):
     spec = json.loads(Path(args.script).read_text())
-    suite = Suite(spec, command(spec, args), do)
+    suite = Suite(spec, lambda s: command(s, args), do)
     results, bad = {}, 0
     for name in args.only.split(",") if args.only else ALL:
         began = time.time()

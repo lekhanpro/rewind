@@ -33,7 +33,11 @@ fn parent(p: &str) -> &str {
     p.rsplit_once('/').map_or("", |x| x.0)
 }
 fn join(d: &str, n: &str) -> String {
-    if d.is_empty() { n.into() } else { format!("{d}/{n}") }
+    if d.is_empty() {
+        n.into()
+    } else {
+        format!("{d}/{n}")
+    }
 }
 fn under(p: &str, dir: &str) -> bool {
     p.strip_prefix(dir).is_some_and(|r| r.starts_with('/'))
@@ -53,7 +57,10 @@ fn content(r: &mut Rng) -> Vec<u8> {
 }
 /// A small edit rather than a whole new file, so that line counts mean something.
 fn tweak(r: &mut Rng, old: &[u8]) -> Vec<u8> {
-    let mut lines: Vec<Vec<u8>> = old.split_inclusive(|b| *b == b'\n').map(|l| l.to_vec()).collect();
+    let mut lines: Vec<Vec<u8>> = old
+        .split_inclusive(|b| *b == b'\n')
+        .map(|l| l.to_vec())
+        .collect();
     if lines.is_empty() {
         return content(r);
     }
@@ -66,7 +73,10 @@ fn tweak(r: &mut Rng, old: &[u8]) -> Vec<u8> {
     lines.concat()
 }
 fn printf(d: &[u8]) -> String {
-    format!("printf '{}'", d.iter().map(|b| format!("\\{b:03o}")).collect::<String>())
+    format!(
+        "printf '{}'",
+        d.iter().map(|b| format!("\\{b:03o}")).collect::<String>()
+    )
 }
 /// Always with ./ in front, so no name can pass for an option.
 fn at(p: &str) -> String {
@@ -76,15 +86,25 @@ fn at(p: &str) -> String {
 fn dirs(t: &Tree) -> Vec<String> {
     let mut v: Vec<String> = t
         .iter()
-        .filter(|(p, n)| matches!(n, Node::Dir { .. }) && !p.starts_with(".git") && p.matches('/').count() < 3)
+        .filter(|(p, n)| {
+            matches!(n, Node::Dir { .. }) && !p.starts_with(".git") && p.matches('/').count() < 3
+        })
         .map(|(p, _)| p.clone())
         .collect();
     v.push(String::new());
     v
 }
 fn pick(r: &mut Rng, t: &Tree, f: impl Fn(&str, &Node) -> bool) -> Option<String> {
-    let v: Vec<&String> = t.iter().filter(|(p, n)| !fixed(p) && f(p, n)).map(|(p, _)| p).collect();
-    if v.is_empty() { None } else { Some((*r.pick(&v)).clone()) }
+    let v: Vec<&String> = t
+        .iter()
+        .filter(|(p, n)| !fixed(p) && f(p, n))
+        .map(|(p, _)| p)
+        .collect();
+    if v.is_empty() {
+        None
+    } else {
+        Some((*r.pick(&v)).clone())
+    }
 }
 fn is_file(_: &str, n: &Node) -> bool {
     matches!(n, Node::File { .. })
@@ -117,13 +137,21 @@ fn shell_op(r: &mut Rng, t: &mut Tree) -> Option<String> {
         0..14 => {
             let (p, d) = (fresh(r, t, FILES)?, content(r));
             let c = format!("{} > {}", printf(&d), at(&p));
-            t.insert(p, Node::File { data: d, mode: 0o644 });
+            t.insert(
+                p,
+                Node::File {
+                    data: d,
+                    mode: 0o644,
+                },
+            );
             c
         }
         // Edits, in every way tools do it.
         14..36 => {
             let p = pick(r, t, writable)?;
-            let Some(Node::File { data, .. }) = t.get_mut(&p) else { unreachable!() };
+            let Some(Node::File { data, .. }) = t.get_mut(&p) else {
+                unreachable!()
+            };
             let f = at(&p);
             match r.below(5) {
                 0 => {
@@ -136,7 +164,10 @@ fn shell_op(r: &mut Rng, t: &mut Tree) -> Option<String> {
                 }
                 2 => {
                     *data = tweak(r, data);
-                    format!("cp -p {f} ./.rwtmp; {} > ./.rwtmp; mv -fT ./.rwtmp {f}", printf(data))
+                    format!(
+                        "cp -p {f} ./.rwtmp; {} > ./.rwtmp; mv -fT ./.rwtmp {f}",
+                        printf(data)
+                    )
                 }
                 3 => {
                     data.clear();
@@ -146,7 +177,10 @@ fn shell_op(r: &mut Rng, t: &mut Tree) -> Option<String> {
                 _ if !data.is_empty() => {
                     let i = r.below(data.len());
                     data[i] = if data[i] == b'~' { b'!' } else { b'~' };
-                    format!("t=$(stat -c %y {f}); {} > {f}; touch -d \"$t\" {f}", printf(data))
+                    format!(
+                        "t=$(stat -c %y {f}); {} > {f}; touch -d \"$t\" {f}",
+                        printf(data)
+                    )
                 }
                 _ => return None,
             }
@@ -172,7 +206,15 @@ fn shell_op(r: &mut Rng, t: &mut Tree) -> Option<String> {
         }
         54..64 => {
             let p = pick(r, t, |_, _| true)?;
-            let to = fresh(r, t, if matches!(t[&p], Node::Dir { .. }) { DIRS } else { FILES })?;
+            let to = fresh(
+                r,
+                t,
+                if matches!(t[&p], Node::Dir { .. }) {
+                    DIRS
+                } else {
+                    FILES
+                },
+            )?;
             if under(&to, &p) || (matches!(t[&p], Node::Dir { .. }) && to.ends_with(".log")) {
                 return None;
             }
@@ -193,7 +235,9 @@ fn shell_op(r: &mut Rng, t: &mut Tree) -> Option<String> {
         68..74 => {
             let p = pick(r, t, is_file)?;
             let m = *r.pick(&[0o644, 0o755, 0o600, 0o700, 0o444, 0o555]);
-            let Some(Node::File { mode, .. }) = t.get_mut(&p) else { unreachable!() };
+            let Some(Node::File { mode, .. }) = t.get_mut(&p) else {
+                unreachable!()
+            };
             *mode = m;
             format!("chmod {m:o} {}", at(&p))
         }
@@ -221,12 +265,25 @@ fn shell_op(r: &mut Rng, t: &mut Tree) -> Option<String> {
             format!("rm -f {1}; ln -s -T -- {0} {1}", q(&to), at(&p))
         }
         88..91 => {
-            let p = pick(r, t, |p, n| !matches!(n, Node::Dir { .. }) && !p.ends_with(".log"))?;
+            let p = pick(r, t, |p, n| {
+                !matches!(n, Node::Dir { .. }) && !p.ends_with(".log")
+            })?;
             let d = content(r);
             t.insert(p.clone(), Node::Dir { mode: 0o755 });
             let f = join(&p, "a.txt");
-            let c = format!("rm -f {0}; mkdir {0}; {1} > {2}", at(&p), printf(&d), at(&f));
-            t.insert(f, Node::File { data: d, mode: 0o644 });
+            let c = format!(
+                "rm -f {0}; mkdir {0}; {1} > {2}",
+                at(&p),
+                printf(&d),
+                at(&f)
+            );
+            t.insert(
+                f,
+                Node::File {
+                    data: d,
+                    mode: 0o644,
+                },
+            );
             c
         }
         91..94 => {
@@ -234,7 +291,13 @@ fn shell_op(r: &mut Rng, t: &mut Tree) -> Option<String> {
             let d = content(r);
             remove(t, &p);
             let c = format!("rm -rf {0}; {1} > {0}", at(&p), printf(&d));
-            t.insert(p, Node::File { data: d, mode: 0o644 });
+            t.insert(
+                p,
+                Node::File {
+                    data: d,
+                    mode: 0o644,
+                },
+            );
             c
         }
         // The new folder must hide everything the old one held.
@@ -243,13 +306,27 @@ fn shell_op(r: &mut Rng, t: &mut Tree) -> Option<String> {
             let d = content(r);
             remove(t, &p);
             let f = join(&p, "b.rs");
-            let c = format!("rm -rf {0}; mkdir {0}; {1} > {2}", at(&p), printf(&d), at(&f));
+            let c = format!(
+                "rm -rf {0}; mkdir {0}; {1} > {2}",
+                at(&p),
+                printf(&d),
+                at(&f)
+            );
             t.insert(p, Node::Dir { mode: 0o755 });
-            t.insert(f, Node::File { data: d, mode: 0o644 });
+            t.insert(
+                f,
+                Node::File {
+                    data: d,
+                    mode: 0o644,
+                },
+            );
             c
         }
         97..100 => {
-            let (p, to) = (pick(r, t, |_, n| matches!(n, Node::Dir { .. }))?, fresh(r, t, DIRS)?);
+            let (p, to) = (
+                pick(r, t, |_, n| matches!(n, Node::Dir { .. }))?,
+                fresh(r, t, DIRS)?,
+            );
             if under(&to, &p) {
                 return None;
             }
@@ -265,18 +342,28 @@ fn shell_op(r: &mut Rng, t: &mut Tree) -> Option<String> {
 }
 
 /// A whole-file write through the API.
-fn host_op(r: &mut Rng, t: &mut Tree) -> Option<(String, Vec<u8>)> {
+fn host_op(r: &mut Rng, t: &mut Tree, avoid: &BTreeSet<String>) -> Option<(String, Vec<u8>)> {
     let p = match r.below(10) {
         0..5 => pick(r, t, writable)?,
         5..8 => fresh(r, t, FILES)?,
         _ => {
             let d = fresh(r, t, DIRS)?;
+            if avoid.contains(&d) {
+                return None;
+            }
             join(&join(&d, "made/up"), r.pick(FILES))
         }
     };
     let old = t.get(&p).cloned();
     let (d, mode) = match old {
-        Some(Node::File { data, mode }) => (if r.chance(60) { tweak(r, &data) } else { content(r) }, mode),
+        Some(Node::File { data, mode }) => (
+            if r.chance(60) {
+                tweak(r, &data)
+            } else {
+                content(r)
+            },
+            mode,
+        ),
         _ => (content(r), 0o644),
     };
     let mut up = parent(&p).to_string();
@@ -284,7 +371,13 @@ fn host_op(r: &mut Rng, t: &mut Tree) -> Option<(String, Vec<u8>)> {
         t.entry(up.clone()).or_insert(Node::Dir { mode: 0o755 });
         up = parent(&up).to_string();
     }
-    t.insert(p.clone(), Node::File { data: d.clone(), mode });
+    t.insert(
+        p.clone(),
+        Node::File {
+            data: d.clone(),
+            mode,
+        },
+    );
     Some((p, d))
 }
 
@@ -319,11 +412,16 @@ fn differing(a: &Tree, b: &Tree) -> BTreeMap<String, ChangeKind> {
         .collect()
 }
 
-/// None for anything but text.
+/// None for anything but text. A lone carriage return has a test of its own.
 fn lines(n: Option<&Node>) -> Option<i64> {
     match n {
         Some(Node::File { data, .. }) => {
-            let s = std::str::from_utf8(data).ok().filter(|s| !s.contains('\0'))?;
+            let s = std::str::from_utf8(data)
+                .ok()
+                .filter(|s| !s.contains('\0'))?;
+            if s.replace("\r\n", "").contains('\r') {
+                return None;
+            }
             Some(s.split_inclusive('\n').count() as i64)
         }
         None | Some(Node::Dir { .. }) => Some(0),
@@ -342,12 +440,20 @@ fn check_changes(what: &str, old: &Tree, new: &Tree, got: &[Change]) -> Vec<Stri
             bad.push(format!("{what}: {p:?} listed twice"));
         }
         if !want.contains_key(&p) {
-            bad.push(format!("{what}: {c:?} listed, but nothing changed: {:?} -> {:?}", old.get(&p), new.get(&p)));
+            bad.push(format!(
+                "{what}: {c:?} listed, but nothing changed: {:?} -> {:?}",
+                old.get(&p),
+                new.get(&p)
+            ));
         }
     }
     for (p, kind) in &want {
         let Some(c) = have.get(p) else {
-            bad.push(format!("{what}: {p:?} {kind:?} not listed: {:?} -> {:?}", old.get(p), new.get(p)));
+            bad.push(format!(
+                "{what}: {p:?} {kind:?} not listed: {:?} -> {:?}",
+                old.get(p),
+                new.get(p)
+            ));
             continue;
         };
         if c.kind != *kind {
@@ -365,8 +471,84 @@ fn check_changes(what: &str, old: &Tree, new: &Tree, got: &[Change]) -> Vec<Stri
                 }
             };
             if !ok {
-                bad.push(format!("{what}: {p:?} counted +{add} -{rem} for {o:?} -> {n:?}"));
+                bad.push(format!(
+                    "{what}: {p:?} counted +{add} -{rem} for {o:?} -> {n:?}"
+                ));
             }
+        }
+    }
+    bad
+}
+
+/// The diff must turn the old text of every changed file into the new one, by the standard tool.
+fn check_diff(
+    what: &str,
+    dir: &std::path::Path,
+    diff: &str,
+    old: &Tree,
+    new: &Tree,
+    listed: &[Change],
+) -> Vec<String> {
+    let mut parts: Vec<String> = vec![];
+    for l in diff.split_inclusive('\n') {
+        if l.starts_with("diff --git ") || parts.is_empty() {
+            parts.push(String::new());
+        }
+        parts.last_mut().unwrap().push_str(l);
+    }
+    let dir = tempfile::tempdir_in(dir).unwrap();
+    let patch = dir.path().join("patch");
+    let git = |args: &[&str], cwd: &std::path::Path| {
+        std::process::Command::new("git")
+            .args(["apply", "-p1"])
+            .args(args)
+            .arg(&patch)
+            .current_dir(cwd)
+            .env("GIT_CEILING_DIRECTORIES", dir.path().parent().unwrap())
+            .output()
+            .unwrap()
+    };
+    let mut by_path = HashMap::new();
+    let mut bad = vec![];
+    for p in parts.iter().filter(|p| !p.is_empty()) {
+        std::fs::write(&patch, p).unwrap();
+        let out = git(&["--numstat", "-z"], dir.path());
+        let s = String::from_utf8_lossy(&out.stdout).into_owned();
+        // Links, modes and binaries. If it was text after all, it is missed below.
+        if let Some(name) = s.trim_end_matches('\0').splitn(3, '\t').nth(2) {
+            by_path.insert(name.to_string(), p);
+        }
+    }
+    for c in listed {
+        let path = c.path.to_string_lossy().into_owned();
+        let (o, n) = (old.get(&path), new.get(&path));
+        let text = |x: Option<&Node>| match x {
+            Some(Node::File { data, .. }) => Some(data.clone()),
+            _ => None,
+        };
+        let (a, b) = (text(o), text(n));
+        if lines(o).is_none()
+            || lines(n).is_none()
+            || a.clone().unwrap_or_default() == b.clone().unwrap_or_default()
+        {
+            continue;
+        }
+        let Some(part) = by_path.get(&path) else {
+            bad.push(format!("{what}: {path:?} is not in the diff:\n{diff}"));
+            continue;
+        };
+        std::fs::write(&patch, part).unwrap();
+        let work = tempfile::tempdir_in(dir.path()).unwrap();
+        let f = work.path().join(&path);
+        if let Some(a) = &a {
+            put(&f, a);
+        }
+        let out = git(&[], work.path());
+        if !out.status.success() || std::fs::read(&f).ok() != b {
+            bad.push(format!(
+                "{what}: the diff of {path:?} does not lead from {o:?} to {n:?}: {}\n{part}",
+                String::from_utf8_lossy(&out.stderr)
+            ));
         }
     }
     bad
@@ -382,7 +564,8 @@ struct Open {
     log: Vec<String>,
 }
 
-async fn run(seed: u64, layers: usize) {
+/// With `stay`, applies are left in the real folder for a while. No step may look any different for it.
+async fn run(seed: u64, layers: usize, stay: bool) {
     let mut r = Rng(seed);
     let mut lab = Lab::new(&[
         (".gitignore", "*.log\n/build/\n"),
@@ -404,15 +587,29 @@ async fn run(seed: u64, layers: usize) {
         std::fs::create_dir(lab.project.join("deep")).unwrap();
     }
     let original = disk(&lab.project);
+    // What the real folder should hold, and the applies in it with what was there before each.
+    let mut real = original.clone();
+    let mut stack: Vec<(String, Tree)> = vec![];
     // Every committed state: its chain of layers and what it should hold.
     let mut done: Vec<(Vec<LayerId>, Tree)> = vec![(vec![], original.clone())];
     let (mut ops, mut applies, mut bad) = (0, 0, vec![]);
     let mut open: Vec<Open> = vec![];
+    // To look past a known bug, `write_below_a_deleted_file`, without losing the rest of a run to it.
+    let steer = std::env::var_os("RW_ACCEPT_AVOID").is_some();
+    let mut avoid = BTreeSet::new();
 
     while done.len() < layers || !open.is_empty() {
         // Up to three layers are open at once, often forks of the same step.
         if done.len() < layers && (open.is_empty() || (open.len() < 3 && r.chance(30))) {
-            let i = if r.chance(60) { done.len() - 1 } else { r.below(done.len()) };
+            let mut i = if r.chance(60) {
+                done.len() - 1
+            } else {
+                r.below(done.len())
+            };
+            if i == 0 && !stack.is_empty() {
+                // Whether an empty chain means the project now or at the start is open.
+                i = done.len() - 1;
+            }
             let (chain, base) = done[i].clone();
             let id = lab.begin(&chain).await;
             open.push(Open {
@@ -429,28 +626,62 @@ async fn run(seed: u64, layers: usize) {
         let o = &mut open[i];
         for _ in 0..1 + r.below(3) {
             let before = o.now.clone();
+            if steer {
+                avoid.extend(
+                    before
+                        .iter()
+                        .filter(|(_, n)| !matches!(n, Node::Dir { .. }))
+                        .map(|(p, _)| p.clone()),
+                );
+            }
             if r.chance(40) {
-                let Some((p, d)) = host_op(&mut r, &mut o.now) else { continue };
-                o.log.push(format!("write {p:?} {:?}", String::from_utf8_lossy(&d)));
+                let Some((p, d)) = host_op(&mut r, &mut o.now, &avoid) else {
+                    continue;
+                };
+                o.log
+                    .push(format!("write {p:?} {:?}", String::from_utf8_lossy(&d)));
                 let w = lab.f().write(o.id, &p, &d).await;
-                w.unwrap_or_else(|e| panic!("seed {seed}: write {p:?}: {e:#}\n{}", o.log.join("\n")));
-                o.by_host.extend(differing(&before, &o.now).into_keys());
+                w.unwrap_or_else(|e| {
+                    panic!(
+                        "seed {seed} on {:?}: write {p:?}: {e:#}\n{}\n{}",
+                        o.chain,
+                        o.log.join("\n"),
+                        bad.join("\n")
+                    )
+                });
+                // Writing what is there already still makes it the edit tool's.
+                o.by_host.insert(p);
                 ops += 1;
             } else {
-                let cmds: Vec<String> =
-                    (0..1 + r.below(7)).filter_map(|_| shell_op(&mut r, &mut o.now)).collect();
+                let cmds: Vec<String> = (0..1 + r.below(7))
+                    .filter_map(|_| shell_op(&mut r, &mut o.now))
+                    .collect();
                 ops += cmds.len();
                 o.log.extend(cmds.iter().map(|c| format!("$ {c}")));
                 let script = format!("set -e; umask 022\n{}", cmds.join("\n"));
                 let res = lab.exec(o.id, &script).await.unwrap();
-                assert_eq!(res.code, Some(0), "seed {seed}: {}\n{}", res.output, o.log.join("\n"));
+                assert_eq!(
+                    res.code,
+                    Some(0),
+                    "seed {seed} on {:?}: {}\n{}\n{}",
+                    o.chain,
+                    res.output,
+                    o.log.join("\n"),
+                    bad.join("\n")
+                );
                 o.by_shell.extend(differing(&before, &o.now).into_keys());
             }
         }
         if let Some(p) = pick(&mut r, &o.now, is_file) {
-            let Node::File { data, .. } = &o.now[&p] else { unreachable!() };
+            let Node::File { data, .. } = &o.now[&p] else {
+                unreachable!()
+            };
             let got = lab.f().read(o.id, &p).await.unwrap();
-            assert!(got.as_ref() == Some(data), "seed {seed}: open read of {p:?}: {got:?}\n{}", o.log.join("\n"));
+            assert!(
+                got.as_ref() == Some(data),
+                "seed {seed}: open read of {p:?}: {got:?}\n{}",
+                o.log.join("\n")
+            );
         }
         if r.chance(40) {
             continue;
@@ -467,12 +698,30 @@ async fn run(seed: u64, layers: usize) {
             let p = c.path.to_string_lossy().into_owned();
             let (s, h) = (o.by_shell.contains(&p), o.by_host.contains(&p));
             if s != h && c.by_shell != s {
-                now.push(format!("{what}: {p:?} by_shell is {}, want {s}", c.by_shell));
+                now.push(format!(
+                    "{what}: {p:?} by_shell is {}, want {s}",
+                    c.by_shell
+                ));
             }
+        }
+        if r.chance(25) {
+            let d = lab.f().diff(o.id, false).await.unwrap();
+            now.extend(check_diff(
+                &what,
+                &lab.outside,
+                &d,
+                &o.base,
+                &o.now,
+                &changes,
+            ));
         }
         let mut chain = o.chain.clone();
         chain.push(o.id);
-        now.extend(tree_diff(&o.now, &lab.view(&chain).await).into_iter().map(|d| format!("{what}: {d}")));
+        now.extend(
+            tree_diff(&o.now, &lab.view(&chain).await)
+                .into_iter()
+                .map(|d| format!("{what}: {d}")),
+        );
         for (p, n) in &o.now {
             if let Node::File { data, .. } = n {
                 let got = lab.f().read(o.id, p).await.unwrap();
@@ -482,23 +731,45 @@ async fn run(seed: u64, layers: usize) {
             }
         }
         // A deleted path may still lead somewhere if a folder above it became a link.
-        let via_link = |p: &str| o.now.iter().any(|(l, n)| matches!(n, Node::Link { .. }) && under(p, l));
-        for p in o.base.keys().filter(|p| !o.now.contains_key(*p) && !via_link(p)) {
+        let via_link = |p: &str| {
+            o.now
+                .iter()
+                .any(|(l, n)| matches!(n, Node::Link { .. }) && under(p, l))
+        };
+        for p in o
+            .base
+            .keys()
+            .filter(|p| !o.now.contains_key(*p) && !via_link(p))
+        {
             if let Ok(Some(d)) = lab.f().read(o.id, p).await {
                 now.push(format!("{what}: deleted {p:?} still reads as {d:?}"));
             }
         }
         if !now.is_empty() {
-            now.push(format!("operations of that layer:\n    {}", o.log.join("\n    ")));
+            now.push(format!(
+                "operations of that layer:\n    {}",
+                o.log.join("\n    ")
+            ));
             bad.extend(now);
         }
-        assert_tree(&original, &disk(&lab.project), &format!("{what}: real project touched"));
+        assert_tree(
+            &real,
+            &disk(&lab.project),
+            &format!("{what}: real project touched"),
+        );
         done.push((chain, o.now));
 
         if r.chance(20) {
-            let (chain, want) = r.pick(&done);
+            let (chain, want) = if stack.is_empty() {
+                r.pick(&done)
+            } else {
+                r.pick(&done[1..])
+            };
             let d = tree_diff(want, &lab.view(chain).await);
-            bad.extend(d.into_iter().map(|d| format!("seed {seed}: older state {chain:?} changed: {d}")));
+            bad.extend(
+                d.into_iter()
+                    .map(|d| format!("seed {seed}: older state {chain:?} changed: {d}")),
+            );
         }
         if open.is_empty() && r.chance(25) {
             lab.reopen();
@@ -510,14 +781,17 @@ async fn run(seed: u64, layers: usize) {
             let what = format!("seed {seed} apply {chain:?}");
             let plan = lab.f().plan_apply(l).await.expect("plan");
             if !plan.conflicts.is_empty() {
-                bad.push(format!("{what}: conflicts without any edit by the user: {:?}", plan.conflicts));
+                bad.push(format!(
+                    "{what}: conflicts without any edit by the user: {:?}",
+                    plan.conflicts
+                ));
                 continue;
             }
             let all = want.clone();
             for (p, _) in &plan.skipped {
                 let p = p.to_string_lossy().into_owned();
                 if circles(&all, &p) {
-                    match original.get(&p) {
+                    match real.get(&p) {
                         Some(n) => want.insert(p, n.clone()),
                         None => want.remove(&p),
                     };
@@ -525,30 +799,64 @@ async fn run(seed: u64, layers: usize) {
                     bad.push(format!("{what}: {p:?} skipped: {:?}", plan.skipped));
                 }
             }
-            bad.extend(check_changes(&format!("{what} plan"), &original, &want, &plan.changes));
+            bad.extend(check_changes(
+                &format!("{what} plan"),
+                &real,
+                &want,
+                &plan.changes,
+            ));
             let id = match lab.f().apply(l).await {
                 Ok(id) => id,
                 Err(e) => {
                     bad.push(format!("{what}: failed: {e:#}"));
-                    assert_tree(&original, &disk(&lab.project), &format!("{what}: failed and left a mess"));
+                    assert_tree(
+                        &real,
+                        &disk(&lab.project),
+                        &format!("{what}: failed and left a mess"),
+                    );
                     continue;
                 }
             };
             let leaf = |p: &str, n: &Node| !matches!(n, Node::Dir { .. }) && !ignored(p);
             let mut want: Tree = want.into_iter().filter(|(p, n)| leaf(p, n)).collect();
-            want.extend(original.iter().filter(|(p, _)| ignored(p)).map(|(p, n)| (p.clone(), n.clone())));
+            want.extend(
+                real.iter()
+                    .filter(|(p, _)| ignored(p))
+                    .map(|(p, n)| (p.clone(), n.clone())),
+            );
             let mut got = disk(&lab.project);
             got.retain(|_, n| !matches!(n, Node::Dir { .. }));
-            bad.extend(tree_diff(&want, &got).into_iter().map(|d| format!("{what}: {d}")));
-            match lab.f().unapply(&id).await {
-                Ok(()) => assert_tree(&original, &disk(&lab.project), &format!("{what}: after unapply")),
-                Err(e) => panic!("{what}: unapply: {e:#}\n{}", bad.join("\n")),
+            bad.extend(
+                tree_diff(&want, &got)
+                    .into_iter()
+                    .map(|d| format!("{what}: {d}")),
+            );
+            stack.push((id, std::mem::replace(&mut real, disk(&lab.project))));
+            while !stack.is_empty() && !(stay && stack.len() < 5 && r.chance(70)) {
+                let (id, before) = stack.pop().unwrap();
+                match lab.f().unapply(&id).await {
+                    Ok(()) => assert_tree(
+                        &before,
+                        &disk(&lab.project),
+                        &format!("{what}: after unapply of {id}"),
+                    ),
+                    Err(e) => panic!("{what}: unapply: {e:#}\n{}", bad.join("\n")),
+                }
+                real = before;
             }
         }
         assert!(bad.len() < 40, "many mismatches\n{}", bad.join("\n"));
     }
-    println!("seed {seed}: {ops} operations, {} layers, {applies} applies", done.len() - 1);
-    assert!(bad.is_empty(), "{} mismatches\n{}", bad.len(), bad.join("\n"));
+    println!(
+        "seed {seed}: {ops} operations, {} layers, {applies} applies",
+        done.len() - 1
+    );
+    assert!(
+        bad.is_empty(),
+        "{} mismatches\n{}",
+        bad.len(),
+        bad.join("\n")
+    );
 }
 
 fn env(k: &str) -> Option<u64> {
@@ -556,16 +864,17 @@ fn env(k: &str) -> Option<u64> {
 }
 
 macro_rules! seeds {
-    ($($name:ident $seed:expr;)*) => {$(
+    ($($name:ident $seed:expr, $stay:expr;)*) => {$(
         #[tokio::test(flavor = "multi_thread")]
         async fn $name() {
-            run(env("RW_ACCEPT_SEED").unwrap_or($seed), env("RW_ACCEPT_LAYERS").unwrap_or(120) as usize).await;
+            run(env("RW_ACCEPT_SEED").unwrap_or($seed), env("RW_ACCEPT_LAYERS").unwrap_or(120) as usize, $stay).await;
         }
     )*};
 }
 seeds! {
-    random_tree_1 1;
-    random_tree_2 0xdecaf;
-    random_tree_3 20261225;
-    random_tree_4 777;
+    random_tree_1 1, false;
+    random_tree_2 0xdecaf, false;
+    random_tree_3 20261225, false;
+    random_tree_4 777, false;
+    random_tree_with_applies_left_in_place 5, true;
 }

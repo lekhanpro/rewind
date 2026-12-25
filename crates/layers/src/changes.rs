@@ -1,8 +1,9 @@
 //! Finds what differs between two views, and describes it.
 
 use crate::{
-    fsx::{self, mode, same},
-    view::{Node, Src, View, is_opaque, lookup, names, stat},
+    fsx::{self, mode, read_link, same},
+    index::Index,
+    view::{Node, Src, View, is_opaque, lookup, names, stat, too_deep},
 };
 use anyhow::Result;
 use ignore::{
@@ -45,12 +46,13 @@ impl<'a> Walk<'a> {
             skipped: vec![],
             ignores: Ignores::new(new),
         };
-        walk.dir(Path::new(""), &new.roots, &old.roots, touched, false)?;
+        walk.dir(Path::new(""), &new.roots, &old.roots, touched, false, false)?;
         Ok(walk)
     }
 
     /// `all` compares every name rather than only touched ones. Needed below a folder that was replaced, because
-    /// what vanished with the old one is not mentioned anywhere.
+    /// what vanished with the old one is not mentioned anywhere. Below a folder that is `ignored` only files that
+    /// git tracks count.
     fn dir(
         &mut self,
         rel: &Path,
@@ -58,7 +60,12 @@ impl<'a> Walk<'a> {
         old: &[PathBuf],
         touched: &[PathBuf],
         all: bool,
+        ignored: bool,
     ) -> Result<()> {
+        if too_deep(rel) {
+            self.skipped.push((rel.into(), "nested too deep".into()));
+            return Ok(());
+        }
         let mut list = names(touched)?;
         if all {
             list.extend(names(new)?);
@@ -75,9 +82,20 @@ impl<'a> Walk<'a> {
                     .push((rel, "git's own data is never copied".into()));
                 continue;
             }
-            if self.ignores.ignored(&rel, n.is_dir() || o.is_dir())? {
-                self.skipped.push((rel, "ignored by .gitignore".into()));
+            let is_dir = n.is_dir() || o.is_dir();
+            let hidden = ignored || self.ignores.ignored(&rel, is_dir)?;
+            if hidden && !self.ignores.tracks(&rel, is_dir) {
+                // Once is enough for a whole folder.
+                if !ignored {
+                    self.skipped.push((rel, "ignored by .gitignore".into()));
+                }
                 continue;
+            }
+            // Git goes by its list and not by the rules for a file it tracks.
+            let hidden = hidden && is_dir;
+            if hidden && !ignored {
+                let why = "ignored by .gitignore, except what git tracks".into();
+                self.skipped.push((rel.clone(), why));
             }
             if n.is_dir() && o.is_dir() {
                 let (mut below, mut all) = (vec![], all);
@@ -91,7 +109,7 @@ impl<'a> Walk<'a> {
                         None => {}
                     }
                 }
-                self.dir(&rel, n.dirs(), o.dirs(), &below, all)?;
+                self.dir(&rel, n.dirs(), o.dirs(), &below, all, hidden)?;
                 continue;
             }
             let odd = [n.leaf_ref(), o.leaf_ref()]
@@ -105,9 +123,9 @@ impl<'a> Walk<'a> {
             }
             if n.is_dir() {
                 self.pair(&rel, None, o.leaf());
-                self.dir(&rel, n.dirs(), &[], &[], true)?;
+                self.dir(&rel, n.dirs(), &[], &[], true, hidden)?;
             } else if o.is_dir() {
-                self.dir(&rel, &[], o.dirs(), &[], true)?;
+                self.dir(&rel, &[], o.dirs(), &[], true, hidden)?;
                 self.pair(&rel, n.leaf(), None);
             } else {
                 self.pair(&rel, n.leaf(), o.leaf());
@@ -187,11 +205,18 @@ impl Pair {
             None => out.push_str("Binary file changed\n"),
             Some((old, new)) if old != new => {
                 let diff = compare(&old, &new);
-                let _ = write!(
-                    out,
-                    "{}",
-                    diff.unified_diff().context_radius(3).header(&a, &b)
-                );
+                let _ = writeln!(out, "--- {a}\n+++ {b}");
+                // Written out by hand, because the library takes a carriage return at the end for a whole line, and
+                // the next header would continue it.
+                for hunk in diff.unified_diff().context_radius(3).iter_hunks() {
+                    let _ = writeln!(out, "{}", hunk.header());
+                    for change in hunk.iter_changes() {
+                        let _ = write!(out, "{}{}", change.tag(), change.value());
+                        if !change.value().ends_with('\n') {
+                            out.push_str("\n\\ No newline at end of file\n");
+                        }
+                    }
+                }
             }
             _ => {}
         }
@@ -223,7 +248,7 @@ fn text(src: &Option<Src>) -> Option<String> {
         return Some(String::new());
     };
     if src.meta.is_symlink() {
-        return Some(src.path.read_link().ok()?.to_string_lossy().into_owned());
+        return Some(read_link(&src.path).ok()?.to_string_lossy().into_owned());
     }
     let mut data = vec![];
     let file = fsx::open(&src.path).ok()?;
@@ -238,10 +263,13 @@ fn text(src: &Option<Src>) -> Option<String> {
 }
 
 fn compare<'a>(old: &'a str, new: &'a str) -> TextDiff<'a, 'a, str> {
+    // Not `diff_lines`, which ends a line at a lone carriage return, too. Git does not.
+    let lines = |s: &'a str| s.split_inclusive('\n').collect::<Vec<_>>();
     // On time out the diff is still right, only longer than it could be.
     TextDiff::configure()
         .timeout(Duration::from_secs(1))
-        .diff_lines(old, new)
+        .newline_terminated(true)
+        .diff_slices(&lines(old), &lines(new))
 }
 
 fn count(old: &str, new: &str) -> (u32, u32) {
@@ -267,6 +295,8 @@ struct Ignores<'a> {
     view: &'a View,
     exclude: Option<Gitignore>,
     cache: HashMap<PathBuf, Option<Gitignore>>,
+    /// Read when the first ignored file turns up.
+    index: Option<Index>,
 }
 
 impl<'a> Ignores<'a> {
@@ -276,7 +306,16 @@ impl<'a> Ignores<'a> {
             view,
             exclude,
             cache: HashMap::new(),
+            index: None,
         }
+    }
+
+    /// Whether git tracks `rel`, or something in it. The agent's own index does not count.
+    fn tracks(&mut self, rel: &Path, is_dir: bool) -> bool {
+        let index = self
+            .index
+            .get_or_insert_with(|| Index::load(&self.view.project));
+        index.has(rel) || is_dir && index.has_below(rel)
     }
 
     /// Whether `rel` itself is matched. The walk never goes below an ignored folder, so its parents are not.

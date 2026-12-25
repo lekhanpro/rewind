@@ -1,1 +1,17 @@
-{"title": "Set of ranges", "language": "rust", "kind": "off-by-one", "needs": ["rustc"], "check": ["sh", "check.sh"]}
+{
+  "title": "Set of ranges",
+  "language": "rust",
+  "kind": "off-by-one",
+  "needs": [
+    "rustc"
+  ],
+  "check": [
+    "sh",
+    "check.sh"
+  ],
+  "example": [
+    "bash",
+    "-c",
+    "d=$(mktemp -d); trap 'rm -rf $d' EXIT; { cat src/lib.rs; cat <<'E'\n#[test]\nfn example() { let mut s = RangeSet::new(); s.insert(0, 4); s.insert(5, 9); assert_eq!(s.ranges(), [(0, 9)]); assert!(s.contains(9)); }\nE\n} >$d/x.rs; rustc --edition 2021 --test $d/x.rs -o $d/x && $d/x"
+  ]
+}

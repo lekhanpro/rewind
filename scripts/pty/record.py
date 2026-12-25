@@ -2,7 +2,7 @@
 
 import subprocess
 
-from PIL import Image
+from PIL import Image, ImageChops
 
 from emulator import Emulator
 from render import Renderer
@@ -67,7 +67,14 @@ def save(path, log, fps=25, size=16, width=None, longest=None, **options):
     for _, t in images:
         total += t
         marks.append(round(total * 100))
-    flat[0].save(path, save_all=True, append_images=flat[1:], loop=0, disposal=1, optimize=False,
+    # What did not change becomes see-through, which compresses to almost nothing.
+    thin = flat[:1]
+    for before, now in zip(flat, flat[1:]):
+        same = ImageChops.difference(before.convert("RGB"), now.convert("RGB")).convert("L").point(lambda v: 255 * (v == 0))
+        now = now.copy()
+        now.paste(255, mask=same)
+        thin.append(now)
+    flat[0].save(path, save_all=True, append_images=thin[1:], loop=0, disposal=1, optimize=False, transparency=255,
                  duration=[max(2, b - a) * 10 for a, b in zip(marks, marks[1:])])
     return len(images)
 
@@ -75,7 +82,7 @@ def save(path, log, fps=25, size=16, width=None, longest=None, **options):
 def shrink(im, width):
     if not width or width >= im.width:
         return im
-    return im.resize((width, round(im.height * width / im.width)), Image.LANCZOS)
+    return im.resize((width // 2 * 2, round(im.height * width / im.width / 2) * 2), Image.LANCZOS)
 
 
 def palette_of(images):

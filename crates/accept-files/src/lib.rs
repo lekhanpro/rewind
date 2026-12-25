@@ -2,7 +2,7 @@
 //! This library is the shared harness; the tests are in `tests/`.
 //!
 //! Environment: `RW_ACCEPT_TMP` picks where the labs live (to try another filesystem), `RW_ACCEPT_SEED` and
-//! `RW_ACCEPT_LAYERS` steer the random test.
+//! `RW_ACCEPT_LAYERS` steer the random tests, `RW_ACCEPT_AVOID` keeps it clear of a known bug.
 
 use rw_core::{CancellationToken, Exec, ExecResult, Files, LayerId, Stream};
 use std::{
@@ -31,6 +31,7 @@ static FAKE_HOME: LazyLock<PathBuf> = LazyLock::new(|| {
     for f in [
         ".ssh/id_ed25519",
         ".config/rewind/key",
+        ".config/gh/hosts.yml",
         ".aws/credentials",
         ".netrc",
         ".bash_history",
@@ -304,8 +305,9 @@ pub fn disk(root: &Path) -> Tree {
             let p = e.unwrap().path();
             let m = fs::symlink_metadata(&p).unwrap();
             let mode = m.permissions().mode() & 0o7777;
-            let name = String::from_utf8_lossy(p.strip_prefix(root).unwrap().as_os_str().as_bytes())
-                .into_owned();
+            let name =
+                String::from_utf8_lossy(p.strip_prefix(root).unwrap().as_os_str().as_bytes())
+                    .into_owned();
             let node = if m.is_symlink() {
                 Node::Link {
                     target: fs::read_link(&p).unwrap().to_string_lossy().into(),
@@ -397,7 +399,16 @@ pub fn holds(dir: &Path, token: &str) -> bool {
 /// SplitMix64: enough for tests, and the same on every machine.
 pub struct Rng(pub u64);
 
+/// `RW_ACCEPT_SEED` as a number, to give the tests with many small rounds other rounds.
+pub fn shift() -> u64 {
+    std::env::var("RW_ACCEPT_SEED")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0)
+}
+
 impl Rng {
+    #[allow(clippy::should_implement_trait)]
     pub fn next(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9e3779b97f4a7c15);
         let mut z = self.0;

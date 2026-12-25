@@ -1,1 +1,18 @@
-{"title": "Load a .env file", "language": "shell", "kind": "quoting", "needs": ["bash", "python3"], "check": ["python3", "check_script.py"]}
+{
+  "title": "Load a .env file",
+  "language": "shell",
+  "kind": "quoting",
+  "needs": [
+    "bash",
+    "python3"
+  ],
+  "check": [
+    "python3",
+    "check_script.py"
+  ],
+  "example": [
+    "bash",
+    "-c",
+    "d=$(mktemp -d); trap 'rm -rf \"$d\"' EXIT; printf 'PW=a b#c$HOME\\n' >\"$d/env\"; [ \"$(bash with-env.sh \"$d/env\" printenv PW)\" = 'a b#c$HOME' ]"
+  ]
+}

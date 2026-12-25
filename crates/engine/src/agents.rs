@@ -1,0 +1,420 @@
+//! The `task` tool: runs started by another run to do a part of its work. An explorer looks around in the open layer
+//! of its parent. A worker has layers of its own, on top of the last step of its parent, and what it changed is
+//! merged into the open layer of the parent at the end.
+
+use crate::run::{Lane, Run};
+use crate::text::{cut_middle, one_line};
+use crate::tools::search::quote_path;
+use crate::tools::{self, Cx, Task, Tool};
+use crate::{Engine, lock};
+use anyhow::{Context, bail, ensure};
+use futures::FutureExt;
+use futures::future::BoxFuture;
+use rw_core::*;
+use rw_ext::{Agent, Origin};
+use std::collections::{BTreeSet, HashMap};
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use tokio::task::JoinSet;
+
+const AT_ONCE: usize = 8;
+const MAX_REPORT: usize = 24_000;
+const MAX_CONFLICT: usize = 6_000;
+
+/// What makes a run an agent of another run.
+pub struct Brief {
+    /// The last step of the parent. The agent knows only what comes after it.
+    pub base: StepId,
+    /// The open layer of the parent, for one that only looks around.
+    pub shared: Option<LayerId>,
+    /// Added to its system prompt.
+    pub about: String,
+    /// The file that describes it, which may take tools away.
+    pub own: Option<Agent>,
+}
+
+impl Brief {
+    pub fn limit(&self, tools: &mut Vec<ToolSpec>) {
+        // One level is enough, and an agent that starts others could go on for ever.
+        tools.retain(|t| {
+            t.name != "task"
+                && (self.shared.is_none() || tools::only_looks(&t.name) || t.name == "skill")
+                && self.own.as_ref().is_none_or(|a| a.allows(&t.name))
+        });
+    }
+}
+
+pub const EXPLORER: &str = "
+
+# Your part
+
+Another agent asked you to find something out. You only have tools to look around, whatever is said above about editing \
+and running. Nobody can answer questions. Your last reply is all it gets, so make it a complete report: the answer first, \
+then what it rests on, with exact paths, line numbers and names.";
+
+pub const WORKER: &str = "
+
+# Your part
+
+Another agent asked you to do a part of its work. You have a copy of the project of your own, and what you change in it \
+is merged into the other one's when you are done. Keep to the files your part needs, since others may be working at the \
+same time. Nobody can answer questions. Your last reply is all the other agent gets: what you did, how you checked it, \
+and what it still has to know.";
+
+/// One agent about to start, or why it cannot.
+type Started = anyhow::Result<(bool, BoxFuture<'static, Lane>)>;
+
+impl Run {
+    /// Runs all these `task` calls at the same time and merges the results in order.
+    pub async fn tasks(
+        &mut self,
+        layer: LayerId,
+        calls: &[ToolCall],
+        truncated: bool,
+        touched: &mut bool,
+    ) -> Vec<(bool, String)> {
+        let engine = self.engine.clone();
+        let mut started: Vec<Started> = vec![];
+        for (n, call) in calls.iter().enumerate() {
+            engine.emit(Event::ToolStarted {
+                run: self.id,
+                call: call.clone(),
+            });
+            started.push(if n >= AT_ONCE {
+                Err(anyhow::anyhow!(
+                    "Only {AT_ONCE} agents can work at the same time. Start this one in a later reply."
+                ))
+            } else {
+                // In a layer of its own, since a worker cannot start once this one has changes.
+                match self.before(call, None).await {
+                    Ok((call, ..)) => self.start_agent(layer, &call, truncated, *touched),
+                    Err(e) => Err(e),
+                }
+            });
+        }
+        // Ends them all if this run is dropped.
+        let mut working = JoinSet::new();
+        let mut kinds = vec![];
+        for (n, s) in started.into_iter().enumerate() {
+            kinds.push(s.map(|(worker, work)| {
+                working.spawn(async move { (n, work.await) });
+                worker
+            }));
+        }
+        let mut lanes: HashMap<usize, Lane> = HashMap::new();
+        while let Some(done) = working.join_next().await {
+            lanes.extend(done.ok());
+        }
+        let mut out = vec![];
+        for (n, (call, kind)) in calls.iter().zip(kinds).enumerate() {
+            let result = match (kind, lanes.remove(&n)) {
+                (Err(e), _) => Err(e),
+                (Ok(worker), Some(lane)) => self.finish_agent(layer, lane, worker, touched).await,
+                (Ok(_), None) => Err(anyhow::anyhow!("internal error: the agent is gone")),
+            };
+            out.push(self.settle(call, result));
+        }
+        out
+    }
+
+    fn start_agent(
+        &mut self,
+        layer: LayerId,
+        call: &ToolCall,
+        truncated: bool,
+        touched: bool,
+    ) -> Started {
+        // The same answer as for any other tool it does not have.
+        self.source("task")?;
+        let engine = self.engine.clone();
+        let Tool::Task(Task {
+            title,
+            prompt,
+            agent,
+        }) = tools::parse(call, truncated, &engine.opts.project)?
+        else {
+            bail!("internal error: not a task")
+        };
+        let agent = agent.as_deref().map(str::trim).filter(|a| !a.is_empty());
+        let (worker, about, own) = match agent.unwrap_or("explorer") {
+            "explorer" | "explore" => (false, EXPLORER.to_string(), None),
+            "worker" | "general-purpose" => (true, WORKER.to_string(), None),
+            other => {
+                let agent = engine.own_agent(other)?;
+                let changes = ["write", "edit", "bash"].iter().any(|t| agent.allows(t));
+                let worker = changes && !agent.plan && !self.plan;
+                (worker, engine.own_brief(&agent, worker)?, Some(agent))
+            }
+        };
+        ensure!(
+            !(worker && self.plan),
+            "In plan mode only agents that look around can be used."
+        );
+        // Its layers stand on finished steps.
+        ensure!(
+            !(worker && touched),
+            "Not started: this reply already changed files, which a worker could not see. Start it in a reply of its own."
+        );
+        let id = engine.next_run.fetch_add(1, Ordering::Relaxed);
+        // A slash at the start would be taken for a command.
+        let prompt = prompt.trim();
+        let prompt = match prompt.starts_with('/') {
+            true => format!("Your task: {prompt}"),
+            false => prompt.to_string(),
+        };
+        let from = engine.add_message(self.tip, prompt, id)?;
+        engine.emit(Event::Delegated {
+            parent: self.id,
+            child: id,
+            title: one_line(&title, 80),
+        });
+        let mut run = engine.launch(id, from, None, 0, &self.cancel);
+        run.ext = self.ext.clone();
+        run.told = self.told.clone();
+        if let Some(own) = &own {
+            run.max_turns = run.max_turns.min(own.max_turns.unwrap_or(u32::MAX));
+            // A project could name one that costs more. Short names such as `opus` are those of other programs.
+            let wish = own.model.as_deref().filter(|m| m.contains(['/', '-']));
+            if let Some(models) = &engine.opts.models
+                && own.origin == Origin::User
+                && (wish.is_some() || own.effort.is_some())
+            {
+                let now = lock(&engine.model).asked.clone();
+                let name = wish.or(now.as_deref());
+                let model = models.connect(name, own.effort.as_deref());
+                run.context_tokens = models.context_tokens(name).unwrap_or(run.context_tokens);
+                run.model =
+                    model.with_context(|| format!("the agent {} cannot start", own.name))?;
+            }
+        }
+        run.agent = Some(Brief {
+            base: self.tip,
+            shared: (!worker).then_some(layer),
+            about,
+            own,
+        });
+        Ok((worker, run.finish(None).boxed()))
+    }
+
+    async fn finish_agent(
+        &mut self,
+        layer: LayerId,
+        lane: Lane,
+        worker: bool,
+        touched: &mut bool,
+    ) -> anyhow::Result<String> {
+        let report = {
+            let session = lock(&self.engine.session);
+            let said = session.tree.get(lane.tip).and_then(|s| s.messages.first());
+            match said {
+                Some(Message::Assistant { text, .. }) => text.trim().to_string(),
+                _ => String::new(),
+            }
+        };
+        let report = cut_middle(report, MAX_REPORT);
+        let done = matches!(lane.state, RunState::Done { .. });
+        if !done {
+            let why = match lane.state {
+                RunState::Cancelled => "The user stopped the agent".to_string(),
+                _ => format!("The agent failed: {}", lane.note),
+            };
+            let kept = if worker {
+                " None of its changes were taken over."
+            } else {
+                ""
+            };
+            bail!(
+                "{}.{kept}\nThe last it said: {report}",
+                why.trim_end_matches('.')
+            );
+        }
+        if !worker {
+            return Ok(report);
+        }
+        let merged = self.merge(layer, lane.tip, touched).await?;
+        Ok(format!("{report}\n\n[{merged}]"))
+    }
+
+    /// Copies what a worker changed into the open layer `into`. A file that is no longer as the worker found it is left
+    /// alone. Says what happened to each file.
+    async fn merge(
+        &mut self,
+        into: LayerId,
+        tip: StepId,
+        touched: &mut bool,
+    ) -> anyhow::Result<String> {
+        let engine = self.engine.clone();
+        let (theirs, paths) = {
+            let session = lock(&engine.session);
+            let tree = &session.tree;
+            let steps = tree.path(tip).into_iter().filter(|id| *id > self.tip);
+            let steps: Vec<_> = steps.filter_map(|id| tree.get(id)).collect();
+            let paths = steps.iter().flat_map(|s| &s.changes);
+            let paths: BTreeSet<PathBuf> = paths.map(|c| c.path.clone()).collect();
+            (steps.iter().rev().find_map(|s| s.layer), paths)
+        };
+        let (Some(theirs), false) = (theirs, paths.is_empty()) else {
+            return Ok("It changed no files.".into());
+        };
+        let before = engine.open_layer(self.tip).await?;
+        let mut merge = Merge {
+            engine: &engine,
+            cancel: self.cancel.clone(),
+            into,
+            theirs,
+            before,
+            taken: vec![],
+            gone: vec![],
+            conflicts: vec![],
+        };
+        // From here on the layer may have changed, even when this fails halfway.
+        *touched = true;
+        let result = merge.all(&paths, tip).await;
+        let Merge {
+            taken,
+            gone,
+            conflicts,
+            ..
+        } = merge;
+        engine.abandon(before, Some(self.id)).await;
+        result.context("The changes of the agent could not be merged completely")?;
+        self.written.extend(taken.iter().cloned());
+        let mut out = String::new();
+        let mut line = |what: &str, paths: &[String]| {
+            if !paths.is_empty() {
+                out.push_str(&format!("{what}: {}. ", paths.join(", ")));
+            }
+        };
+        line("Its changes to these files are now in yours", &taken);
+        line("Deleted, as it did", &gone);
+        if !conflicts.is_empty() {
+            out.push_str(&format!(
+                "CONFLICTS, where your version was kept and you have to bring the two together:\n{}",
+                conflicts.join("\n")
+            ));
+        }
+        if out.is_empty() {
+            out = "Its changes were the same as what you have".into();
+        }
+        Ok(out.trim_end().into())
+    }
+}
+
+struct Merge<'a> {
+    engine: &'a Engine,
+    cancel: CancellationToken,
+    into: LayerId,
+    theirs: LayerId,
+    /// The files as the worker found them.
+    before: LayerId,
+    taken: Vec<String>,
+    gone: Vec<String>,
+    conflicts: Vec<String>,
+}
+
+impl Merge<'_> {
+    async fn all(&mut self, paths: &BTreeSet<PathBuf>, tip: StepId) -> anyhow::Result<()> {
+        let paths: Vec<&str> = paths.iter().filter_map(|p| p.to_str()).collect();
+        let kinds = self.kinds(&paths, tip).await?;
+        let mut run = vec![];
+        for (path, kind) in paths.iter().zip(kinds) {
+            if kind == Kind::Link {
+                self.conflicts.push(format!(
+                    "- {path}: the agent made it a link, which is not carried over"
+                ));
+                continue;
+            }
+            match self.one(path, kind == Kind::Program, &mut run).await {
+                Ok(()) => {}
+                Err(e) => self.conflicts.push(format!("- {path}: {e:#}")),
+            }
+        }
+        if !run.is_empty() {
+            let result = self.exec(self.into, run.join(" && ")).await?;
+            ensure!(result.code == Some(0), "{}", result.output.trim());
+        }
+        Ok(())
+    }
+
+    async fn one(
+        &mut self,
+        path: &str,
+        program: bool,
+        run: &mut Vec<String>,
+    ) -> anyhow::Result<()> {
+        let files = &self.engine.files;
+        let theirs = files.read(self.theirs, path).await?;
+        let before = files.read(self.before, path).await?;
+        let ours = files.read(self.into, path).await?;
+        let quoted = quote_path(path);
+        if ours != before && ours != theirs {
+            self.conflicts.push(match theirs.map(String::from_utf8) {
+                None => format!("- {path}: the agent deleted it, and yours has changed"),
+                Some(Err(_)) => format!("- {path}: both changed, and it is not text"),
+                Some(Ok(text)) => format!(
+                    "- {path}: both changed. The agent's version:\n{}",
+                    cut_middle(text, MAX_CONFLICT)
+                ),
+            });
+            return Ok(());
+        }
+        match theirs {
+            None if ours.is_some() => {
+                run.push(format!("rm -f -- {quoted}"));
+                self.gone.push(path.into());
+            }
+            None => {}
+            Some(data) => {
+                if ours.as_ref() != Some(&data) {
+                    files.write(self.into, path, &data).await?;
+                    self.taken.push(path.into());
+                }
+                if program {
+                    run.push(format!("{{ [ -x {quoted} ] || chmod +x -- {quoted}; }}"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Links and programs, which the contents do not tell.
+    async fn kinds(&self, paths: &[&str], tip: StepId) -> anyhow::Result<Vec<Kind>> {
+        let looks = paths.iter().map(|p| {
+            let p = quote_path(p);
+            format!("if [ -L {p} ]; then echo L; elif [ -f {p} ] && [ -x {p} ]; then echo X; else echo F; fi")
+        });
+        let look = looks.collect::<Vec<_>>().join("\n");
+        let layer = self.engine.open_layer(tip).await?;
+        let result = self.exec(layer, look).await;
+        self.engine.abandon(layer, None).await;
+        let result = result?;
+        let kinds = result.output.lines().map(|l| match l {
+            "L" => Kind::Link,
+            "X" => Kind::Program,
+            _ => Kind::File,
+        });
+        let kinds: Vec<_> = kinds.collect();
+        ensure!(
+            kinds.len() == paths.len(),
+            "cannot look at its files: {}",
+            result.output.trim()
+        );
+        Ok(kinds)
+    }
+
+    async fn exec(&self, layer: LayerId, command: String) -> anyhow::Result<ExecResult> {
+        let cx = Cx {
+            files: &*self.engine.files,
+            layer,
+            cancel: &self.cancel,
+        };
+        cx.exec(command, 60, false, |_| {}).await
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    File,
+    Program,
+    Link,
+}

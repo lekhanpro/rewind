@@ -1,1 +1,17 @@
-{"title": "Compute once under threads", "language": "python", "kind": "race", "needs": ["python3"], "check": ["python3", "check_once.py"]}
+{
+  "title": "Compute once under threads",
+  "language": "python",
+  "kind": "race",
+  "needs": [
+    "python3"
+  ],
+  "check": [
+    "python3",
+    "check_once.py"
+  ],
+  "example": [
+    "python3",
+    "-c",
+    "import threading, time; from oncecache import *; n = []; c = OnceCache(lambda k: (time.sleep(.2), n.append(k))); t = [threading.Thread(target=c.get, args=(1,)) for _ in range(5)]; [x.start() for x in t]; [x.join() for x in t]; assert len(n) == 1, n"
+  ]
+}

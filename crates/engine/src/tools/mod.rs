@@ -1,7 +1,8 @@
 //! The tools the model can call. Every problem comes back as text the model can act on.
 
 mod edit;
-mod search;
+pub mod fetch;
+pub mod search;
 
 use crate::text::{cut_middle, head, tail};
 use anyhow::{anyhow, bail, ensure};
@@ -82,6 +83,49 @@ pub struct Glob {
     path: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct List {
+    #[serde(alias = "todos")]
+    pub items: Vec<Item>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Item {
+    #[serde(alias = "content")]
+    pub text: String,
+    #[serde(default = "open", alias = "status")]
+    pub state: Progress,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Progress {
+    #[serde(alias = "pending", alias = "todo")]
+    Open,
+    #[serde(alias = "in_progress", alias = "doing")]
+    Active,
+    #[serde(alias = "completed")]
+    Done,
+}
+
+fn open() -> Progress {
+    Progress::Open
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Task {
+    #[serde(alias = "description")]
+    pub title: String,
+    pub prompt: String,
+    #[serde(alias = "subagent_type")]
+    pub agent: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Fetch {
+    pub url: String,
+}
+
 #[derive(Debug)]
 pub enum Tool {
     Read(Read),
@@ -91,6 +135,10 @@ pub enum Tool {
     Ls(Ls),
     Grep(Grep),
     Glob(Glob),
+    // The run itself takes care of these.
+    Todo(List),
+    Task(Task),
+    Fetch(Fetch),
 }
 
 pub fn specs() -> Vec<ToolSpec> {
@@ -172,12 +220,50 @@ pub fn specs() -> Vec<ToolSpec> {
                 "path": s("Folder to look in. The whole project by default."),
             }),
         ),
+        spec(
+            "todo",
+            "Show the user your list of what there is to do. Send the whole list each time, and update it as you go. For \
+             work with three or more separate parts; skip it for anything small.",
+            &["items"],
+            json!({"items": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "text": s("What to do, in a few words."),
+                        "state": {"type": "string", "enum": ["open", "active", "done"]},
+                    },
+                    "required": ["text", "state"],
+                    "additionalProperties": false,
+                },
+            }}),
+        ),
+        spec(
+            "task",
+            "Give a part of the work to another agent, which starts without knowing this conversation and answers with one \
+             report. Several `task` calls in one reply run at the same time. An `explorer` only looks around, in the \
+             files as they are for you now: use it to search widely without filling your own context. A `worker` changes \
+             files in a copy of its own; when it is done, its changes are merged into yours, and files that you or \
+             another worker changed meanwhile are left alone and reported as conflicts.",
+            &["title", "prompt"],
+            json!({
+                "title": s("What it is about, in a few words."),
+                "prompt": s("Everything it needs to know: the goal, the relevant paths, and what to report."),
+                "agent": s("explorer (the default), worker, or the name of one of the agents listed to you."),
+            }),
+        ),
+        spec(
+            "fetch",
+            "Read a web page or a text file from the internet. The user is asked once for each host.",
+            &["url"],
+            json!({"url": s("Full address, beginning with https:// or http://.")}),
+        ),
     ]
 }
 
-/// Whether plan mode has it.
+/// Whether it leaves everything as it is, so that plan mode and explorers have it.
 pub fn only_looks(name: &str) -> bool {
-    matches!(name, "read" | "ls" | "grep" | "glob")
+    matches!(name, "read" | "ls" | "grep" | "glob" | "fetch")
 }
 
 /// The arguments as an object, also when they came as text.
@@ -274,6 +360,18 @@ pub fn parse(call: &ToolCall, truncated: bool, project: &Path) -> anyhow::Result
             clean_dir(&mut a.path)?;
             Tool::Glob(a)
         }
+        "todo" => {
+            let mut a: List = to(name, args)?;
+            a.items.retain(|i| !i.text.trim().is_empty());
+            ensure!(a.items.len() <= 50, "Keep the list to 50 items at most.");
+            Tool::Todo(a)
+        }
+        "task" => {
+            let a: Task = to(name, args)?;
+            ensure!(!a.prompt.trim().is_empty(), "`prompt` is empty.");
+            Tool::Task(a)
+        }
+        "fetch" => Tool::Fetch(to(name, args)?),
         other => {
             let names: Vec<_> = specs().into_iter().map(|s| s.name).collect();
             bail!(
@@ -387,6 +485,15 @@ pub async fn pump<T, R>(
 }
 
 impl Tool {
+    /// A command the user typed.
+    pub fn shell(command: String, network: bool) -> Self {
+        Tool::Bash(Bash {
+            command,
+            timeout: Some(MAX_TIMEOUT),
+            network,
+        })
+    }
+
     /// Whether it can change files, and so whether the step needs a layer.
     pub fn changes_files(&self) -> bool {
         matches!(self, Tool::Write(_) | Tool::Edit(_) | Tool::Bash(_))
@@ -397,6 +504,14 @@ impl Tool {
         match self {
             Tool::Write(Write { path, .. }) | Tool::Edit(Edit { path, .. }) => Some(path),
             _ => None,
+        }
+    }
+
+    /// The file it works on.
+    pub fn file(&self) -> Option<&str> {
+        match self {
+            Tool::Read(a) => Some(&a.path),
+            _ => self.writes(),
         }
     }
 
@@ -429,6 +544,9 @@ impl Tool {
             Tool::Ls(a) => search::ls(cx, a).await,
             Tool::Grep(a) => search::grep(cx, a).await,
             Tool::Glob(a) => search::glob(cx, a).await,
+            Tool::Todo(_) | Tool::Task(_) | Tool::Fetch(_) => {
+                bail!("this tool cannot be used here")
+            }
         }
     }
 }

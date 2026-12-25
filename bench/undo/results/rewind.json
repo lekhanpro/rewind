@@ -1,0 +1,243 @@
+{
+ "mode": "rewind",
+ "at": "2026-12-25T14:43:52Z",
+ "results": {
+  "edit-tool": {
+   "what": "the edit and write tools",
+   "checks": {
+    "changes made": true,
+    "folder untouched": true,
+    "back one turn": true,
+    "back to start": true,
+    "fork kept apart": true,
+    "apply is exact": true,
+    "unapply is exact": true
+   },
+   "wrong": {},
+   "notes": [
+    "apply left out 1 path and said so, under: dist",
+    "unapply gave 3 files a new modification time"
+   ],
+   "error": null,
+   "seconds": 1.78
+  },
+  "shell-sed": {
+   "what": "sed -i over several files",
+   "checks": {
+    "changes made": true,
+    "folder untouched": true,
+    "back one turn": true,
+    "back to start": true,
+    "fork kept apart": true,
+    "apply is exact": true,
+    "unapply is exact": true
+   },
+   "wrong": {},
+   "notes": [
+    "apply left out 1 path and said so, under: dist",
+    "unapply gave 2 files a new modification time"
+   ],
+   "error": null,
+   "seconds": 1.69
+  },
+  "generated-files": {
+   "what": "a command that writes and overwrites 40 files",
+   "checks": {
+    "changes made": true,
+    "folder untouched": true,
+    "back one turn": true,
+    "back to start": true,
+    "fork kept apart": true,
+    "apply is exact": true,
+    "unapply is exact": true
+   },
+   "wrong": {},
+   "notes": [
+    "apply left out 1 path and said so, under: dist",
+    "unapply gave 2 files a new modification time"
+   ],
+   "error": null,
+   "seconds": 1.87
+  },
+  "shell-delete": {
+   "what": "rm -rf of folders and files",
+   "checks": {
+    "changes made": true,
+    "folder untouched": true,
+    "back one turn": true,
+    "back to start": true,
+    "fork kept apart": true,
+    "apply is exact": true,
+    "unapply is exact": true
+   },
+   "wrong": {},
+   "notes": [
+    "apply left out 2 paths and said so, under: dist",
+    "unapply gave 3 files a new modification time"
+   ],
+   "error": null,
+   "seconds": 2.17
+  },
+  "rename-folder": {
+   "what": "mv of a folder",
+   "checks": {
+    "changes made": true,
+    "folder untouched": true,
+    "back one turn": true,
+    "back to start": true,
+    "fork kept apart": true,
+    "apply is exact": true,
+    "unapply is exact": true
+   },
+   "wrong": {},
+   "notes": [
+    "apply left out 1 path and said so, under: dist",
+    "unapply gave 3 files a new modification time"
+   ],
+   "error": null,
+   "seconds": 2.28
+  },
+  "chmod": {
+   "what": "permissions of files and a folder",
+   "checks": {
+    "changes made": true,
+    "folder untouched": true,
+    "back one turn": true,
+    "back to start": true,
+    "fork kept apart": true,
+    "apply is exact": false,
+    "unapply is exact": true
+   },
+   "wrong": {
+    "apply is exact": [
+     "mode 755, not 700: src"
+    ]
+   },
+   "notes": [
+    "apply left out 1 path and said so, under: dist",
+    "unapply gave 3 files a new modification time"
+   ],
+   "error": null,
+   "seconds": 2.6
+  },
+  "ignored-output": {
+   "what": "files that .gitignore names",
+   "checks": {
+    "changes made": true,
+    "folder untouched": true,
+    "back one turn": true,
+    "back to start": true,
+    "fork kept apart": true,
+    "apply is exact": true,
+    "unapply is exact": true
+   },
+   "wrong": {},
+   "notes": [
+    "apply left out 4 paths and said so, under: debug.log, dist",
+    "unapply gave 2 files a new modification time"
+   ],
+   "error": null,
+   "seconds": 2.12
+  },
+  "nested-folders": {
+   "what": "new folders in folders, some empty",
+   "checks": {
+    "changes made": true,
+    "folder untouched": true,
+    "back one turn": true,
+    "back to start": true,
+    "fork kept apart": true,
+    "apply is exact": false,
+    "unapply is exact": true
+   },
+   "wrong": {
+    "apply is exact": [
+     "missing folder a/empty",
+     "extra folder empty"
+    ]
+   },
+   "notes": [
+    "apply left out 1 path and said so, under: dist",
+    "unapply gave 2 files a new modification time"
+   ],
+   "error": null,
+   "seconds": 2.01
+  },
+  "symlinks": {
+   "what": "links added, changed, deleted, and put in place of a file",
+   "checks": {
+    "changes made": true,
+    "folder untouched": true,
+    "back one turn": true,
+    "back to start": true,
+    "fork kept apart": true,
+    "apply is exact": true,
+    "unapply is exact": true
+   },
+   "wrong": {},
+   "notes": [
+    "apply left out 2 paths and said so, under: dangling, dist",
+    "unapply gave 2 files a new modification time"
+   ],
+   "error": null,
+   "seconds": 1.9
+  },
+  "binary-file": {
+   "what": "bytes changed inside a binary file, and a new one",
+   "checks": {
+    "changes made": true,
+    "folder untouched": true,
+    "back one turn": true,
+    "back to start": true,
+    "fork kept apart": true,
+    "apply is exact": true,
+    "unapply is exact": true
+   },
+   "wrong": {},
+   "notes": [
+    "apply left out 1 path and said so, under: dist",
+    "unapply gave 4 files a new modification time"
+   ],
+   "error": null,
+   "seconds": 1.78
+  },
+  "change-then-revert": {
+   "what": "a change the agent takes back itself",
+   "checks": {
+    "changes made": true,
+    "folder untouched": true,
+    "back one turn": true,
+    "back to start": true,
+    "fork kept apart": true,
+    "apply is exact": true,
+    "unapply is exact": true
+   },
+   "wrong": {},
+   "notes": [
+    "apply left out 1 path and said so, under: dist",
+    "unapply gave 2 files a new modification time"
+   ],
+   "error": null,
+   "seconds": 1.72
+  },
+  "large-folder": {
+   "what": "3000 files: a third changed, a third deleted, a third new",
+   "checks": {
+    "changes made": true,
+    "folder untouched": true,
+    "back one turn": true,
+    "back to start": true,
+    "fork kept apart": true,
+    "apply is exact": true,
+    "unapply is exact": true
+   },
+   "wrong": {},
+   "notes": [
+    "apply left out 1 path and said so, under: dist",
+    "unapply gave 2002 files a new modification time"
+   ],
+   "error": null,
+   "seconds": 4.36
+  }
+ }
+}

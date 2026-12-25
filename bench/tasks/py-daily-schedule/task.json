@@ -1,1 +1,17 @@
-{"title": "Daily jobs across clock changes", "language": "python", "kind": "time zone", "needs": ["python3"], "check": ["python3", "check_schedule.py"]}
+{
+  "title": "Daily jobs across clock changes",
+  "language": "python",
+  "kind": "time zone",
+  "needs": [
+    "python3"
+  ],
+  "check": [
+    "python3",
+    "check_schedule.py"
+  ],
+  "example": [
+    "python3",
+    "-c",
+    "from datetime import *; from schedule import *; u = timezone.utc; r = next_run(datetime(2024, 3, 9, 15, tzinfo=u), time(9), 'America/New_York'); assert r == datetime(2024, 3, 10, 13, tzinfo=u), r"
+  ]
+}

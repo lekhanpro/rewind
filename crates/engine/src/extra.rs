@@ -1,8 +1,9 @@
-//! Tools from outside this crate, such as those of MCP servers.
+//! What the program around the engine can plug in: tools such as those of MCP servers, other models, and repairs.
 
 use async_trait::async_trait;
-use rw_core::{CancellationToken, ToolSpec};
+use rw_core::{CancellationToken, Provider, ToolSpec};
 use serde_json::Value;
+use std::sync::Arc;
 
 /// These tools work outside the steps: what they change is neither recorded nor undone. Built-in tools win when
 /// two have the same name, and plan mode leaves all of these out.
@@ -26,6 +27,11 @@ pub trait ExtraTools: Send + Sync {
         })
     }
 
+    /// How the servers are doing, for the user. `args` is what was typed after `/mcp`.
+    fn report(&self, _args: &str) -> String {
+        "No MCP servers are set up.".into()
+    }
+
     /// `args` is always an object. Ok holds what the tool answered, with false when it says it failed; Err means
     /// there is no answer. The model reads both.
     async fn call(
@@ -44,8 +50,35 @@ pub struct Approval {
     pub question: String,
 }
 
-impl std::fmt::Debug for dyn ExtraTools {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("ExtraTools")
+pub trait Models: Send + Sync {
+    /// Makes a model for new runs. Without a name it is the one the program started with. Nothing is contacted.
+    fn connect(
+        &self,
+        model: Option<&str>,
+        effort: Option<&str>,
+    ) -> anyhow::Result<Arc<dyn Provider>>;
+
+    /// The limit for the conversation with this model, in tokens. None for the one in the options.
+    fn context_tokens(&self, _model: Option<&str>) -> Option<usize> {
+        None
     }
 }
+
+/// For applies that a crash cut off.
+#[async_trait]
+pub trait Repair: Send + Sync {
+    /// Their ids, and how many files each may have changed.
+    async fn interrupted(&self) -> anyhow::Result<Vec<(String, u32)>>;
+    async fn restore(&self, id: &str) -> anyhow::Result<()>;
+}
+
+macro_rules! debug_by_name {
+    ($($name:ident)*) => {$(
+        impl std::fmt::Debug for dyn $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(stringify!($name))
+            }
+        }
+    )*};
+}
+debug_by_name!(ExtraTools Models Repair);

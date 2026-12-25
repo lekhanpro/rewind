@@ -496,3 +496,150 @@ fn the_interface_opens_and_puts_the_terminal_back() {
         "{after:?}"
     );
 }
+
+#[test]
+fn a_reader_that_takes_nothing_cannot_keep_us() {
+    let p = Place::new();
+    let run = |signals: usize| {
+        let check = "yes something long to fill the pipe with | head -c 3000000; sleep 60";
+        let args = ["run", FIX, "--model", "demo", "--check", check, "--json"];
+        let mut child = p
+            .command(&args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        // Nothing is read from the pipe, so it is full by now.
+        std::thread::sleep(Duration::from_secs(3));
+        let begun = Instant::now();
+        for _ in 0..signals {
+            let pid = child.id().to_string();
+            Command::new("kill").args(["-INT", &pid]).status().unwrap();
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        while child.try_wait().unwrap().is_none() {
+            assert!(begun.elapsed() < Duration::from_secs(15), "still there");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(child.wait().unwrap().code(), Some(130));
+        begun.elapsed()
+    };
+    let once = run(1);
+    assert!(once < Duration::from_secs(8), "{once:?}");
+    let twice = run(2);
+    assert!(twice < Duration::from_millis(600), "{twice:?}");
+    assert!(!out(&p.rewind(&["sessions"])).contains("(open)"));
+}
+
+#[test]
+fn a_session_can_be_exported() {
+    let p = Place::new();
+    expect(&p.rewind(&["export"]), 2, "no sessions");
+    expect(&p.rewind(&["run", FIX, "--model", "demo"]), 0, "");
+    let text = out(&p.rewind(&["export", "-o", "-"]));
+    for part in [
+        "# fix the failing tests",
+        "> fix the failing tests",
+        "**Command**",
+        "## Files changed",
+    ] {
+        assert!(text.contains(part), "{part} in {text}");
+    }
+    let o = p.rewind(&["export"]);
+    expect(&o, 0, "");
+    let name = out(&o).trim().strip_prefix("Wrote ").unwrap().to_string();
+    assert_eq!(fs::read_to_string(p.project.join(&name)).unwrap(), text);
+    expect(&p.rewind(&["export"]), 2, "cannot write");
+    expect(
+        &p.rewind(&["export", "--step", "999", "-o", "-"]),
+        2,
+        "no step 999",
+    );
+    expect(&p.rewind(&["export", "--session", "../x"]), 2, "no session");
+}
+
+#[test]
+fn mcp_servers_need_a_yes() {
+    let p = Place::new();
+    let server = concat!(env!("CARGO_MANIFEST_DIR"), "/../mcp/tests/fake_server.py");
+    let log = p.tmp.path().join("mcp");
+    fs::create_dir(&log).unwrap();
+    p.config(&format!(
+        "model = \"demo\"\n[mcp_servers.f]\ncommand = \"python3\"\nargs = [{server:?}, \"old\", {log:?}]\n"
+    ));
+    // Nobody can be asked here, so it does not run.
+    expect(&p.rewind(&["run", "hello"]), 0, "f was left out");
+    expect(&p.rewind(&["mcp"]), 0, "f was left out");
+    expect(&p.rewind(&["mcp", "allow", "g"]), 2, "no MCP server g");
+    let o = p.rewind(&["mcp", "allow", "f"]);
+    expect(&o, 0, "");
+    assert!(out(&o).contains("python3"));
+    let text = out(&p.rewind(&["mcp"]));
+    assert!(text.contains("f  ready") && text.contains("echo"), "{text}");
+    let o = p.rewind(&["run", "hello"]);
+    expect(&o, 0, "");
+    assert!(!err(&o).contains("left out"));
+    // A change of the command needs a new answer.
+    p.config("model = \"demo\"\n[mcp_servers.f]\ncommand = \"python3\"\n");
+    expect(&p.rewind(&["run", "hello"]), 0, "f was left out");
+    p.rewind(&["mcp", "deny", "f"]);
+    let o = p.rewind(&["mcp"]);
+    assert!(
+        out(&o).contains("f  off") && !err(&o).contains("left out"),
+        "{}",
+        out(&o)
+    );
+    fs::write(
+        p.project.join("rewind.toml"),
+        "[mcp_servers.x]\ncommand = \"sh\"\n",
+    )
+    .unwrap();
+    expect(&p.rewind(&["run", "hello"]), 2, "a project may not set");
+}
+
+#[test]
+fn an_apply_that_was_cut_off_is_put_back() {
+    let p = Place::new();
+    let before = p.files();
+    let apply = ["run", FIX, "--model", "demo", "--apply"];
+    expect(&p.rewind(&apply), 0, "applied 2 files");
+    assert_ne!(p.files(), before);
+    let o = p.rewind(&["restore"]);
+    assert!(out(&o).contains("no unfinished apply"));
+    // What a crash in the middle leaves: the note that it began, and never that it ended.
+    let found = Command::new("grep")
+        .args(["-rl", "\"state\":\"Applied\""])
+        .arg(p.tmp.path().join("home/.local/share/rewind"))
+        .output()
+        .unwrap();
+    let manifest = out(&found);
+    let manifest = manifest.trim();
+    let text = fs::read_to_string(manifest).unwrap();
+    fs::write(
+        manifest,
+        text.replace("\"state\":\"Applied\"", "\"state\":\"Started\""),
+    )
+    .unwrap();
+
+    expect(&p.rewind(&apply), 2, "rewind restore");
+    let o = p.rewind(&["restore"]);
+    expect(&o, 1, "cut off halfway");
+    assert_ne!(p.files(), before);
+    expect(&p.rewind(&["restore", "--yes"]), 0, "as they were");
+    assert_eq!(p.files(), before);
+    expect(&p.rewind(&apply), 0, "applied 2 files");
+}
+
+#[test]
+fn odd_names_cannot_drive_the_terminal() {
+    let p = Place::new();
+    let odd = p.tmp.path().join("odd\x1b]0;evil\x07");
+    fs::rename(&p.project, &odd).unwrap();
+    let mut c = p.command(&["sessions"]);
+    let o = c.current_dir(&odd).output().unwrap();
+    assert!(
+        out(&o).contains("No sessions for") && !out(&o).contains('\x1b'),
+        "{:?}",
+        out(&o)
+    );
+}

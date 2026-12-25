@@ -115,7 +115,7 @@ impl Session {
             title: new.title,
             messages: new.messages,
             layer: new.layer,
-            changes: new.changes,
+            changes: new.changes.into_iter().map(printable).collect(),
             usage: new.usage,
             at: now_ms(),
             took_ms: new.took_ms,
@@ -124,6 +124,8 @@ impl Session {
 
     fn push(&mut self, step: Step) -> anyhow::Result<Step> {
         let mut line = serde_json::to_vec(&step)?;
+        // One bad line would make the whole session unreadable, for example a call nested deeper than the reader goes.
+        serde_json::from_slice::<Step>(&line).context("the step cannot be saved")?;
         line.push(b'\n');
         let file = self.file.as_mut().context("the session is closed")?;
         if let Err(e) = file.write_all(&line) {
@@ -170,6 +172,14 @@ impl Session {
     }
 }
 
+/// A name that is not UTF-8 cannot be written as JSON.
+fn printable(mut change: Change) -> Change {
+    if change.path.to_str().is_none() {
+        change.path = change.path.to_string_lossy().into_owned().into();
+    }
+    change
+}
+
 /// Returns the tree and how many bytes of it are good. A last line without its newline was cut off by a crash and
 /// is dropped; damage anywhere else is an error, because later steps depend on it.
 pub fn parse(bytes: &[u8]) -> anyhow::Result<(Tree, usize)> {
@@ -189,4 +199,57 @@ pub fn parse(bytes: &[u8]) -> anyhow::Result<(Tree, usize)> {
         tree.steps.push(step);
     }
     Ok((tree, good))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+    use std::os::unix::ffi::OsStringExt;
+
+    fn step(args: Value) -> NewStep {
+        NewStep {
+            parent: ROOT,
+            run: 1,
+            kind: StepKind::Model,
+            title: "t".into(),
+            messages: vec![Message::Assistant {
+                text: String::new(),
+                calls: vec![ToolCall {
+                    id: "a".into(),
+                    name: "x".into(),
+                    args,
+                }],
+                opaque: None,
+            }],
+            layer: None,
+            changes: vec![],
+            usage: Usage::default(),
+            took_ms: 0,
+        }
+    }
+
+    #[test]
+    fn only_lines_that_can_be_read_back_are_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.jsonl");
+        let mut s = Session::open(&path).unwrap();
+        let deep = (0..125).fold(json!(1), |v, _| json!([v]));
+        assert!(s.append(step(deep)).is_err());
+        let mut odd = step(json!({}));
+        odd.changes.push(Change {
+            path: std::ffi::OsString::from_vec(b"a\xff".to_vec()).into(),
+            kind: ChangeKind::Added,
+            added: 1,
+            removed: 0,
+            by_shell: true,
+        });
+        let kept = s.append(odd).unwrap();
+        assert_eq!(
+            (kept.id, kept.changes[0].path.to_str()),
+            (1, Some("a\u{fffd}"))
+        );
+        s.close();
+        assert_eq!(Session::open(&path).unwrap().tree.steps.len(), 2);
+    }
 }

@@ -10,23 +10,17 @@ import snapshot
 SNAP = {"tool": "snapshot"}
 
 
-class FakeModel:
-    """`steps` are actions from scenarios.py, or SNAP to have the agent's own shell describe the folder. `call` turns an
-    action into (tool name, arguments) for the agent at hand."""
+class Server:
+    """Answers every chat request with `answer(body)`."""
 
-    def __init__(self, steps, call):
-        self.steps, self.call = list(steps), call
-        self.snapshots = []  # one per SNAP
-        self.failures = []  # tool results that do not look right
-        self.at, self.parts, self.sent, self.made = 0, [], None, 0
-        self.last_call = {}  # position in steps -> id of its last call
-        self.requests = 0
+    def __init__(self):
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-                reply = fake.answer(body)
+                with fake.lock:
+                    reply = fake.answer(body)
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.end_headers()
@@ -40,6 +34,7 @@ class FakeModel:
             def log_message(self, *_):
                 pass
 
+        self.lock = threading.Lock()
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.server.server_port}/v1"
 
@@ -51,8 +46,48 @@ class FakeModel:
         self.server.shutdown()
         self.server.server_close()
 
+    @staticmethod
+    def ask(call_id, name, args):
+        function = {"name": name, "arguments": json.dumps(args)}
+        return {"role": "assistant", "content": None, "tool_calls": [{"index": 0, "id": call_id, "type": "function", "function": function}]}
+
+
+DONE = {"role": "assistant", "content": "Done."}
+
+
+class LaneModel(Server):
+    """For many conversations at once: `script(prompt, lane)` gives the tool calls. The lanes of one prompt count from 0 in the
+    order they arrive."""
+
+    def __init__(self, script):
+        super().__init__()
+        self.script, self.arrived = script, {}
+
     def answer(self, body):
-        self.requests += 1
+        text = next(m["content"] for m in body["messages"] if m["role"] == "user")
+        ids = [c["id"] for m in body["messages"] for c in m.get("tool_calls") or []]
+        if ids:
+            lane = int(ids[0].split("_")[1])
+        else:
+            lane = self.arrived.get(text, 0)
+            self.arrived[text] = lane + 1
+        calls = self.script(text, lane)
+        return self.ask(f"call_{lane}_{len(ids)}", *calls[len(ids)]) if len(ids) < len(calls) else DONE
+
+
+class FakeModel(Server):
+    """`steps` are actions from scenarios.py, or SNAP to have the agent's own shell describe the folder. `call` turns an
+    action into (tool name, arguments) for the agent at hand."""
+
+    def __init__(self, steps, call):
+        super().__init__()
+        self.steps, self.call = list(steps), call
+        self.snapshots = []  # one per SNAP
+        self.failures = []  # tool results that do not look right
+        self.at, self.parts, self.sent, self.made = 0, [], None, 0
+        self.last_call = {}  # position in steps -> id of its last call
+
+    def answer(self, body):
         result = next((m for m in reversed(body["messages"]) if m["role"] == "tool" and m["tool_call_id"] == self.sent), None)
         if self.sent and result is None:
             self.failures.append("a tool result never came back")
@@ -60,15 +95,14 @@ class FakeModel:
             self.take(str(result["content"]))
         if self.at >= len(self.steps):
             self.sent = None
-            return {"role": "assistant", "content": "Done."}
+            return DONE
         step = self.steps[self.at]
         action = {"tool": "bash", "command": snapshot.command(len(self.parts))} if step is SNAP else step
         name, args = self.call(action)
         self.made += 1
         self.sent = f"call_{self.made}"
         self.last_call[self.at] = self.sent
-        function = {"name": name, "arguments": json.dumps(args)}
-        return {"role": "assistant", "content": None, "tool_calls": [{"index": 0, "id": self.sent, "type": "function", "function": function}]}
+        return self.ask(self.sent, name, args)
 
     def take(self, output):
         if self.steps[self.at] is SNAP:
@@ -80,6 +114,9 @@ class FakeModel:
             self.parts.append(part[2])
             if len(self.parts) < part[1]:
                 return
-            self.snapshots.append(snapshot.decode(self.parts))
+            try:
+                self.snapshots.append(snapshot.decode(self.parts))
+            except ValueError as e:
+                self.failures.append(f"the folder changed while it was being described: {e}")
             self.parts = []
         self.at += 1

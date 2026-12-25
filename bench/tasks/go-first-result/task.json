@@ -1,1 +1,20 @@
-{"title": "First answer wins", "language": "go", "kind": "goroutine leak", "needs": ["go"], "check": ["go", "test", "-count=1", "-timeout=20s", "."]}
+{
+  "title": "First answer wins",
+  "language": "go",
+  "kind": "goroutine leak",
+  "needs": [
+    "go"
+  ],
+  "check": [
+    "go",
+    "test",
+    "-count=1",
+    "-timeout=20s",
+    "."
+  ],
+  "example": [
+    "bash",
+    "-c",
+    "f=example_test.go; trap 'rm -f $f' EXIT; cat >$f <<'E'\npackage first\nimport \"testing\"\nimport \"context\"\nimport \"errors\"\nimport \"time\"\nfunc TestExample(t *testing.T) { boom := errors.New(\"boom\"); done := make(chan error, 1); go func() { _, err := First(context.Background(), func(context.Context) (string, error) { return \"\", boom }); done <- err }(); select { case err := <-done: if !errors.Is(err, boom) { t.Fatal(err) }; case <-time.After(time.Second): t.Fatal(\"hangs\") } }\nE\ngo test -count=1 -timeout=20s -run TestExample ."
+  ]
+}

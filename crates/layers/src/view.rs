@@ -1,17 +1,25 @@
 //! Reads a stack of overlay layers from outside, by the same rules the kernel uses.
 
+use crate::fsx::{beneath, list, read_link};
 use anyhow::{Context, Result, bail, ensure};
+use rustix::{fs::OFlags, io::Errno};
 use std::{
     collections::BTreeSet,
     ffi::{OsStr, OsString},
-    fs::Metadata,
-    io::ErrorKind,
+    fs::{File, Metadata},
     os::unix::fs::{FileTypeExt, MetadataExt},
     path::{Component, Path, PathBuf},
 };
 
 const OPAQUE: &str = "user.overlay.opaque";
 const WHITEOUT: &str = "user.overlay.whiteout";
+const ORIGIN: &str = "user.overlay.origin";
+
+/// Whether to stop here on the way down. Paths this long are of no use to any tool, and the kernel takes none
+/// over 4096 bytes. What lies deeper stays in its layer, but is neither listed nor applied.
+pub fn too_deep(rel: &Path) -> bool {
+    rel.as_os_str().len() > 3000 || rel.components().count() > 200
+}
 
 pub struct Src {
     pub path: PathBuf,
@@ -52,10 +60,11 @@ impl Node {
 
 /// Lstat that gives None for a missing file.
 pub fn stat(path: &Path) -> Result<Option<Metadata>> {
-    match path.symlink_metadata() {
-        Ok(m) => Ok(Some(m)),
-        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok(None),
-        Err(e) => Err(e).with_context(|| format!("cannot look at {}", path.display())),
+    let context = || format!("cannot look at {}", path.display());
+    match beneath(path, OFlags::PATH) {
+        Ok(fd) => Ok(Some(File::from(fd).metadata().with_context(context)?)),
+        Err(Errno::NOENT | Errno::NOTDIR) => Ok(None),
+        Err(e) => Err(e).with_context(context),
     }
 }
 
@@ -70,6 +79,18 @@ pub fn is_opaque(dir: &Path) -> bool {
 
 pub fn set_opaque(dir: &Path) -> Result<()> {
     xattr::set(dir, OPAQUE, b"y").with_context(|| format!("cannot mark {}", dir.display()))
+}
+
+/// The kernel hides whiteouts only in folders it merged, or that were once part of one. A folder we made ourselves
+/// may later stand alone, and then its deleted files would show up as devices.
+pub fn set_merged(dir: &Path) -> Result<()> {
+    xattr::set(dir, ORIGIN, b"").with_context(|| format!("cannot mark {}", dir.display()))
+}
+
+/// Whether the kernel copied this file, not a folder, up from below. It leaves the mark empty when it cannot say
+/// more, which is always so without privileges.
+pub fn copied_up(path: &Path) -> bool {
+    matches!(xattr::get(path, ORIGIN), Ok(Some(_)))
 }
 
 pub fn lookup(dirs: &[PathBuf], name: &OsStr) -> Result<Node> {
@@ -100,12 +121,7 @@ pub fn lookup(dirs: &[PathBuf], name: &OsStr) -> Result<Node> {
 pub fn names(dirs: &[PathBuf]) -> Result<BTreeSet<OsString>> {
     let mut out = BTreeSet::new();
     for dir in dirs {
-        let list = dir
-            .read_dir()
-            .with_context(|| format!("cannot list {}", dir.display()))?;
-        for entry in list {
-            out.insert(entry?.file_name());
-        }
+        out.extend(list(dir)?);
     }
     Ok(out)
 }
@@ -157,7 +173,7 @@ impl View {
             {
                 hops += 1;
                 ensure!(hops <= 40, "{} has too many symlinks", rel.display());
-                let target = src.path.read_link()?;
+                let target = read_link(&src.path)?;
                 if target.is_absolute() {
                     let Ok(inside) = target.strip_prefix(&self.project) else {
                         bail!("{} is a link that leaves the project", rel.display());

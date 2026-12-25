@@ -18,6 +18,7 @@ struct Layer {
     parents: Vec<LayerId>,
     files: BTreeMap<String, Vec<u8>>,
     shell: HashSet<String>,
+    gone: HashSet<String>,
     open: bool,
 }
 
@@ -71,6 +72,7 @@ impl FakeFiles {
         let top = layers.get(&layer).ok_or(anyhow!("no layer {layer}"))?;
         for id in top.parents.iter().chain([&layer]) {
             out.extend(layers[id].files.clone());
+            out.retain(|p, _| !layers[id].gone.contains(p));
         }
         Ok(out)
     }
@@ -91,6 +93,39 @@ impl FakeFiles {
             l.shell.insert(path.into());
         }
         Ok(())
+    }
+}
+
+impl FakeFiles {
+    /// The commands that merging the work of an agent uses: what kind each file is, deleting, and making it a program.
+    fn merging(&self, layer: LayerId, command: &str) -> anyhow::Result<Option<String>> {
+        let names = |s: &str| -> Vec<String> {
+            let quoted = s.split('\'').skip(1).step_by(2);
+            quoted
+                .map(|p| p.trim_start_matches("./").to_string())
+                .collect()
+        };
+        if command.starts_with("if [ -L ") {
+            let view = self.view(layer)?;
+            let kinds = command.lines().map(|l| match view.get(&names(l)[0]) {
+                Some(b) if b.starts_with(b"#!") => "X\n",
+                Some(b) if b.starts_with(b"link ") => "L\n",
+                _ => "F\n",
+            });
+            return Ok(Some(kinds.collect()));
+        }
+        if !command.starts_with("rm -f -- ") && !command.starts_with("{ [ -x ") {
+            return Ok(None);
+        }
+        for part in command.split(" && ").filter(|p| p.starts_with("rm")) {
+            let mut layers = self.layers.lock().unwrap();
+            let l = layers.get_mut(&layer).ok_or(anyhow!("no layer"))?;
+            for name in names(part) {
+                l.files.remove(&name);
+                l.gone.insert(name);
+            }
+        }
+        Ok(Some(String::new()))
     }
 }
 
@@ -125,6 +160,13 @@ impl Files for FakeFiles {
         if cmd.network {
             self.networked.lock().unwrap().push(cmd.command.clone());
         }
+        if let Some(output) = self.merging(layer, &cmd.command)? {
+            return Ok(ExecResult {
+                code: Some(0),
+                output,
+                timed_out: false,
+            });
+        }
         let w: Vec<&str> = cmd.command.splitn(3, ' ').collect();
         let done = |code: i32, output: &str| ExecResult {
             code: Some(code),
@@ -142,6 +184,14 @@ impl Files for FakeFiles {
                     .get(*file)
                     .is_some_and(|b| b == text.as_bytes());
                 done(!ok as i32, if ok { "" } else { "wrong content" })
+            }
+            // For one-letter contents.
+            ["below", file, limit] => {
+                let ok = self
+                    .view(layer)?
+                    .get(*file)
+                    .is_some_and(|b| &b[..] < limit.as_bytes());
+                done(!ok as i32, "")
             }
             ["hang", rest @ ..] => {
                 if let Some(file) = rest.first() {
@@ -199,7 +249,14 @@ impl Files for FakeFiles {
             .files
             .iter()
             .filter(|(p, _)| !ignored.iter().any(|i| Path::new(p).starts_with(i)));
-        Ok(listed.map(change).collect())
+        let gone = l.gone.iter().map(|p| Change {
+            path: p.into(),
+            kind: ChangeKind::Deleted,
+            added: 0,
+            removed: 1,
+            by_shell: true,
+        });
+        Ok(listed.map(change).chain(gone).collect())
     }
 
     async fn abandon(&self, layer: LayerId) -> anyhow::Result<()> {
@@ -264,6 +321,10 @@ impl Files for FakeFiles {
 pub enum Act {
     Say(&'static str),
     Call(Vec<(&'static str, Value)>),
+    /// The same, all with this id.
+    Named(&'static str, Vec<(&'static str, Value)>),
+    /// Says it, but hits the output limit.
+    Truncate(&'static str),
     Fail(&'static str),
     /// Streams the first text, then fails with the second.
     Break(&'static str, &'static str),
@@ -315,6 +376,19 @@ impl Provider for FakeModel {
                     out.send(Delta::Text(c.into())).await?;
                 }
                 reply.text = text.into();
+            }
+            Act::Truncate(text) => {
+                out.send(Delta::Text(text.into())).await?;
+                reply.text = text.into();
+                reply.truncated = true;
+            }
+            Act::Named(id, calls) => {
+                let call = |(name, args): (&str, Value)| ToolCall {
+                    id: id.into(),
+                    name: name.into(),
+                    args,
+                };
+                reply.calls = calls.into_iter().map(call).collect();
             }
             // Without ids, so the engine has to make them up.
             Act::Call(calls) => {

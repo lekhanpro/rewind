@@ -1,1 +1,20 @@
-{"title": "Queries that share a base", "language": "go", "kind": "slice aliasing", "needs": ["go"], "check": ["go", "test", "-count=1", "-timeout=20s", "."]}
+{
+  "title": "Queries that share a base",
+  "language": "go",
+  "kind": "slice aliasing",
+  "needs": [
+    "go"
+  ],
+  "check": [
+    "go",
+    "test",
+    "-count=1",
+    "-timeout=20s",
+    "."
+  ],
+  "example": [
+    "bash",
+    "-c",
+    "f=example_test.go; trap 'rm -f $f' EXIT; cat >$f <<'E'\npackage query\nimport \"testing\"\nfunc TestExample(t *testing.T) { base := From(\"t\").Where(\"a = ?\", 1); x := base.Where(\"b = ?\", 2); base.Where(\"c = ?\", 3); if x.SQL() != \"SELECT * FROM t WHERE a = ? AND b = ?\" { t.Fatal(x.SQL()) } }\nE\ngo test -count=1 -timeout=20s -run TestExample ."
+  ]
+}

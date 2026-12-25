@@ -10,7 +10,13 @@
     {"key": "enter"},
     {"sleep": 1}
   ],
-  "finished": [{"quiet": 3, "timeout": 90}],
+  "finished": [{"wait": "✓ wins", "timeout": 90}, {"gone": "Lane 2 wins\\."}],
+  "panic": [
+    {"where": "while drawing", "command": ["{root}/target/e2e/debug/rwpty-crash", "same"],
+     "steps": [{"type": "go"}, {"key": "enter"}], "says": "the engine broke on purpose"},
+    {"where": "on another thread", "command": ["{root}/target/e2e/debug/rwpty-crash"],
+     "steps": [{"type": "go"}, {"key": "enter"}], "says": "the engine broke on purpose"}
+  ],
   "quit": [{"key": "ctrl+c", "every": 0.05}, {"key": "ctrl+c", "every": 0}],
   "idle_seconds": 10
 }

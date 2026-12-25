@@ -27,6 +27,9 @@ pub struct Common {
     /// The model, such as anthropic/claude-opus-5-6 or ollama/<model>.
     #[arg(long, global = true, value_name = "PROVIDER/NAME")]
     pub model: Option<String>,
+    /// How hard the model thinks, in the words of its provider, such as low or high.
+    #[arg(long, global = true, value_name = "LEVEL")]
+    pub effort: Option<String>,
     /// Let commands use the network without asking.
     #[arg(long, global = true)]
     pub allow_network: bool,
@@ -59,10 +62,44 @@ pub enum Cmd {
     Run(RunArgs),
     /// List the sessions of this project.
     Sessions,
+    /// Write a session as readable markdown.
+    Export(ExportArgs),
+    /// Show the MCP servers in your config, and agree to new ones.
+    Mcp {
+        #[command(subcommand)]
+        what: Option<McpCmd>,
+    },
+    /// Put back the files of an apply that was cut off halfway, by a crash for example.
+    Restore {
+        /// Do not ask first.
+        #[arg(long)]
+        yes: bool,
+    },
     /// Check that everything Rewind needs is there, and say how to fix what is not.
     Doctor,
     /// Write a commented config file to start from.
     InitConfig,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum McpCmd {
+    /// Agree to a server without being asked.
+    Allow { name: String },
+    /// Do not run a server.
+    Deny { name: String },
+}
+
+#[derive(Args, Debug, Clone)]
+pub struct ExportArgs {
+    /// The session to write. The latest one by default.
+    #[arg(long, value_name = "ID")]
+    pub session: Option<String>,
+    /// Everything on the way to this step. The newest one by default.
+    #[arg(long, value_name = "N")]
+    pub step: Option<u32>,
+    /// Where to write it, or - for standard output. rewind-<session>.md in the current folder by default.
+    #[arg(long, short, value_name = "FILE")]
+    pub output: Option<PathBuf>,
 }
 
 #[derive(Args, Debug, Clone)]
@@ -78,6 +115,9 @@ pub struct RunArgs {
     /// A command that decides whether an attempt passed, by exit code 0.
     #[arg(long, value_name = "CMD")]
     pub check: Option<String>,
+    /// Allow this tool of an MCP server without asking, such as mcp__docs__search or mcp__docs__*. Can be repeated.
+    #[arg(long, value_name = "TOOL")]
+    pub allow_tool: Vec<String>,
     /// Copy the result into the real folder if the run succeeded.
     #[arg(long)]
     pub apply: bool,
@@ -85,9 +125,16 @@ pub struct RunArgs {
 
 /// A mistyped command would otherwise be sent to the model as a prompt.
 pub fn meant_command(prompt: &str) -> Option<&'static str> {
-    ["demo", "sessions", "doctor", "init-config"]
-        .into_iter()
-        .find(|c| strsim::levenshtein(&prompt.trim().to_lowercase(), c) <= c.len() / 4)
+    [
+        "demo",
+        "sessions",
+        "doctor",
+        "export",
+        "restore",
+        "init-config",
+    ]
+    .into_iter()
+    .find(|c| strsim::levenshtein(&prompt.trim().to_lowercase(), c) <= c.len() / 4)
 }
 
 #[cfg(test)]

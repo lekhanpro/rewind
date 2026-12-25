@@ -1,13 +1,18 @@
 //! Files as overlay layers above an untouched project, and a sandbox to run commands in them.
 //!
 //! On disk, below the session's data folder: `layers/<id>/{upper,work,meta.json}`, `merged/` for folded history,
-//! `cache/` for downloads and build caches, `backups/<id>` for what an apply replaced.
+//! `layers/<id>/cache` for downloads and build caches, `backups/<id>` for what an apply replaced, `original/` for how
+//! the project was where an apply has changed it since.
 
 mod apply;
 mod changes;
+mod confine;
 mod doctor;
 mod fsx;
+mod index;
+mod limits;
 mod merge;
+mod original;
 mod process;
 mod sandbox;
 #[cfg(test)]
@@ -15,12 +20,17 @@ mod tests;
 mod view;
 
 pub use doctor::{doctor, doctor_in};
+pub use limits::Limits;
 
 use anyhow::{Context, Result, bail, ensure};
 use apply::{Backups, Entry, Planned, Side};
 use async_trait::async_trait;
 use changes::{Pair, Walk};
+use confine::Confine;
 use fsx::{Print, print};
+use index::Index;
+use original::Original;
+use process::Launch;
 use rustix::fs::{FlockOperation, flock};
 use rw_core::{ApplyPlan, CancellationToken, Change, Exec, ExecResult, Files, LayerId, Stream};
 use sandbox::{Mount, Sandbox};
@@ -34,18 +44,22 @@ use std::{
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use tokio::sync::mpsc;
-use view::{Node, View, clean, is_whiteout, set_opaque, stat};
+use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock, mpsc};
+use view::{Node, View, clean, copied_up, is_whiteout, set_merged, set_opaque, stat};
 
 /// The largest file `read` returns.
 const MAX_READ: u64 = 64 << 20;
+/// How long an apply waits for commands that are running.
+const PATIENCE: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Debug, Default)]
 pub struct Options {
     /// More folders or files that commands may read. Known secrets inside stay hidden.
     pub expose: Vec<PathBuf>,
+    /// What one command may use.
+    pub limits: Limits,
 }
 
 #[derive(Clone)]
@@ -59,9 +73,13 @@ struct Inner {
     given: PathBuf,
     data: PathBuf,
     sandbox: Sandbox,
+    limits: Limits,
+    original: Original,
     open: Mutex<HashMap<LayerId, Arc<Open>>>,
     metas: Mutex<HashMap<LayerId, Arc<Meta>>>,
-    applying: Mutex<()>,
+    /// Held for writing while the project changes. The kernel does not allow that below a mounted overlay, and a
+    /// command could see a mix of old and new files.
+    steady: Arc<RwLock<()>>,
     /// Only the process that holds this may clean up.
     lock: Option<File>,
 }
@@ -75,6 +93,15 @@ struct Meta {
     changes: Vec<Change>,
     /// The real file at each path when this layer first touched it.
     first: BTreeMap<PathBuf, Print>,
+    /// The real file at each path when this layer last read it.
+    #[serde(default)]
+    reads: BTreeMap<PathBuf, Print>,
+    /// Like `stack`, for each cache of the sandbox.
+    #[serde(default)]
+    caches: BTreeMap<String, Vec<String>>,
+    /// The caches this layer added something to.
+    #[serde(default)]
+    cached: Vec<String>,
 }
 
 struct Open {
@@ -86,6 +113,7 @@ struct Open {
 #[derive(Default)]
 struct Touched {
     first: BTreeMap<PathBuf, Print>,
+    reads: BTreeMap<PathBuf, Print>,
     /// Hash of what `write` last put at each path.
     writes: HashMap<PathBuf, String>,
     /// Start of the first command whose changes have not been looked at.
@@ -128,19 +156,34 @@ impl Layers {
         }
         let data = data.canonicalize()?;
         let home = home.canonicalize().unwrap_or_else(|_| home.into());
-        let sandbox = Sandbox::new(&project, &data, &opts.expose, &home, &vars)?;
+        let sandbox = Sandbox::new(
+            &project,
+            &data,
+            &opts.expose,
+            opts.limits.memory,
+            &home,
+            &vars,
+        )?;
         let file = File::create(data.join("lock"))?;
         let lock = flock(&file, FlockOperation::NonBlockingLockExclusive)
             .is_ok()
             .then_some(file);
+        let original = Original {
+            dir: data.join("original"),
+            project: project.clone(),
+            temp: data.join("original.new"),
+        };
+        original.create()?;
         let inner = Inner {
             project,
             given,
             data,
             sandbox,
+            limits: opts.limits,
+            original,
             open: Mutex::default(),
             metas: Mutex::default(),
-            applying: Mutex::default(),
+            steady: Arc::default(),
             lock,
         };
         if inner.lock.is_some() {
@@ -154,6 +197,36 @@ impl Layers {
     /// One more than any layer on disk. Useful after a crash, when a layer may exist that no step mentions.
     pub fn next_layer(&self) -> Result<LayerId> {
         Ok(self.inner.on_disk()?.into_iter().max().map_or(1, |n| n + 1))
+    }
+
+    /// Applies that never came to an end because the program or the machine stopped, with the number of files each is
+    /// about. The project may hold a mix, and no other apply is possible until each has gone through `restore`.
+    pub async fn interrupted(&self) -> Result<Vec<(String, u32)>> {
+        self.blocking(|i| i.backups().interrupted()).await
+    }
+
+    /// Put back the files of an interrupted apply. Those that were edited since stay as they are. Can be repeated when
+    /// it fails.
+    pub async fn restore(&self, id: &str) -> Result<()> {
+        let (id, still) = (id.to_string(), self.inner.still().await?);
+        self.blocking(move |i| {
+            let _still = still;
+            i.backups().restore(&id, &i.real())
+        })
+        .await
+    }
+
+    /// Like `blocking`, for work that must not see the project change.
+    async fn steady<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&Inner) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let guard: OwnedRwLockReadGuard<()> = self.inner.steady.clone().read_owned().await;
+        self.blocking(move |i| {
+            let _guard = guard;
+            f(i)
+        })
+        .await
     }
 
     async fn blocking<T: Send + 'static>(
@@ -176,18 +249,35 @@ impl Inner {
             .collect())
     }
 
-    /// Layers that were never committed belong to a run that failed or was cut off.
+    /// Wait until nothing else is going on, and keep it that way.
+    async fn still(&self) -> Result<OwnedRwLockWriteGuard<()>> {
+        let start = Instant::now();
+        loop {
+            // Not `write_owned`: while that waits, it would hold up everything else.
+            if let Ok(guard) = self.steady.clone().try_write_owned() {
+                return Ok(guard);
+            }
+            ensure!(
+                start.elapsed() < PATIENCE,
+                "a command is still running in this session; wait for it or stop it first"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// Layers that were never committed belong to a run that failed or was cut off. What cannot be removed only takes
+    /// space, so that is no reason to refuse the session.
     fn clean_up(&self) -> Result<()> {
         for id in self.on_disk()? {
             if !self.meta(id).is_ok_and(|m| m.committed) {
-                fsx::remove(&self.dir(id))?;
+                let _ = fsx::remove(&self.dir(id));
                 lock(&self.metas).remove(&id);
             }
         }
         for entry in fs::read_dir(self.data.join("merged"))? {
             let path = entry?.path();
             if path.to_string_lossy().contains("/merged/new-") {
-                fsx::remove(&path)?;
+                let _ = fsx::remove(&path);
             }
         }
         Ok(())
@@ -211,8 +301,45 @@ impl Inner {
             .with_context(|| format!("layer {id} is not open"))
     }
 
+    /// What lies between the project and the layer, lowest first.
     fn lowers(&self, meta: &Meta) -> Vec<PathBuf> {
-        meta.stack.iter().map(|s| self.data.join(s)).collect()
+        let mut out = vec![self.original.dir.clone()];
+        out.extend(meta.stack.iter().map(|s| self.data.join(s)));
+        out
+    }
+
+    /// The project as it is on disk, below its originals. This is the bottom of every step.
+    fn base(&self) -> View {
+        View {
+            roots: vec![self.original.dir.clone(), self.project.clone()],
+            project: self.project.clone(),
+        }
+    }
+
+    fn mount(&self, id: LayerId, meta: &Meta) -> Mount {
+        Mount {
+            lowers: self.lowers(meta),
+            upper: self.dir(id).join("upper"),
+            work: self.dir(id).join("work"),
+        }
+    }
+
+    /// The caches of a layer, in the order of the sandbox, with their folders.
+    fn cache_mounts(&self, id: LayerId, meta: &Meta) -> Result<Vec<Mount>> {
+        let mut out = vec![];
+        for cache in &self.sandbox.caches {
+            let own = self.dir(id).join("cache").join(&cache.name);
+            let stack = meta.caches.get(&cache.name).into_iter().flatten();
+            let mount = Mount {
+                lowers: stack.map(|s| self.data.join(s)).collect(),
+                upper: own.join("upper"),
+                work: own.join("work"),
+            };
+            fs::create_dir_all(&mount.upper)?;
+            fs::create_dir_all(&mount.work)?;
+            out.push(mount);
+        }
+        Ok(out)
     }
 
     fn real(&self) -> View {
@@ -240,12 +367,19 @@ impl Inner {
     }
 
     fn begin(&self, id: LayerId, parents: &[LayerId]) -> Result<()> {
+        let mut caches: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for parent in parents {
-            ensure!(
-                self.meta(*parent)?.committed,
-                "layer {parent} is not committed yet"
-            );
+            let meta = self.meta(*parent)?;
+            ensure!(meta.committed, "layer {parent} is not committed yet");
+            for name in &meta.cached {
+                let dir = format!("layers/{parent}/cache/{name}/upper");
+                caches.entry(name.clone()).or_default().push(dir);
+            }
         }
+        for stack in caches.values_mut() {
+            *stack = merge::stack(&self.data, stack)?;
+        }
+        let uppers: Vec<String> = parents.iter().copied().map(merge::upper).collect();
         let dir = self.dir(id);
         if dir.exists() {
             let leftover = self.lock.is_some()
@@ -256,7 +390,8 @@ impl Inner {
         }
         let meta = Meta {
             parents: parents.into(),
-            stack: merge::stack(&self.data, parents)?,
+            stack: merge::stack(&self.data, &uppers)?,
+            caches,
             ..Meta::default()
         };
         fs::create_dir(&dir)?;
@@ -283,18 +418,39 @@ impl Inner {
         let Some(since) = touched.since else {
             return Ok(());
         };
-        let real = self.real();
+        let base = self.base();
         let (view, before) = (self.view(id)?, self.before(id)?);
-        for pair in Walk::run(&view, &before, &view.roots[..1])?.pairs {
+        let later = |m: &fs::Metadata| {
+            UNIX_EPOCH + Duration::new(m.ctime().max(0) as u64, m.ctime_nsec() as u32) > since
+        };
+        let pairs = Walk::run(&view, &before, &view.roots[..1])?.pairs;
+        let moved = pairs.iter().any(|p| p.new.is_none());
+        let mut index = None;
+        for pair in pairs {
             if touched.first.contains_key(&pair.rel) || pair.rel.to_str().is_none() {
                 continue;
             }
-            let node = real.node(&pair.rel)?;
+            let node = base.node(&pair.rel)?;
             // Nobody can tell which version the command saw if it was edited meanwhile.
-            let raced = node.leaf_ref().is_some_and(|s| {
-                UNIX_EPOCH + Duration::new(s.meta.ctime().max(0) as u64, s.meta.ctime_nsec() as u32)
-                    > since
-            });
+            let raced = match &node {
+                Node::Leaf(s) => s.path.starts_with(&self.project) && later(&s.meta),
+                // Gone, and something was removed or added around there. It only matters if the file was there when
+                // the command began. Either git knows it, or the kernel copied it from below. That mark also moves
+                // along with a file, so it says nothing when files were moved.
+                Node::Missing => {
+                    let copied = || {
+                        let new = pair.new.as_ref().filter(|_| !moved && pair.old.is_none());
+                        new.is_some_and(|n| copied_up(&n.path))
+                    };
+                    !self.original.covers(&pair.rel)?
+                        && self.around(&pair.rel)?.is_some_and(|m| later(&m))
+                        && (copied()
+                            || index
+                                .get_or_insert_with(|| Index::load(&self.project))
+                                .has(&pair.rel))
+                }
+                Node::Dir(_) => false,
+            };
             let seen = if raced { Print::Unknown } else { print(&node) };
             touched.first.insert(pair.rel, seen);
         }
@@ -302,10 +458,39 @@ impl Inner {
         Ok(())
     }
 
+    /// The folder of the project that `rel` is in, or would be in.
+    fn around(&self, rel: &Path) -> Result<Option<fs::Metadata>> {
+        for dir in rel.ancestors().skip(1) {
+            if let Some(path) = self.real().node(dir)?.dirs().first() {
+                return stat(path);
+            }
+        }
+        Ok(None)
+    }
+
     fn read(&self, id: LayerId, path: &str) -> Result<Option<Vec<u8>>> {
         let view = self.view(id)?;
         let rel = view.resolve(&clean(path, &self.project, &self.given)?)?;
-        match view.node(&rel)? {
+        let node = view.node(&rel)?;
+        let ours = node.leaf_ref().is_some_and(|s| {
+            !s.path.starts_with(&self.project) && !s.path.starts_with(&self.original.dir)
+        });
+        let mode = node.leaf_ref().map_or(0, fsx::mode);
+        let data = self.load(path, node)?;
+        // If the agent goes on to write the file, this is the version it had in mind.
+        if let Some(open) = lock(&self.open).get(&id)
+            && let Some(data) = data.as_ref().filter(|_| !ours && rel.to_str().is_some())
+        {
+            let hash = fsx::hash(data);
+            lock(&open.touched)
+                .reads
+                .insert(rel, Print::File { hash, mode });
+        }
+        Ok(data)
+    }
+
+    fn load(&self, path: &str, node: Node) -> Result<Option<Vec<u8>>> {
+        match node {
             Node::Missing => Ok(None),
             Node::Dir(_) => bail!("{path} is a folder"),
             Node::Leaf(src) => {
@@ -331,7 +516,20 @@ impl Inner {
                 Some(fsx::mode(&src))
             }
         };
-        let seen = print(&self.real().node(&rel)?);
+        ensure!(
+            rel.to_str().is_some(),
+            "{path} leads to a name that is not valid UTF-8"
+        );
+        let mut read = lock(&open.touched).reads.get(&rel).cloned();
+        for parent in self.meta(id)?.parents.iter().rev() {
+            if read.is_none() {
+                read = self.meta(*parent)?.reads.get(&rel).cloned();
+            }
+        }
+        let seen = match read {
+            Some(print) => print,
+            None => print(&self.base().node(&rel)?),
+        };
         let upper = &view.roots[0];
         let mut parents: Vec<_> = rel.ancestors().skip(1).collect();
         parents.pop();
@@ -367,12 +565,19 @@ impl Inner {
             fsx::remove(&path)?;
             hides = true;
         }
-        let mode = match view.node(rel)? {
+        // With the whiteout gone, what it hid would show here.
+        let below = if hides {
+            Node::Missing
+        } else {
+            view.node(rel)?
+        };
+        let mode = match below {
             Node::Leaf(_) => bail!("{} is not a folder", rel.display()),
             Node::Dir(dirs) => Some(fs::metadata(&dirs[0])?.mode() & 0o7777),
             Node::Missing => None,
         };
         fs::create_dir(&path)?;
+        set_merged(&path)?;
         if hides {
             set_opaque(&path)?;
         }
@@ -396,6 +601,15 @@ impl Inner {
                 }
             }
             meta.first = touched.first.clone();
+            meta.reads = touched.reads.clone();
+        }
+        let caches = self.dir(id).join("cache");
+        for cache in &self.sandbox.caches {
+            let upper = caches.join(&cache.name).join("upper");
+            if fs::read_dir(upper).is_ok_and(|mut d| d.next().is_some()) {
+                meta.cached.push(cache.name.clone());
+            }
+            fsx::remove(&caches.join(&cache.name).join("work"))?;
         }
         meta.committed = true;
         let dir = self.dir(id);
@@ -407,10 +621,11 @@ impl Inner {
         Ok(changes)
     }
 
+    /// With `whole` the other side is the project as it was, whatever has been applied since.
     fn diff(&self, id: LayerId, whole: bool) -> Result<String> {
         let view = self.view(id)?;
         let (before, touched) = if whole {
-            (self.real(), &view.roots[..view.roots.len() - 1])
+            (self.base(), &view.roots[..view.roots.len() - 1])
         } else {
             (self.before(id)?, &view.roots[..1])
         };
@@ -438,17 +653,22 @@ impl Inner {
         }
         chain.push(meta);
         let applied = self.backups().applied()?;
-        let (view, real) = (self.view(id)?, self.real());
+        let (view, real, base) = (self.view(id)?, self.real(), self.base());
         let walk = Walk::run(&view, &real, &view.roots[..view.roots.len() - 1])?;
         let mut out = Planned::default();
-        out.plan.skipped = walk.skipped;
+        // JSON has no way to write other bytes.
+        let name = |p: &Path| PathBuf::from(p.to_string_lossy().into_owned());
+        for (path, why) in walk.skipped {
+            out.plan.skipped.push((name(&path), why));
+            out.skipped.push(path);
+        }
         for pair in walk.pairs {
             if !pair.changed() {
                 continue;
             }
             let mut skip = |why: &str| {
-                let path = pair.rel.to_string_lossy().into_owned();
-                out.plan.skipped.push((path.into(), why.into()));
+                out.plan.skipped.push((name(&pair.rel), why.into()));
+                out.skipped.push(pair.rel.clone());
             };
             if pair.rel.to_str().is_none() {
                 skip("the name is not valid UTF-8");
@@ -468,7 +688,12 @@ impl Inner {
                 "cannot read {}",
                 pair.rel.display()
             );
+            // Where an apply has been, a step that did not touch the file sees the original.
+            let original = self.original.covers(&pair.rel)?;
+            let original = original.then(|| base.node(&pair.rel)).transpose()?;
+            let original = original.as_ref().map(print);
             let first = chain.iter().find_map(|m| m.first.get(&pair.rel));
+            let first = first.or(original.as_ref());
             let ours = applied.get(&pair.rel);
             let is = |known: Option<&Print>, p: &Print| known.is_some_and(|k| k.matches(p));
             if !is(ours, &before.print) && !is(first, &before.print) {
@@ -499,9 +724,12 @@ impl Inner {
     }
 
     fn apply(&self, id: LayerId) -> Result<String> {
-        let _one = lock(&self.applying);
-        self.backups()
-            .apply(self.plan(id)?, &self.view(id)?, &self.real())
+        self.backups().apply(
+            self.plan(id)?,
+            &self.view(id)?,
+            &self.real(),
+            &self.original,
+        )
     }
 }
 
@@ -539,20 +767,26 @@ impl Files for Layers {
         };
         // It may have been closed while we waited.
         self.inner.opened(layer)?;
-        let dir = self.inner.dir(layer);
-        let lowers = self.inner.lowers(&*self.inner.meta(layer)?);
-        let mount = Mount {
-            lowers: &lowers,
-            upper: &dir.join("upper"),
-            work: &dir.join("work"),
+        let _steady = self.inner.steady.read().await;
+        let meta = self.inner.meta(layer)?;
+        let mount = self.inner.mount(layer, &meta);
+        let caches = self.inner.cache_mounts(layer, &meta)?;
+        let limits = &self.inner.limits;
+        let prefix = limits::scope(limits).await.unwrap_or_default();
+        let script = limits.script(!prefix.is_empty());
+        let sandbox = &self.inner.sandbox;
+        let launch = Launch {
+            prefix,
+            args: sandbox.args(&mount, &caches, cmd.network, &script, &cmd.command),
+            confine: Confine::new(cmd.network),
         };
-        let (args, fetching) = self.inner.sandbox.args(mount, cmd.network, &cmd.command);
+        let mounts = || std::iter::once(&mount).chain(&caches);
+        let over = limits::disk(mounts().map(|m| m.upper.clone()).collect(), limits.disk);
         lock(&open.touched).since.get_or_insert(SystemTime::now());
-        let result = process::run(args, cmd.timeout_secs, out, cancel).await;
-        // The kernel leaves a folder nobody may enter, which would stop a plain `rm -r` of the data folder.
-        let _ = fsx::chmod(&dir.join("work/work"), 0o700);
-        if fetching.is_some() {
-            self.inner.sandbox.unlock_caches();
+        let result = process::run(launch, over, cmd.timeout_secs, out, cancel).await;
+        for m in mounts() {
+            // The kernel leaves a folder nobody may enter, which would stop a plain `rm -r` of the data folder.
+            let _ = fsx::chmod(&m.work.join("work"), 0o700);
         }
         let seen = open.clone();
         // This can fail on a folder the command locked. Commit repairs that and looks again.
@@ -562,7 +796,7 @@ impl Files for Layers {
 
     async fn read(&self, layer: LayerId, path: &str) -> Result<Option<Vec<u8>>> {
         let path = path.to_string();
-        self.blocking(move |i| i.read(layer, &path)).await
+        self.steady(move |i| i.read(layer, &path)).await
     }
 
     async fn write(&self, layer: LayerId, path: &str, data: &[u8]) -> Result<()> {
@@ -571,7 +805,7 @@ impl Files for Layers {
         let gate = open.gate.clone().lock_owned().await;
         let open = self.inner.opened(layer)?;
         let (path, data) = (path.to_string(), data.to_vec());
-        self.blocking(move |i| {
+        self.steady(move |i| {
             let _gate = gate;
             i.write(layer, &open, &path, &data)
         })
@@ -582,7 +816,7 @@ impl Files for Layers {
         let open = self.inner.opened(layer)?;
         let gate = open.gate.clone().lock_owned().await;
         let open = self.inner.opened(layer)?;
-        self.blocking(move |i| {
+        self.steady(move |i| {
             let _gate = gate;
             i.commit(layer, &open)
         })
@@ -597,22 +831,28 @@ impl Files for Layers {
     }
 
     async fn diff(&self, layer: LayerId, whole: bool) -> Result<String> {
-        self.blocking(move |i| i.diff(layer, whole)).await
+        self.steady(move |i| i.diff(layer, whole)).await
     }
 
     /// Files in conflict are listed in `changes` as well.
     async fn plan_apply(&self, layer: LayerId) -> Result<ApplyPlan> {
-        self.blocking(move |i| Ok(i.plan(layer)?.plan)).await
+        self.steady(move |i| Ok(i.plan(layer)?.plan)).await
     }
 
+    /// Refused while a command runs anywhere in the session, after a few seconds of waiting.
     async fn apply(&self, layer: LayerId) -> Result<String> {
-        self.blocking(move |i| i.apply(layer)).await
+        let still = self.inner.still().await?;
+        self.blocking(move |i| {
+            let _still = still;
+            i.apply(layer)
+        })
+        .await
     }
 
     async fn unapply(&self, id: &str) -> Result<()> {
-        let id = id.to_string();
+        let (id, still) = (id.to_string(), self.inner.still().await?);
         self.blocking(move |i| {
-            let _one = lock(&i.applying);
+            let _still = still;
             i.backups().unapply(&id, &i.real())
         })
         .await

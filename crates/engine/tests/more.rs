@@ -444,11 +444,29 @@ async fn older_steps_give_way_to_a_summary_that_forks_reuse() {
             |e| matches!(e, Event::RunChanged { note, .. } if note.starts_with("Summarising"))
         )
     );
+    let sizes = ui.log.iter().filter_map(|e| match e {
+        Event::Compacted { before, after, .. } => Some((*before, *after)),
+        _ => None,
+    });
+    let sizes: Vec<_> = sizes.collect();
+    assert_eq!(sizes.len(), written);
+    assert!(
+        sizes.iter().all(|(b, a)| *b > 10_000 && *a < 7_000),
+        "{sizes:?}"
+    );
     let live = ui.log.iter().filter_map(|e| match e {
         Event::Text { text, .. } => Some(text.as_str()),
         _ => None,
     });
     assert_eq!(live.collect::<String>(), "Done.");
+    let gauge = Event::Context {
+        run: 1,
+        used: 11,
+        limit: 10_000,
+    };
+    let gauge = serde_json::to_value(gauge).unwrap();
+    let mut log = ui.log.iter().map(|e| serde_json::to_value(e).unwrap());
+    assert!(log.any(|e| e == gauge));
     // The tree keeps the originals and counts what the summaries cost: ten tokens for every request.
     let end = ui.tree.steps.last().unwrap().id;
     let whole = serde_json::to_string(&ui.tree.conversation(end)).unwrap();
@@ -503,7 +521,8 @@ async fn lanes_wait_for_one_summary_and_a_cancel_ends_it() {
     .await;
     let end = ui.tree.steps.last().unwrap().id;
     ui.quit().await;
-    // A new engine knows no summaries.
+    // Without its notes a new engine knows no summaries.
+    std::fs::remove_file(dir.path().join("s/session.jsonl.notes")).unwrap();
     let mut o = opts(dir.path());
     o.context_tokens = 10_000;
     let files = FakeFiles::new(&[]);
@@ -606,8 +625,8 @@ async fn plan_mode_only_looks_and_init_is_spelled_out() {
     let out = outputs(step);
     assert_eq!(step.layer, None);
     assert!(out[0].0 && out[1..].iter().all(|o| !o.0 && o.1.contains("plan mode")));
-    let four = ["read", "ls", "grep", "glob"].map(String::from);
-    assert_eq!(tools.lock().unwrap()[0], HashSet::from(four));
+    let looks = ["read", "ls", "grep", "glob", "fetch", "task"].map(String::from);
+    assert_eq!(tools.lock().unwrap()[0], HashSet::from(looks));
     // The tree has what was typed, the model what was meant.
     assert_eq!(
         ui.tree.get(1).unwrap().messages,

@@ -22,6 +22,7 @@ class Scenario:
     name: str
     what: str
     then: tuple  # the second turn
+    folders: tuple = ()  # empty ones at the start; only where they matter, because Git loses them in every scenario
 
 
 # Both by tool and by shell, so that the state to return to is itself made of an agent's work.
@@ -44,7 +45,7 @@ SCENARIOS = (
     Scenario("ignored-output", "files that .gitignore names", (
         bash("echo built-twice > dist/app.js; echo map > dist/app.js.map; rm dist/old.js; echo x > debug.log"),)),
     Scenario("nested-folders", "new folders in folders, some empty", (
-        bash("mkdir -p a/b/c/d a/empty src/deep/er; echo x > a/b/c/d/x; echo y > src/deep/er/y; rmdir empty"),)),
+        bash("mkdir -p a/b/c/d a/empty src/deep/er; echo x > a/b/c/d/x; echo y > src/deep/er/y; rmdir empty"),), ("empty",)),
     Scenario("symlinks", "links added, changed, deleted, and put in place of a file", (
         bash("ln -sfn src/app.py current; ln -s src folder-link; ln -s /nowhere dangling; rm start; "
              "rm src/util.py; ln -s ../README.md src/util.py"),)),
@@ -52,7 +53,7 @@ SCENARIOS = (
         bash("printf '\\000\\377\\001' | dd of=data.bin bs=1 seek=1000 conv=notrunc status=none; "
              "head -c 100000 /dev/zero > zeros.bin; truncate -s 10 small.bin"),)),
     Scenario("change-then-revert", "a change the agent takes back itself", (
-        bash("cp src/app.py /tmp/keep-$$; sed -i s/one/uno/ src/app.py; rm README.md; cat /tmp/keep-$$ > src/app.py; rm /tmp/keep-$$; "
+        bash("keep=$(cat src/app.py); sed -i s/one/uno/ src/app.py; rm README.md; printf '%s\\n' \"$keep\" > src/app.py; "
              "printf '# Demo\\n\\nVersion 2\\n' > README.md"),)),
     Scenario("large-folder", "3000 files: a third changed, a third deleted, a third new", (
         bash("rm -rf vendor/b; for f in vendor/a/*; do echo changed >> $f; done; mkdir vendor/c; "
@@ -60,7 +61,7 @@ SCENARIOS = (
 )
 
 
-def make_start(folder):
+def make_start(folder, scenario):
     """The project before the agent. A Git repository with everything committed, which some agents need to be able to undo."""
     def put(path, data, mode=0o644):
         path = os.path.join(folder, path)
@@ -81,7 +82,8 @@ def make_start(folder):
     for part in "ab":
         for i in range(1000):
             put(f"vendor/{part}/{i}.js", f"module {part} {i}\n")
-    os.mkdir(os.path.join(folder, "empty"))
+    for path in scenario.folders:
+        os.mkdir(os.path.join(folder, path))
     os.symlink("README.md", os.path.join(folder, "current"))
     os.symlink("src/app.py", os.path.join(folder, "start"))
     git = ["git", "-c", "user.name=bench", "-c", "user.email=bench@localhost", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"]

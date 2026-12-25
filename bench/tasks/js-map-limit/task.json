@@ -1,1 +1,18 @@
-{"title": "Concurrency limited map", "language": "javascript", "kind": "async race", "needs": ["node"], "check": ["node", "check.mjs"]}
+{
+  "title": "Concurrency limited map",
+  "language": "javascript",
+  "kind": "async race",
+  "needs": [
+    "node"
+  ],
+  "check": [
+    "node",
+    "check.mjs"
+  ],
+  "example": [
+    "node",
+    "--input-type=module",
+    "-e",
+    "import * as m from './map-limit.mjs'; import assert from 'node:assert'; const r = await m.mapLimit([30, 1, 10], 2, async (t) => { await new Promise((f) => setTimeout(f, t)); return t; }); assert.deepEqual(r, [30, 1, 10]);"
+  ]
+}

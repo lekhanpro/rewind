@@ -1,1 +1,17 @@
-{"title": "Durations like 1h30m", "language": "rust", "kind": "integer overflow", "needs": ["rustc"], "check": ["sh", "check.sh"]}
+{
+  "title": "Durations like 1h30m",
+  "language": "rust",
+  "kind": "integer overflow",
+  "needs": [
+    "rustc"
+  ],
+  "check": [
+    "sh",
+    "check.sh"
+  ],
+  "example": [
+    "bash",
+    "-c",
+    "d=$(mktemp -d); trap 'rm -rf $d' EXIT; { cat src/lib.rs; cat <<'E'\n#[test]\nfn example() { assert_eq!(parse(\"100000h\"), Ok(Duration::from_secs(360_000_000))); assert_eq!(parse(\"90\"), Err(Error::Invalid)); }\nE\n} >$d/x.rs; rustc --edition 2021 --test $d/x.rs -o $d/x && $d/x"
+  ]
+}

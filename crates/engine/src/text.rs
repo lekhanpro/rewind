@@ -49,7 +49,8 @@ pub fn last_lines(s: &str, max: usize) -> String {
         // A progress bar draws over itself.
         let line = one_line(line.trim_end().rsplit('\r').next().unwrap_or(""), max);
         let len = line.chars().count();
-        if len == 0 {
+        // Neither empty lines nor rulers.
+        if !line.chars().any(char::is_alphanumeric) {
             continue;
         }
         if len > room {
@@ -91,7 +92,7 @@ mod tests {
 
     #[test]
     fn last_lines_are_whole() {
-        let s = "first line\n\nassert 1 == 2\n\x1b[31mFAILED\x1b[0m (1 failure)\n\n  \n";
+        let s = "first line\n\nassert 1 == 2\n-------\n\x1b[31mFAILED\x1b[0m (1 failure)\n\n  \n";
         assert_eq!(
             last_lines(s, 100),
             "first line | assert 1 == 2 | FAILED (1 failure)"

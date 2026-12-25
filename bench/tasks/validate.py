@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Proves every task is fair: its check fails on the start, passes on the solution, and fails on each wrong fix."""
+"""Proves every task is fair: its check fails on the start, passes on the solution, and fails on each wrong fix. The example
+that agents get to see fails on the start and passes on the solution."""
 
 import argparse
 import sys
@@ -29,6 +30,8 @@ def problems(task, show):
     for name, overlay, want in variants(task):
         with work_copy(task, overlay) as folder:
             result = grade(task, folder)
+            if name in ("start", "solution") and grade(task, folder, example=True).passed != want:
+                bad.append(f"{name}: the example {'failed' if want else 'passed'}, which is wrong")
         times.append(result.seconds)
         if result.error:
             bad.append(f"{name}: the check could not run: {result.output[-400:]}")

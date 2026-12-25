@@ -1,1 +1,18 @@
-{"title": "Static files stay in their folder", "language": "javascript", "kind": "path handling", "needs": ["node"], "check": ["node", "check.mjs"]}
+{
+  "title": "Static files stay in their folder",
+  "language": "javascript",
+  "kind": "path handling",
+  "needs": [
+    "node"
+  ],
+  "check": [
+    "node",
+    "check.mjs"
+  ],
+  "example": [
+    "node",
+    "--input-type=module",
+    "-e",
+    "import * as m from './static-path.mjs'; import assert from 'node:assert'; assert.equal(m.resolveStatic('/srv/app', '/a%20b'), '/srv/app/a b'); assert.equal(m.resolveStatic('/srv/app', '/../app-secret/key'), null);"
+  ]
+}

@@ -1,1 +1,18 @@
-{"title": "Build and publish", "language": "shell", "kind": "exit status", "needs": ["bash", "python3"], "check": ["python3", "check_script.py"]}
+{
+  "title": "Build and publish",
+  "language": "shell",
+  "kind": "exit status",
+  "needs": [
+    "bash",
+    "python3"
+  ],
+  "check": [
+    "python3",
+    "check_script.py"
+  ],
+  "example": [
+    "bash",
+    "-c",
+    "d=$(mktemp -d); trap 'rm -rf \"$d\"' EXIT; p=$PWD; cd \"$d\"; echo old >out; bash \"$p/publish.sh\" 'echo half >\"$TARGET\"; exit 7' out; [ $? = 7 ] && [ \"$(cat out)\" = old ]"
+  ]
+}

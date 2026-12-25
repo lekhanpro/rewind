@@ -1,5 +1,6 @@
 //! Runs bwrap and makes sure nothing it started outlives the call.
 
+use crate::{confine::Confine, limits};
 use anyhow::{Context, Result, bail};
 use rustix::{
     io::{FdFlags, fcntl_setfd},
@@ -64,28 +65,45 @@ impl Drop for Init {
     }
 }
 
+pub struct Launch {
+    /// Goes in front of bwrap, see `limits::scope`.
+    pub prefix: Vec<String>,
+    /// For bwrap.
+    pub args: Vec<OsString>,
+    pub confine: Confine,
+}
+
+/// `over` comes back when the command has used too much of something, with the reason.
 pub async fn run(
-    args: Vec<OsString>,
+    launch: Launch,
+    over: impl Future<Output = String>,
     timeout_secs: u64,
     out: mpsc::Sender<(Stream, String)>,
     cancel: CancellationToken,
 ) -> Result<ExecResult> {
     let (status, theirs) = std::io::pipe()?;
     let fd = theirs.as_raw_fd();
-    let mut command = Command::new("bwrap");
+    let scoped = !launch.prefix.is_empty();
+    let mut words = launch.prefix.into_iter().chain(["bwrap".into()]);
+    let mut command = Command::new(words.next().unwrap_or_default());
+    let confine = launch.confine;
     command
+        .args(words)
         .arg("--json-status-fd")
         .arg(fd.to_string())
-        .args(args)
+        .args(launch.args)
+        .env_clear()
+        .envs(limits::environment())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0)
         .kill_on_drop(true);
-    // SAFETY: only makes one system call, which is allowed between fork and exec. `theirs` moves into the closure,
+    // SAFETY: only makes system calls, which is allowed between fork and exec. `theirs` moves into the closure,
     // so the descriptor is open whenever it runs.
     unsafe {
         command.pre_exec(move || {
+            confine.enter()?;
             let fd = BorrowedFd::borrow_raw(theirs.as_raw_fd());
             Ok(fcntl_setfd(fd, FdFlags::empty())?)
         });
@@ -105,8 +123,13 @@ pub async fn run(
         0 => DEFAULT_TIMEOUT,
         n => n,
     };
+    let mut why = None;
     let (ended, timed_out) = tokio::select! {
         _ = pump.run() => (true, false),
+        reason = over => {
+            why = Some(reason);
+            (false, false)
+        }
         _ = cancel.cancelled() => (false, false),
         _ = sleep(Duration::from_secs(limit)) => (false, true),
     };
@@ -129,7 +152,10 @@ pub async fn run(
         init.kill();
         let _ = timeout(Duration::from_secs(5), init.0.readable()).await;
     }
-    let output = pump.kept.finish();
+    let mut output = pump.kept.finish();
+    if let Some(why) = why {
+        output.push_str(&format!("\n[stopped: {why}]\n"));
+    }
     if !ended {
         return Ok(ExecResult {
             code: None,
@@ -143,6 +169,15 @@ pub async fn run(
         .lines()
         .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
         .find_map(|v| v["exit-code"].as_i64());
+    if code.is_none() && scoped && pump.init.is_some() {
+        // The memory limit took the sandbox itself. That happens when files in /tmp fill it.
+        output.push_str("\n[killed, most likely because it ran out of the memory it may use]\n");
+        return Ok(ExecResult {
+            code: None,
+            output,
+            timed_out: false,
+        });
+    }
     let Some(code) = code else {
         bail!("the sandbox did not start: {}", output.trim());
     };

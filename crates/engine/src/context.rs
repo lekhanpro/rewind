@@ -145,15 +145,15 @@ fn tidy(messages: impl Iterator<Item = Message>) -> Vec<Message> {
 
 /// Shortens old tool outputs when the request is over `limit` tokens. `cut` counts how many of the oldest are
 /// shortened and is kept between turns: cutting well below the limit once, instead of a little every turn, leaves the
-/// start of the request unchanged for the provider's cache. True when that was not enough to go on comfortably.
+/// start of the request unchanged for the provider's cache. True when that was not enough.
 pub fn shorten(messages: &mut [Message], fixed: usize, limit: usize, cut: &mut usize) -> bool {
     let tools = tools(messages);
     let mut room = limit.saturating_sub(fixed) / 2;
     let recent = tools.iter().rev().take(KEEP_RECENT).enumerate();
     let recent = recent.take_while(|(n, i)| {
-        let size = tokens(&messages[**i]);
-        let fits = size <= room;
-        room = room.saturating_sub(size);
+        let one = tokens(&messages[**i]);
+        let fits = one <= room;
+        room = room.saturating_sub(one);
         *n == 0 || fits
     });
     let old = tools.len() - recent.count();
@@ -166,7 +166,7 @@ pub fn shorten(messages: &mut [Message], fixed: usize, limit: usize, cut: &mut u
     for i in &tools[..old.min(*cut)] {
         shorten(&mut messages[*i]);
     }
-    let mut total = fixed + messages.iter().map(tokens).sum::<usize>();
+    let mut total = fixed + size(messages);
     if total <= limit {
         return false;
     }
@@ -177,12 +177,12 @@ pub fn shorten(messages: &mut [Message], fixed: usize, limit: usize, cut: &mut u
         total += tokens(message);
         *cut += 1;
     }
-    total > limit / 10 * 8
+    total > limit
 }
 
 /// The last resort when the request is still over the limit: cuts the newest outputs too.
 pub fn squeeze(messages: &mut [Message], fixed: usize, limit: usize) {
-    if fixed + messages.iter().map(tokens).sum::<usize>() <= limit {
+    if fixed + size(messages) <= limit {
         return;
     }
     let tools = tools(messages);
@@ -191,6 +191,10 @@ pub fn squeeze(messages: &mut [Message], fixed: usize, limit: usize) {
             *output = cut_middle(std::mem::take(output), LAST_RESORT);
         }
     }
+}
+
+pub fn size(messages: &[Message]) -> usize {
+    messages.iter().map(tokens).sum()
 }
 
 fn tools(messages: &[Message]) -> Vec<usize> {

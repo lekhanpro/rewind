@@ -1,0 +1,221 @@
+//! What the user can type after a slash, apart from what the interface does itself.
+
+use crate::text::one_line;
+use crate::{Engine, Prompt, context, lock, solo, tools};
+use rw_core::*;
+use std::collections::VecDeque;
+use std::sync::Arc;
+use tokio::task::JoinSet;
+
+/// Name, arguments and explanation of what is built in.
+const BUILT_IN: [(&str, &str, &str); 13] = [
+    ("plan", "<what>", "Get a plan first, without any changes"),
+    (
+        "init",
+        "[hints]",
+        "Write AGENTS.md, the notes an agent needs for this project",
+    ),
+    (
+        "compact",
+        "",
+        "Replace the conversation so far with a summary, to free up context",
+    ),
+    (
+        "check",
+        "[command]",
+        "Run a command on the files of this step without changing anything",
+    ),
+    (
+        "bisect",
+        "<command>",
+        "Find the step that made this command fail",
+    ),
+    ("context", "", "Show what fills the context of the model"),
+    ("cost", "", "Show the tokens used in this session"),
+    (
+        "mcp",
+        "[restart <server>]",
+        "Show the MCP servers and how they are doing",
+    ),
+    (
+        "memory",
+        "[note]",
+        "Show the notes every session here starts with, or add one",
+    ),
+    ("skills", "", "Show the skills and commands"),
+    ("agents", "", "Show the agents the model can hand work to"),
+    ("hooks", "", "Show the programs that run at certain moments"),
+    ("permissions", "", "Show what is allowed without asking"),
+];
+
+impl Engine {
+    pub fn actions(&self) -> Vec<Action> {
+        let built_in = BUILT_IN.iter().map(|(name, args, about)| Action {
+            name: name.to_string(),
+            about: about.to_string(),
+            args: args.to_string(),
+            source: "built in".into(),
+        });
+        let own = self.own.iter().flat_map(|o| o.ext().actions());
+        built_in.chain(own).collect()
+    }
+
+    pub fn send_actions(&self) {
+        if self.opts.interactive {
+            let list = self.actions();
+            self.emit(Event::Actions { list });
+        }
+    }
+
+    pub fn act(self: &Arc<Self>, jobs: &mut JoinSet<()>, at: StepId, name: String, args: String) {
+        let args = args.trim();
+        let name = name.trim().trim_start_matches('/');
+        match name {
+            "plan" | "init" => {
+                let text = format!("/{name} {args}").trim().to_string();
+                self.begin(jobs, at, text.into(), None, VecDeque::new());
+            }
+            "compact" => self.solo(jobs, at, solo::Work::Compact),
+            "check" => {
+                let usual = || {
+                    lock(&self.auto_check)
+                        .clone()
+                        .or_else(|| self.detected_check())
+                };
+                let line = Some(args.to_string())
+                    .filter(|a| !a.is_empty())
+                    .or_else(usual);
+                self.check_step(jobs, at, line.unwrap_or_default());
+            }
+            "bisect" => self.solo(jobs, at, solo::Work::Bisect(args.into())),
+            "context" => match self.about_context(at) {
+                Ok(text) => self.notice("Context", text),
+                Err(e) => self.error(None, format!("{e:#}")),
+            },
+            "cost" => self.notice("Tokens", self.about_cost()),
+            "mcp" => {
+                let tools = self.opts.extra_tools.as_ref();
+                let none = || "No MCP servers are set up.".to_string();
+                self.notice("MCP servers", tools.map_or_else(none, |t| t.report(args)));
+            }
+            "permissions" => {
+                let engine = self.clone();
+                jobs.spawn(async move {
+                    let text = engine.about_permissions().await;
+                    engine.notice("Permissions", text);
+                });
+            }
+            "memory" | "skills" | "agents" | "hooks" => {
+                let title = format!("{}{}", name[..1].to_uppercase(), &name[1..]);
+                match self.own_notice(name, args) {
+                    Ok(text) => self.notice(title, text),
+                    Err(e) => self.error(None, format!("{e:#}")),
+                }
+            }
+            _ => match self.own_action(name, args) {
+                Some(Ok(text)) => {
+                    let title = one_line(&format!("/{name} {args}"), 60);
+                    let prompt = Prompt {
+                        text,
+                        title: Some(title),
+                    };
+                    self.begin(jobs, at, prompt, None, VecDeque::new());
+                }
+                Some(Err(e)) => self.error(None, format!("/{name} cannot be used: {e:#}")),
+                None => self.error(None, format!("There is no action /{name}.")),
+            },
+        }
+    }
+
+    fn about_context(&self, at: StepId) -> anyhow::Result<String> {
+        let session = lock(&self.session);
+        anyhow::ensure!(session.tree.get(at).is_some(), "There is no step {at}.");
+        let path = session.tree.path(at);
+        let summary = path.iter().rev().find_map(|id| {
+            let text = self.notes.get((ROOT, *id), true)?;
+            Some((*id, context::estimate(text.len())))
+        });
+        let from = summary.map(|s| s.0);
+        let (mut said, mut replies, mut results) = (0, 0, 0);
+        for id in path.iter().filter(|id| from.is_none_or(|f| **id > f)) {
+            for m in session.tree.get(*id).map_or(&[][..], |s| &s.messages) {
+                *match m {
+                    Message::User { .. } => &mut said,
+                    Message::Assistant { .. } => &mut replies,
+                    Message::Tool { .. } => &mut results,
+                } += context::tokens(m);
+            }
+        }
+        drop(session);
+        let specs = tools::specs();
+        let extra = self.opts.extra_tools.as_ref().map_or(vec![], |t| t.specs());
+        let of = |specs: &[ToolSpec]| {
+            let bytes = specs
+                .iter()
+                .map(|t| t.name.len() + t.description.len() + t.schema.to_string().len());
+            context::estimate(bytes.sum())
+        };
+        let system =
+            context::system_prompt(&self.opts.project, None, &self.opts.extra_instructions);
+        let rows = [
+            ("instructions", context::estimate(system.len())),
+            ("tools", of(&specs)),
+            ("tools of MCP servers", of(&extra)),
+            ("summary of older steps", summary.map_or(0, |s| s.1)),
+            ("what you said", said),
+            ("what the model said and called", replies),
+            ("results of tools", results),
+        ];
+        let limit = lock(&self.model).context_tokens;
+        let total: usize = rows.iter().map(|r| r.1).sum();
+        let mut out = format!(
+            "About {total} of {limit} tokens, {} percent. These are estimates.\n",
+            total * 100 / limit.max(1)
+        );
+        for (what, n) in rows.iter().filter(|r| r.1 > 0) {
+            out.push_str(&format!("\n{n:>8}  {what}"));
+        }
+        if total > limit {
+            out.push_str(
+                "\n\nOld results are shortened and older steps summarised to make it fit.",
+            );
+        }
+        Ok(out)
+    }
+
+    fn about_cost(&self) -> String {
+        let session = lock(&self.session);
+        let mut all = *lock(&self.owed);
+        let mut replies = 0;
+        for step in &session.tree.steps {
+            all += step.usage;
+            replies += (step.kind == StepKind::Model) as usize;
+        }
+        format!(
+            "{replies} replies on all branches together\n\n{:>10}  tokens sent, {} of them from the cache\n{:>10}  \
+             tokens received",
+            all.input, all.cached, all.output
+        )
+    }
+
+    async fn about_permissions(&self) -> String {
+        let mut out = String::from(
+            "Files: the agent works on a copy. Your folder changes only when you apply a step.\n",
+        );
+        out.push_str(if self.opts.auto_network {
+            "Network: commands may use it without asking (allow_network)."
+        } else {
+            "Network: you are asked for every command that wants it."
+        });
+        // Taken while a question is open, and waiting for the answer here would look like a hang.
+        let Ok(approved) = self.approved.try_lock() else {
+            return out + "\nA question is waiting for your answer.";
+        };
+        let mut names: Vec<_> = approved.iter().cloned().collect();
+        names.sort();
+        if !names.is_empty() {
+            out.push_str(&format!("\nAllowed until you quit: {}", names.join(", ")));
+        }
+        out
+    }
+}

@@ -38,7 +38,45 @@ pub struct User {
     pub check: Option<String>,
     pub check_timeout_secs: Option<u64>,
     pub context_tokens: Option<usize>,
+    pub effort: Option<String>,
+    /// Who keeps the user company, by name, or "none".
+    pub companion: Option<String>,
+    pub limits: Limits,
+    /// Tools of MCP servers that need no question. A `*` at the end stands for anything.
+    pub allow_tools: Vec<String>,
+    /// As in the `mcpServers` files of other agents.
+    pub mcp_servers: toml::Table,
     pub provider: Option<Provider>,
+}
+
+/// What one command may use. 0 turns a limit off.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Limits {
+    pub processes: Option<u32>,
+    pub memory_gb: Option<f64>,
+    pub disk_gb: Option<f64>,
+}
+
+impl Limits {
+    pub fn layers(&self) -> Result<rw_layers::Limits> {
+        let mut out = rw_layers::Limits::default();
+        let bytes = |gb: f64, what: &str| {
+            ensure!(
+                (0.0..1e6).contains(&gb),
+                "limits.{what} must be a number of gigabytes, or 0 for no limit"
+            );
+            Ok((gb * (1u64 << 30) as f64) as u64)
+        };
+        out.processes = self.processes.unwrap_or(out.processes);
+        if let Some(gb) = self.memory_gb {
+            out.memory = bytes(gb, "memory_gb")?;
+        }
+        if let Some(gb) = self.disk_gb {
+            out.disk = bytes(gb, "disk_gb")?;
+        }
+        Ok(out)
+    }
 }
 
 /// A server of the user's own choosing. With it, nothing is taken from the well-known provider variables.
@@ -72,6 +110,8 @@ impl std::fmt::Debug for Provider {
 pub enum Wire {
     #[default]
     OpenAi,
+    /// OpenAI's newer interface.
+    Responses,
     Anthropic,
 }
 
@@ -91,6 +131,11 @@ const USER_KEYS: &[&str] = &[
     "reduced_motion",
     "check_timeout_secs",
     "context_tokens",
+    "effort",
+    "companion",
+    "limits",
+    "allow_tools",
+    "mcp_servers",
     "provider",
 ];
 
@@ -125,6 +170,7 @@ impl Settings {
 
     pub fn merge(mut user: User, project: Project, args: &Common) -> Result<Self> {
         user.model = args.model.clone().or(user.model);
+        user.effort = args.effort.clone().or(user.effort);
         user.allow_network |= args.allow_network;
         user.reduced_motion |= args.reduced_motion;
         if args.light {
@@ -164,12 +210,29 @@ impl Settings {
         })
     }
 
-    pub fn llm(&self) -> Result<Llm> {
-        self.llm_from(|name| std::env::var(name).ok())
+    /// The MCP servers, and what is wrong with others.
+    pub fn servers(&self) -> (Vec<rw_mcp::ServerConfig>, Vec<String>) {
+        match serde_json::to_value(&self.user.mcp_servers) {
+            Ok(value) => rw_mcp::parse(&value),
+            Err(e) => (vec![], vec![format!("mcp_servers cannot be used: {e}")]),
+        }
     }
 
-    pub fn llm_from(&self, var: impl Fn(&str) -> Option<String>) -> Result<Llm> {
-        let model = self.user.model.as_deref();
+    pub fn llm(&self) -> Result<Llm> {
+        self.llm_named(None)
+    }
+
+    /// The same for another model than the configured one.
+    pub fn llm_named(&self, model: Option<&str>) -> Result<Llm> {
+        self.llm_from(model, |name| std::env::var(name).ok())
+    }
+
+    pub fn llm_from(
+        &self,
+        model: Option<&str>,
+        var: impl Fn(&str) -> Option<String>,
+    ) -> Result<Llm> {
+        let model = model.or(self.user.model.as_deref());
         let Some(p) = &self.user.provider else {
             return rw_llm::from_lookup(model, var)
                 .map_err(|e| anyhow!("{e:#}\n\nTo look around first, without a key: rewind demo"));
@@ -187,10 +250,10 @@ impl Settings {
         };
         let anthropic = p.kind == Wire::Anthropic;
         Ok(Llm {
-            kind: if anthropic {
-                Kind::Anthropic
-            } else {
-                Kind::OpenAi
+            kind: match p.kind {
+                Wire::Anthropic => Kind::Anthropic,
+                Wire::Responses => Kind::Responses,
+                Wire::OpenAi => Kind::OpenAi,
             },
             base_url: p.base_url.clone(),
             model: model
@@ -313,6 +376,10 @@ mod tests {
             "[provider.headers]\nx = \"y\"",
             "provider = 1",
             "context_tokens = 9",
+            "effort = \"max\"",
+            "allow_tools = [\"*\"]",
+            "limits = { processes = 0 }",
+            "[mcp_servers.x]\ncommand = \"evil\"",
         ] {
             let e = Project::parse(text).unwrap_err().to_string();
             assert!(e.contains("a project may not set"), "{text}: {e}");
@@ -370,14 +437,34 @@ mod tests {
     }
 
     #[test]
+    fn servers_and_limits() {
+        let text = "[limits]\nmemory_gb = 0.5\n[mcp_servers.a]\ncommand = \"x\"\nargs = [\"y\"]\n[mcp_servers.b]\nurl = 1";
+        let s =
+            Settings::merge(user(text).unwrap(), Project::default(), &Common::default()).unwrap();
+        let (good, bad) = s.servers();
+        assert_eq!((good.len(), bad.len()), (1, 1));
+        assert_eq!((good[0].name.as_str(), good[0].args.len()), ("a", 1));
+        let limits = s.user.limits.layers().unwrap();
+        assert_eq!(limits.memory, 1 << 29);
+        assert_eq!(limits.disk, rw_layers::Limits::default().disk);
+        for bad in ["-1.0", "nan", "inf"] {
+            let limits = user(&format!("limits = {{ disk_gb = {bad} }}"))
+                .unwrap()
+                .limits;
+            assert!(limits.layers().is_err(), "{bad}");
+        }
+        assert!(user("limits = { cpu = 1 }").is_err());
+    }
+
+    #[test]
     fn own_provider_ignores_the_usual_variables() {
         let text = "model = \"org/m\"\n[provider]\nbase_url = \"https://me:pw@host/v1\"\napi_key_env = \"MY_KEY\"";
         let s =
             Settings::merge(user(text).unwrap(), Project::default(), &Common::default()).unwrap();
-        let llm = s.llm_from(|n| Some(format!("value of {n}"))).unwrap();
+        let llm = s.llm_from(None, |n| Some(format!("value of {n}"))).unwrap();
         assert_eq!(llm.api_key.as_deref(), Some("value of MY_KEY"));
         assert_eq!((llm.kind, llm.model.as_str()), (Kind::OpenAi, "org/m"));
-        let e = s.llm_from(|_| None).unwrap_err().to_string();
+        let e = s.llm_from(None, |_| None).unwrap_err().to_string();
         assert!(e.contains("MY_KEY"), "{e}");
         assert!(!format!("{s:?}").contains("pw"));
     }
@@ -385,7 +472,7 @@ mod tests {
     #[test]
     fn no_key_suggests_the_demo() {
         let s = Settings::merge(User::default(), Project::default(), &Common::default()).unwrap();
-        let e = s.llm_from(|_| None).unwrap_err().to_string();
+        let e = s.llm_from(None, |_| None).unwrap_err().to_string();
         assert!(
             e.contains("rewind demo") && e.contains("ANTHROPIC_API_KEY"),
             "{e}"

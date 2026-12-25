@@ -1,1 +1,17 @@
-{"title": "One place for carrier rules", "language": "python", "kind": "refactor", "needs": ["python3"], "check": ["python3", "check_shipping.py"]}
+{
+  "title": "One place for carrier rules",
+  "language": "python",
+  "kind": "refactor",
+  "needs": [
+    "python3"
+  ],
+  "check": [
+    "python3",
+    "check_shipping.py"
+  ],
+  "example": [
+    "python3",
+    "-c",
+    "import shipping as s; assert s.price('post', 2, 'DE') == 5.1; s.register('drone', base=4.0, per_kg=1.5, max_kg=20, days=3, remote_fee=2.5, remote_days=1); assert ('drone', 7.0, 3) in s.options(2, 'DE')"
+  ]
+}

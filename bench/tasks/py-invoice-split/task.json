@@ -1,1 +1,17 @@
-{"title": "Invoice totals to the cent", "language": "python", "kind": "float money", "needs": ["python3"], "check": ["python3", "check_invoice.py"]}
+{
+  "title": "Invoice totals to the cent",
+  "language": "python",
+  "kind": "float money",
+  "needs": [
+    "python3"
+  ],
+  "check": [
+    "python3",
+    "check_invoice.py"
+  ],
+  "example": [
+    "python3",
+    "-c",
+    "from invoice import *; assert line_total('1.005', '1') == '1.01'; assert split('100.00', [1, 1, 1]) == ['33.34', '33.33', '33.33']"
+  ]
+}

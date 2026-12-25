@@ -39,9 +39,9 @@ def newest_binary():
 
 
 def command(spec, args):
-    fill = lambda c: c.replace("{bin}", args.bin or newest_binary()) if "{bin}" in c else c.replace(
-        "{here}", str(Path(__file__).parent)).replace("{python}", sys.executable)
-    return [fill(c) for c in spec["command"]]
+    known = {"{bin}": lambda: args.bin or newest_binary(), "{here}": lambda: str(Path(__file__).resolve().parent),
+             "{root}": lambda: str(ROOT), "{python}": lambda: sys.executable}
+    return [re.sub("|".join(known), lambda m: known[m[0]](), c) for c in spec["command"]]
 
 
 def spot(s, where):
@@ -164,7 +164,7 @@ def play(args):
     # Stop before the app gives the screen back, or the recording ends on an empty shell.
     end = next((at for at, kind, data in log if kind == "out" and b"\x1b[?1049l" in data), None)
     for path in filter(None, (args.gif, args.video)):
-        n = record.save(path, log, fps=25 if path.endswith(".gif") else 50, size=args.font_size,
+        n = record.save(path, log, fps=args.fps or (25 if path.endswith(".gif") else 50), size=args.font_size,
                         width=args.width, end=end and end - 0.04, longest=cut.get("longest"), start=cut.get("start", 0))
         print(f"{path}: {n} frames, {Path(path).stat().st_size / 1e6:.1f} MB")
     if failed:
@@ -217,6 +217,7 @@ def main():
     q.add_argument("script")
     q.add_argument("--out", default="target/pty")
     q.add_argument("--width", type=int, help="scale recordings down to this many pixels")
+    q.add_argument("--fps", type=int, help="by default 25 for a GIF and 50 for a video")
     for name in ("--gif", "--video", "--cast"):
         q.add_argument(name)
     q = add("check", lambda a: checks.main(a, command, do))

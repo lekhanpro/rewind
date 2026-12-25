@@ -4,6 +4,9 @@
 # Which model to use, as provider/name. Keys come from the environment, such as ANTHROPIC_API_KEY.
 #model = "anthropic/claude-opus-5-6"
 
+# How hard it thinks, in the words of its provider. Without this the model decides.
+#effort = "high"
+
 # Added to what the model is told at the start.
 #instructions = "Keep changes small. Run the tests before you say you are done."
 
@@ -23,13 +26,34 @@
 # auto, dark or light
 #theme = "auto"
 #reduced_motion = false
+# Who keeps you company, by name, or none
+#companion = "none"
 
 # Above roughly this many tokens, old command output is shortened before it is sent again.
 #context_tokens = 150000
 
+# Tools of MCP servers that may be used without asking. A * at the end stands for anything.
+#allow_tools = ["mcp__docs__*"]
+
+# Instructions, skills, commands, agents and hooks are files beside this one: AGENTS.md, skills/, commands/, agents/ and
+# hooks.json. Those for Claude Code, Codex and OpenCode are read as well.
+
+# What one command may use, so that a runaway one cannot take the machine down. 0 turns a limit off.
+#[limits]
+#processes = 8192
+#memory_gb = 16
+#disk_gb = 64
+
+# MCP servers, one table for each. They run outside the sandbox, so you are asked before one starts for the first time.
+#[mcp_servers.docs]
+#command = "npx"
+#args = ["-y", "some-docs-server"]
+# They get none of your keys unless you name them here.
+#env = { DOCS_TOKEN = "${DOCS_TOKEN}" }
+
 # Your own server or a gateway. All requests go there, whatever provider the model name mentions.
 #[provider]
-# openai (chat completions, which most servers speak) or anthropic
+# openai (chat completions, which most servers speak), responses or anthropic
 #kind = "openai"
 #base_url = "http://localhost:8000/v1"
 # The name of the variable that holds the key, not the key.

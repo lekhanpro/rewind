@@ -99,7 +99,7 @@ pub struct Change {
     pub kind: ChangeKind,
     pub added: u32,
     pub removed: u32,
-    /// Made by a shell command rather than an edit tool: exactly what other agents fail to undo.
+    /// Made by a shell command rather than an edit tool. Many agents do not restore these.
     pub by_shell: bool,
 }
 
@@ -113,7 +113,8 @@ pub struct Step {
     pub title: String,
     /// What this step adds to the conversation.
     pub messages: Vec<Message>,
-    /// Where the files of this step live. None when it could not have changed any (root and user steps).
+    /// Where the files of this step live. None when it changed none. A user step has one only for
+    /// the user's own shell command.
     pub layer: Option<LayerId>,
     pub changes: Vec<Change>,
     pub usage: Usage,

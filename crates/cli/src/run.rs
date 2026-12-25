@@ -4,8 +4,19 @@ use anyhow::{Context, Result, bail};
 use rw_core::*;
 use rw_tui::clean;
 use serde_json::json;
-use std::{collections::BTreeMap, io::Write, time::Instant};
-use tokio::sync::mpsc;
+use std::{
+    collections::{BTreeMap, HashSet},
+    io::Write,
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
+use tokio::{
+    sync::{mpsc, oneshot},
+    time::{Instant, timeout_at},
+};
+
+/// How long to go on printing for a reader that takes nothing, once the user wants to stop.
+const PATIENCE: Duration = Duration::from_secs(1);
 
 pub const OK: u8 = 0;
 pub const FAILED: u8 = 1;
@@ -30,11 +41,111 @@ struct Lane {
     since: Instant,
 }
 
+pub type Out = Box<dyn Write + Send>;
+
+/// Writes from a thread of its own. A pipe that nobody reads blocks for ever, and must not keep us from hearing that
+/// the user wants to stop.
+struct Printer {
+    /// Whether it is for the log, and the text.
+    lines: mpsc::Sender<(bool, String)>,
+    finished: oneshot::Receiver<()>,
+    failed: Arc<Mutex<Option<std::io::Error>>>,
+    stop: CancellationToken,
+    /// Set once the user stopped us.
+    until: Option<Instant>,
+}
+
+impl Printer {
+    fn new(mut out: Out, mut log: Out, stop: CancellationToken) -> Self {
+        let (lines, mut waiting) = mpsc::channel::<(bool, String)>(256);
+        let (done, finished) = oneshot::channel();
+        let failed = Arc::new(Mutex::new(None));
+        let why = failed.clone();
+        std::thread::spawn(move || {
+            while let Some((is_log, text)) = waiting.blocking_recv() {
+                let to = if is_log { &mut log } else { &mut out };
+                if let Err(e) = to.write_all(text.as_bytes()).and_then(|()| to.flush()) {
+                    *why.lock().unwrap_or_else(PoisonError::into_inner) = Some(e);
+                    break;
+                }
+            }
+            drop(waiting);
+            let _ = done.send(());
+        });
+        Self {
+            lines,
+            finished,
+            failed,
+            stop,
+            until: None,
+        }
+    }
+
+    /// Gives up without an error when the user stopped us and the reader still takes nothing.
+    async fn put(&mut self, log: bool, text: String) -> Result<()> {
+        let place = if self.until.is_none() {
+            tokio::select! {
+                biased;
+                place = self.lines.reserve() => Some(place),
+                _ = self.stop.cancelled() => {
+                    self.until = Some(Instant::now() + PATIENCE);
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let place = match (place, self.until) {
+            (Some(place), _) => place,
+            (None, until) => {
+                let until = until.unwrap_or_else(Instant::now);
+                match timeout_at(until, self.lines.reserve()).await {
+                    Ok(place) => place,
+                    Err(_) => return Ok(()),
+                }
+            }
+        };
+        match place {
+            Ok(place) => place.send((log, text)),
+            Err(_) => return self.check(),
+        }
+        Ok(())
+    }
+
+    fn check(&self) -> Result<()> {
+        let mut failed = self.failed.lock().unwrap_or_else(PoisonError::into_inner);
+        failed.take().map_or(Ok(()), |e| Err(e.into()))
+    }
+
+    /// Waits until everything is written. False when it was given up.
+    async fn finish(self) -> Result<bool> {
+        let Printer {
+            lines,
+            mut finished,
+            failed,
+            stop,
+            until,
+        } = self;
+        drop(lines);
+        let late = async {
+            stop.cancelled().await;
+            tokio::time::sleep_until(until.unwrap_or_else(|| Instant::now() + PATIENCE)).await;
+        };
+        tokio::select! {
+            _ = &mut finished => {}
+            _ = late => return Ok(false),
+        }
+        let failed = failed.lock().unwrap_or_else(PoisonError::into_inner).take();
+        failed.map_or(Ok(true), |e| Err(e.into()))
+    }
+}
+
 struct Runner<'a> {
     job: &'a Job,
-    out: &'a mut (dyn Write + Send),
-    log: &'a mut (dyn Write + Send),
+    print: Printer,
     lanes: BTreeMap<RunId, Lane>,
+    /// Runs that a lane started to do a part of its work.
+    agents: HashSet<RunId>,
     winner: Option<StepId>,
     plan: Option<ApplyPlan>,
     applied: Option<u32>,
@@ -48,14 +159,14 @@ pub async fn run(
     cmds: mpsc::Sender<Command>,
     mut events: mpsc::Receiver<Event>,
     stop: CancellationToken,
-    out: &mut (dyn Write + Send),
-    log: &mut (dyn Write + Send),
+    out: Out,
+    log: Out,
 ) -> Result<u8> {
     let mut r = Runner {
         job,
-        out,
-        log,
+        print: Printer::new(out, log, stop.clone()),
         lanes: BTreeMap::new(),
+        agents: HashSet::new(),
         winner: None,
         plan: None,
         applied: None,
@@ -73,12 +184,16 @@ pub async fn run(
     while let Some(event) = events.recv().await {
         r.note(&event);
         if result.is_ok() {
-            let _ = r.show(&event);
+            let _ = r.show(&event).await;
         }
     }
     let code = result?;
-    r.finish(code)?;
-    Ok(code)
+    r.finish(code).await?;
+    Ok(if r.print.finish().await? {
+        code
+    } else {
+        INTERRUPTED
+    })
 }
 
 impl Runner<'_> {
@@ -107,8 +222,17 @@ impl Runner<'_> {
             let event = self.next(events).await?;
             match event {
                 Event::Error { run: None, .. } if self.lanes.is_empty() => return Ok(FAILED),
-                Event::Ask { id, .. } => {
-                    self.say("Nobody can answer here, so the answer is no. Use --allow-network to allow it.")?;
+                Event::Ask { id, question, .. } => {
+                    let asked = question.to_lowercase();
+                    let how = if asked.contains("mcp server") {
+                        " Use --allow-tool to allow it."
+                    } else if asked.contains("network") || asked.contains("web pages") {
+                        " Use --allow-network to allow it."
+                    } else {
+                        ""
+                    };
+                    let no = format!("Nobody can answer here, so the answer is no.{how}");
+                    self.say(no).await?;
                     send(Command::Answer { id, yes: false }).await?;
                 }
                 Event::RaceEnded { .. } => break,
@@ -177,15 +301,18 @@ impl Runner<'_> {
             bail!("the engine stopped unexpectedly");
         };
         self.note(&event);
-        self.show(&event)?;
+        self.show(&event).await?;
         Ok(event)
     }
 
     fn note(&mut self, event: &Event) {
         match event {
+            Event::Delegated { child, .. } => {
+                self.agents.insert(*child);
+            }
             Event::RunStarted {
                 run, from, lane, ..
-            } => {
+            } if !self.agents.contains(run) => {
                 let lane = Lane {
                     number: lane + 1,
                     tip: *from,
@@ -217,39 +344,35 @@ impl Runner<'_> {
     }
 
     /// Progress for people goes to `log`, so that `out` holds only the answer.
-    fn say(&mut self, line: impl AsRef<str>) -> Result<()> {
+    async fn say(&mut self, line: impl AsRef<str>) -> Result<()> {
         if std::mem::take(&mut self.mid_line) {
-            writeln!(self.out)?;
-            self.out.flush()?;
+            self.print.put(false, "\n".into()).await?;
         }
-        writeln!(self.log, "{}", clean(line.as_ref()))?;
-        Ok(())
+        self.print.put(true, clean(line.as_ref()) + "\n").await
     }
 
-    fn show(&mut self, event: &Event) -> Result<()> {
+    async fn show(&mut self, event: &Event) -> Result<()> {
         if self.job.json {
-            writeln!(self.out, "{}", serde_json::to_string(event)?)?;
-            self.out.flush()?;
-            return Ok(());
+            return self.print.put(false, json_line(event)).await;
         }
         let several = self.job.race.is_some_and(|n| n > 1);
         let tag = |run: &RunId| match self.lanes.get(run) {
             Some(l) if several => format!("[{}] ", l.number),
+            None if self.agents.contains(run) => "[agent] ".into(),
             _ => String::new(),
         };
         match event {
             Event::Ready { model, .. } => {
                 self.say(format!("model {model}, session {}", self.job.session))
+                    .await
             }
             // Several answers at once would be unreadable; each is kept in the session.
-            Event::Text { text, .. } if !several => {
+            Event::Text { run, text } if !several && !self.agents.contains(run) => {
                 let text = clean(text);
-                write!(self.out, "{text}")?;
-                self.out.flush()?;
                 if let Some(last) = text.chars().last() {
                     self.mid_line = last != '\n';
                 }
-                Ok(())
+                self.print.put(false, text).await
             }
             Event::ToolStarted { run, call } => {
                 let mut args = call.args.to_string();
@@ -260,7 +383,7 @@ impl Runner<'_> {
                     args = first.lines().next().unwrap_or_default().into();
                 }
                 let args: String = args.chars().take(100).collect();
-                self.say(format!("{}{} {args}", tag(run), call.name))
+                self.say(format!("{}{} {args}", tag(run), call.name)).await
             }
             Event::ToolEnded {
                 run,
@@ -277,7 +400,7 @@ impl Runner<'_> {
                 let code = lines.next_if(|l| l.starts_with("[exit code"));
                 let last = lines.next().or(code).unwrap_or_default();
                 let last: String = last.chars().take(200).collect();
-                self.say(format!("{}  failed: {last}", tag(run)))
+                self.say(format!("{}  failed: {last}", tag(run))).await
             }
             Event::RunChanged { run, state, note } => {
                 let took = self
@@ -298,30 +421,31 @@ impl Runner<'_> {
                     RunState::Done { passed: None } if !note.is_empty() => "done".into(),
                     _ => return Ok(()),
                 };
-                // After a failed check this is the end of its output, whose own end says the most.
-                let start = note.char_indices().rev().nth(119).map_or(0, |(i, _)| i);
-                let note = match (note.is_empty(), start) {
-                    (true, _) => String::new(),
-                    (_, 0) => format!(": {note}"),
-                    _ => format!(": ...{}", &note[start..]),
+                let note = match note.as_str() {
+                    "" => String::new(),
+                    note => format!(": {note}"),
                 };
-                self.say(format!("{}{what}{note}", tag(run)))
+                self.say(format!("{}{what}{note}", tag(run))).await
             }
+            Event::Notice { title, text } => self.say(format!("{title}: {text}")).await,
             Event::Ask {
                 run,
                 question,
                 detail,
                 ..
-            } => self.say(format!("{}{question} {detail}", tag(run))),
+            } => {
+                let text = format!("{}{question} {detail}", tag(run));
+                self.say(text).await
+            }
             Event::Error { run, text } => {
                 let tag = run.as_ref().map(tag).unwrap_or_default();
-                self.say(format!("{tag}error: {text}"))
+                self.say(format!("{tag}error: {text}")).await
             }
             _ => Ok(()),
         }
     }
 
-    fn finish(&mut self, code: u8) -> Result<()> {
+    async fn finish(&mut self, code: u8) -> Result<()> {
         let step = self.result();
         if self.job.json {
             let line = json!({
@@ -329,18 +453,17 @@ impl Runner<'_> {
                 "exit_code": code,
                 "session": self.job.session,
                 "step": step,
-                "changes": self.plan.as_ref().map(|p| &p.changes),
+                "changes": self.plan.as_ref().and_then(|p| serde_json::to_value(&p.changes).ok()),
                 "applied": self.applied,
             });
-            writeln!(self.out, "{line}")?;
-            return Ok(self.out.flush()?);
+            return self.print.put(false, format!("{line}\n")).await;
         }
         if let Some(plan) = self.plan.take() {
             if let Some(lane) = self.lanes.values().find(|l| Some(l.tip) == self.winner)
                 && self.lanes.len() > 1
             {
                 let number = lane.number;
-                self.say(format!("attempt {number} won"))?;
+                self.say(format!("attempt {number} won")).await?;
             }
             for c in &plan.changes {
                 let sign = match c.kind {
@@ -353,33 +476,54 @@ impl Runner<'_> {
                     c.path.display(),
                     c.added,
                     c.removed
-                ))?;
+                ))
+                .await?;
             }
             for (path, why) in &plan.skipped {
-                self.say(format!("  left out {}: {why}", path.display()))?;
+                self.say(format!("  left out {}: {why}", path.display()))
+                    .await?;
             }
             for path in plan.conflicts.iter().filter(|_| !self.job.apply) {
                 self.say(format!(
                     "  you changed {} meanwhile, so applying would be refused",
                     path.display()
-                ))?;
+                ))
+                .await?;
             }
             if plan.changes.is_empty() {
-                self.say("no files changed")?;
+                self.say("no files changed").await?;
             }
         }
         match (code, self.applied) {
-            (_, Some(n)) => self.say(format!(
-                "applied {n} file{} to your folder",
-                if n == 1 { "" } else { "s" }
-            )),
-            (INTERRUPTED, _) => self.say("interrupted; your folder was not changed by this run"),
-            _ => self.say(format!(
-                "nothing was applied; look at it with: rewind --session {}",
-                self.job.session
-            )),
+            (_, Some(n)) => {
+                self.say(format!(
+                    "applied {n} file{} to your folder",
+                    if n == 1 { "" } else { "s" }
+                ))
+                .await
+            }
+            (INTERRUPTED, _) => {
+                self.say("interrupted; your folder was not changed by this run")
+                    .await
+            }
+            _ => {
+                self.say(format!(
+                    "nothing was applied; look at it with: rewind --session {}",
+                    self.job.session
+                ))
+                .await
+            }
         }
     }
+}
+
+/// One event for a program. One that JSON cannot hold, such as a path that is not UTF-8, is replaced and not fatal.
+fn json_line(event: &Event) -> String {
+    let line = serde_json::to_string(event).unwrap_or_else(|e| {
+        let text = format!("an event could not be printed: {e}");
+        json!({"event": "error", "run": null, "text": text}).to_string()
+    });
+    line + "\n"
 }
 
 #[cfg(test)]
@@ -395,6 +539,18 @@ mod tests {
         /// Events to send after each command.
         answers: Vec<Vec<Event>>,
         stop: bool,
+    }
+
+    #[derive(Clone, Default)]
+    struct Shared(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Shared {
+        fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().write(data)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
     }
 
     fn started(run: RunId, lane: u32) -> Event {
@@ -464,11 +620,11 @@ mod tests {
         if s.stop {
             stop.cancel();
         }
-        let (mut out, mut log) = (vec![], vec![]);
-        let code = run(&job, cmd_tx, event_rx, stop, &mut out, &mut log)
-            .await
-            .unwrap();
-        let text = |v| String::from_utf8(v).unwrap();
+        let (out, log) = (Shared::default(), Shared::default());
+        let to = |s: &Shared| -> Out { Box::new(s.clone()) };
+        let code = run(&job, cmd_tx, event_rx, stop, to(&out), to(&log));
+        let code = code.await.unwrap();
+        let text = |v: Shared| String::from_utf8(v.0.lock().unwrap().clone()).unwrap();
         (code, text(out), text(log), engine.await.unwrap())
     }
 
@@ -641,5 +797,45 @@ mod tests {
             (&last["event"], &last["exit_code"]),
             (&json!("finished"), &json!(0))
         );
+    }
+    #[tokio::test]
+    async fn what_agents_say_is_not_the_answer() {
+        let text = |run, text: &str| Event::Text {
+            run,
+            text: text.into(),
+        };
+        let agent = Event::Delegated {
+            parent: 1,
+            child: 2,
+            title: "t".into(),
+        };
+        let events = vec![
+            started(1, 0),
+            agent,
+            started(2, 0),
+            text(2, "inner"),
+            ended(2, DONE),
+            text(1, "outer"),
+            ended(1, DONE),
+        ];
+        let answers = vec![events, vec![planned(false)]];
+        let (code, out, ..) = play(Script {
+            answers,
+            ..Script::default()
+        })
+        .await;
+        assert_eq!((code, out.as_str()), (OK, "outer\n"));
+    }
+
+    #[test]
+    fn an_event_that_json_cannot_hold_is_replaced() {
+        use std::os::unix::ffi::OsStringExt;
+        let line = json_line(&Event::Ready {
+            project: std::ffi::OsString::from_vec(vec![0xff]).into(),
+            model: "m".into(),
+            tree: Tree::default(),
+        });
+        let line: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(line["event"], "error");
     }
 }

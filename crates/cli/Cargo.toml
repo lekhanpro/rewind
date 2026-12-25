@@ -11,6 +11,9 @@ rw-layers.workspace = true
 rw-llm.workspace = true
 rw-engine.workspace = true
 rw-tui.workspace = true
+rw-ext = { path = "../ext" }
+rw-mcp = { path = "../mcp" }
+async-trait.workspace = true
 anyhow.workspace = true
 blake3.workspace = true
 clap.workspace = true

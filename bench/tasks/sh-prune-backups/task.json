@@ -1,1 +1,18 @@
-{"title": "Prune old backups", "language": "shell", "kind": "path handling", "needs": ["bash", "python3"], "check": ["python3", "check_script.py"]}
+{
+  "title": "Prune old backups",
+  "language": "shell",
+  "kind": "path handling",
+  "needs": [
+    "bash",
+    "python3"
+  ],
+  "check": [
+    "python3",
+    "check_script.py"
+  ],
+  "example": [
+    "bash",
+    "-c",
+    "d=$(mktemp -d); trap 'rm -rf \"$d\"' EXIT; touch -d 2020-01-01 \"$d/old one.bak\"; touch \"$d/new one.bak\"; bash prune.sh \"$d\" 1; [ -e \"$d/new one.bak\" ] && [ ! -e \"$d/old one.bak\" ]"
+  ]
+}

@@ -1,0 +1,13 @@
+# The real interface with an engine that panics, for the panic check of rwpty. Not part of the main workspace.
+[package]
+name = "rwpty-crash"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+rw-core = { path = "../../../crates/core" }
+rw-tui = { path = "../../../crates/tui" }
+tokio = { version = "1", features = ["full"] }
+
+[workspace]

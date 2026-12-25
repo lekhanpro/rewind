@@ -435,7 +435,11 @@ impl Checker {
             Event::Context { run, .. } => drop(self.live(*run, "Context")),
             Event::Compacted { run, before, after } => {
                 self.live(*run, "Compacted");
-                check!(self, after < before, "compacting run {run} went from {before} to {after} tokens");
+                check!(
+                    self,
+                    after < before,
+                    "compacting run {run} went from {before} to {after} tokens"
+                );
             }
             Event::Error { run, text } => {
                 check!(self, !text.trim().is_empty(), "an error without words");
@@ -447,9 +451,9 @@ impl Checker {
                     },
                     None => self.replies += 1,
                 }
+            }
             // Later parts of the contract, which this suite does not send commands for.
             _ => {}
-            }
         }
         self.fakes();
     }

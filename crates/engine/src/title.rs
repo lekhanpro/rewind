@@ -11,7 +11,7 @@ pub fn of_prompt(text: &str) -> String {
 }
 
 pub fn of_reply(text: &str, calls: &[ToolCall]) -> String {
-    let acts = |c: &&ToolCall| matches!(c.name.as_str(), "write" | "edit" | "bash");
+    let acts = |c: &&ToolCall| matches!(c.name.as_str(), "write" | "edit" | "bash" | "task");
     let mut labels: Vec<String> = calls.iter().filter(acts).map(of_call).collect();
     if labels.is_empty() {
         labels = calls.iter().map(of_call).collect();
@@ -43,6 +43,9 @@ fn of_call(call: &ToolCall) -> String {
         "ls" => format!("List {file}"),
         "grep" => format!("Search {}", arg(&["pattern"])),
         "glob" => format!("Find {}", arg(&["pattern"])),
+        "todo" => "Update the list".into(),
+        "task" => format!("Ask an agent: {}", arg(&["title", "description"])),
+        "fetch" => format!("Fetch {}", arg(&["url"])),
         other => format!("Call {other}"),
     };
     label.trim().to_string()

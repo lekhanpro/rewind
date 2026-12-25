@@ -1,38 +1,61 @@
-//! Chat completions, as spoken by OpenAI and, with small differences, by almost everyone else.
+//! Chat completions, as spoken with small differences by almost everyone. OpenAI itself is in `responses`.
 
 use crate::{
-    Config, args_object,
-    http::{Decoder, Failure, Flow, Quirks, Wire, stream_error},
-    parse_args, sse,
+    Config, args_object, host,
+    http::{Ask, Decoder, Failure, Flow, Old, Quirks, Wire, bearer, stream_error},
+    parse_args, sse, tool_output,
 };
-use rw_core::{Delta, Message, Reply, Request, ToolCall, Usage};
+use rw_core::{Delta, Message, Reply, ToolCall, Usage};
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
 
 pub(crate) struct OpenAi;
 
+/// For a reply that has no reasoning because another model wrote it. DeepSeek refuses a conversation with tools when
+/// the field is missing. Its docs do not say whether empty is enough.
+const NO_REASONING: &str = "(The reasoning behind this reply is not available.)";
+/// Named by the Gemini docs for calls that another model made, which have no signature.
+const NO_SIGNATURE: &str = "skip_thought_signature_validator";
+
+fn endpoint(config: &Config, path: &str) -> String {
+    format!("{}/{path}", config.base_url.trim_end_matches('/'))
+}
+
 impl Wire for OpenAi {
+    fn name(&self) -> &'static str {
+        "openai"
+    }
+
     fn url(&self, config: &Config) -> String {
-        format!("{}/chat/completions", config.base_url.trim_end_matches('/'))
+        endpoint(config, "chat/completions")
+    }
+
+    fn list_url(&self, config: &Config) -> String {
+        endpoint(config, "models")
     }
 
     fn headers(&self, config: &Config) -> Vec<(&'static str, String)> {
-        let key = config.api_key.as_ref();
-        key.map(|k| ("authorization", format!("Bearer {k}")))
-            .into_iter()
-            .collect()
+        bearer(config)
     }
 
-    fn body(&self, config: &Config, req: &Request, quirks: &Quirks) -> Value {
+    fn body(&self, ask: &Ask) -> Value {
+        let (config, req, quirks) = (ask.config, ask.req, &ask.quirks);
+        let host = host(config);
+        // Without tools DeepSeek ignores the field, and without thinking there is none.
+        let deepseek =
+            host == "api.deepseek.com" && !req.tools.is_empty() && ask.effort != Some("none");
+        let rules = Rules {
+            fill_reasoning: quirks.fill_reasoning || deepseek,
+            fill_signature: quirks.fill_signature || host == "generativelanguage.googleapis.com",
+            source: &host,
+        };
         let mut messages = vec![];
         if !req.system.is_empty() {
             messages.push(json!({"role": "system", "content": req.system}));
         }
-        messages.extend(
-            req.messages
-                .iter()
-                .filter_map(|m| message(m, &source(config))),
-        );
+        let history = req.messages.iter().enumerate();
+        messages
+            .extend(history.filter_map(|(i, m)| message(m, &rules, i < quirks.old.strip_before)));
         let mut body = json!({"model": config.model, "messages": messages, "stream": true});
         if !quirks.no_stream_options {
             body["stream_options"] = json!({"include_usage": true});
@@ -44,9 +67,16 @@ impl Wire for OpenAi {
             };
             body["tools"] = req.tools.iter().map(tool).collect();
         }
+        match ask.effort {
+            Some(effort) if host == "openrouter.ai" => {
+                body["reasoning"] = json!({"effort": effort});
+            }
+            Some(effort) => body["reasoning_effort"] = effort.into(),
+            None => {}
+        }
         if config.max_output > 0 {
-            // Newer OpenAI models refuse the old name; many other servers only know the old one.
-            let new = ["api.openai.com", "api.groq.com"].contains(&source(config).as_str());
+            // Newer servers refuse the old name; many others only know the old one.
+            let new = host == "api.groq.com";
             let field = if new != quirks.other_max_field {
                 "max_completion_tokens"
             } else {
@@ -57,20 +87,35 @@ impl Wire for OpenAi {
         body
     }
 
-    fn decoder(&self, config: &Config, req: &Request) -> Box<dyn Decoder> {
-        let calls = req.messages.iter().flat_map(|m| match m {
+    fn decoder(&self, ask: &Ask) -> Box<dyn Decoder> {
+        let calls = ask.req.messages.iter().flat_map(|m| match m {
             Message::Assistant { calls, .. } => calls.as_slice(),
             _ => &[],
         });
         Box::new(Decode {
-            source: source(config),
+            source: host(ask.config),
             used_ids: calls.map(|c| c.id.clone()).collect(),
             ..Decode::default()
         })
     }
 
-    fn learn(&self, message: &str, quirks: &mut Quirks) {
+    fn learn(&self, message: &str, _: &Config, quirks: &mut Quirks) {
         let m = message.to_lowercase();
+        let has = |words: &[&str]| words.iter().any(|w| m.contains(w));
+        let missing = has(&["missing", "must", "required", "passed back"]);
+        if m.contains("signature") {
+            if missing && m.contains("thought") && !quirks.fill_signature {
+                quirks.fill_signature = true;
+            } else if m.contains("thinking") || m.contains("thought") {
+                // Signed over a history that has changed since, or by some other server.
+                quirks.old.strip_before = Old::ALL;
+            }
+            return;
+        }
+        if m.contains("reasoning_content") && missing {
+            quirks.fill_reasoning = true;
+            return;
+        }
         let unknown = [
             "support",
             "unknown",
@@ -80,7 +125,7 @@ impl Wire for OpenAi {
             "permitted",
             "unexpected",
         ];
-        if !unknown.iter().any(|w| m.contains(w)) {
+        if !has(&unknown) {
             return;
         }
         if m.contains("stream_options") {
@@ -91,14 +136,15 @@ impl Wire for OpenAi {
     }
 }
 
-/// Which server a reply came from. Its private fields only go back there.
-fn source(config: &Config) -> String {
-    let url = reqwest::Url::parse(&config.base_url).ok();
-    url.and_then(|u| u.host_str().map(str::to_string))
-        .unwrap_or_default()
+/// How one server wants earlier messages.
+struct Rules<'a> {
+    source: &'a str,
+    fill_reasoning: bool,
+    fill_signature: bool,
 }
 
-fn message(message: &Message, source: &str) -> Option<Value> {
+/// `strip` leaves out the reasoning of a reply.
+fn message(message: &Message, rules: &Rules, strip: bool) -> Option<Value> {
     Some(match message {
         Message::User { text } => json!({"role": "user", "content": text}),
         Message::Tool {
@@ -106,13 +152,7 @@ fn message(message: &Message, source: &str) -> Option<Value> {
             output,
             ok,
         } => {
-            // This format has no flag for failure, and some servers reject empty results.
-            let output = match (ok, output.is_empty()) {
-                (true, true) => "(no output)".into(),
-                (true, false) => output.clone(),
-                (false, _) => format!("[failed]\n{output}"),
-            };
-            json!({"role": "tool", "tool_call_id": call_id, "content": output})
+            json!({"role": "tool", "tool_call_id": call_id, "content": tool_output(output, *ok)})
         }
         Message::Assistant {
             text,
@@ -124,10 +164,13 @@ fn message(message: &Message, source: &str) -> Option<Value> {
             }
             let opaque = opaque
                 .as_ref()
-                .filter(|o| o["kind"] == "openai" && o["source"] == source);
+                .filter(|o| !strip && o["kind"] == "openai" && o["source"] == rules.source);
             let mut m = Map::new();
             if let Some(fields) = opaque.and_then(|o| o["fields"].as_object()) {
                 m.extend(fields.clone());
+            }
+            if rules.fill_reasoning && !m.contains_key("reasoning_content") {
+                m.insert("reasoning_content".into(), NO_REASONING.into());
             }
             m.insert("role".into(), "assistant".into());
             let content = if text.is_empty() {
@@ -137,15 +180,23 @@ fn message(message: &Message, source: &str) -> Option<Value> {
             };
             m.insert("content".into(), content);
             if !calls.is_empty() {
-                let call = |c: &ToolCall| {
+                // Gemini signs the first call of a reply only, and checks only that one.
+                let signed = |c: &ToolCall| opaque.is_some_and(|o| o["calls"].get(&c.id).is_some());
+                let unsigned = rules.fill_signature && !calls.iter().any(signed);
+                let call = |(i, c): (usize, &ToolCall)| {
                     let mut v = json!({"id": c.id, "type": "function", "function":
                         {"name": c.name, "arguments": args_object(&c.args).to_string()}});
                     if let Some(extra) = opaque.and_then(|o| o["calls"].get(&c.id)) {
                         v["extra_content"] = extra.clone();
+                    } else if unsigned && i == 0 {
+                        v["extra_content"] = json!({"google": {"thought_signature": NO_SIGNATURE}});
                     }
                     v
                 };
-                m.insert("tool_calls".into(), calls.iter().map(call).collect());
+                m.insert(
+                    "tool_calls".into(),
+                    calls.iter().enumerate().map(call).collect(),
+                );
             }
             Value::Object(m)
         }
@@ -169,6 +220,8 @@ struct Decode {
     text: String,
     reasoning_content: String,
     reasoning_details: Vec<Value>,
+    /// Gemini may sign a reply without calls too.
+    extra: Option<Value>,
     slots: Vec<Slot>,
     usage: Usage,
     finish: Option<String>,
@@ -202,6 +255,9 @@ impl Decoder for Decode {
             self.text += &text;
             out.push(Delta::Text(text));
         }
+        if let Some(extra) = delta.get("extra_content").filter(|e| !e.is_null()) {
+            self.extra = Some(extra.clone());
+        }
         for call in delta["tool_calls"].as_array().into_iter().flatten() {
             self.fragment(call);
         }
@@ -216,7 +272,16 @@ impl Decoder for Decode {
     }
 
     fn finish(mut self: Box<Self>) -> Result<Reply, Failure> {
+        let incomplete = |why: &str, retry| {
+            Err(Failure::new(
+                format!("the reply is incomplete: it stopped with \"{why}\""),
+                retry,
+            ))
+        };
         match self.finish.as_deref() {
+            // The last three are how some servers for open models say "stop".
+            Some("stop" | "tool_calls" | "function_call" | "length")
+            | Some("eos" | "eos_token" | "stop_sequence") => {}
             Some("content_filter") => {
                 return Err(Failure::new(
                     "the provider's content filter stopped the reply",
@@ -226,13 +291,14 @@ impl Decoder for Decode {
             Some("error") => {
                 return Err(Failure::new("the provider failed during the reply", true));
             }
-            None if !self.done => {
-                return Err(Failure::new(
-                    "the connection closed before the reply was complete",
-                    true,
-                ));
+            // DeepSeek: too busy, or interrupted.
+            Some(why @ ("insufficient_system_resource" | "aborted")) => {
+                return incomplete(why, true);
             }
-            _ => {}
+            // Whatever it is, the reply is not known to be whole, and its calls may not be meant.
+            Some(why) => return incomplete(why, false),
+            None if !self.done => return Err(Failure::cut_off()),
+            None => {}
         }
         let mut extras = Map::new();
         let mut calls = vec![];
@@ -256,6 +322,9 @@ impl Decoder for Decode {
         }
         if !self.reasoning_details.is_empty() {
             fields.insert("reasoning_details".into(), self.reasoning_details.into());
+        }
+        if let Some(extra) = self.extra {
+            fields.insert("extra_content".into(), extra);
         }
         let opaque = (!fields.is_empty() || !extras.is_empty()).then(
             || json!({"kind": "openai", "source": self.source, "fields": fields, "calls": extras}),
@@ -488,15 +557,159 @@ mod tests {
                 "fields": {"reasoning_details": details}}),
             ),
         };
-        let same = message(&m, "a").unwrap();
+        let rules = |source| Rules {
+            source,
+            fill_reasoning: false,
+            fill_signature: false,
+        };
+        let same = message(&m, &rules("a"), false).unwrap();
         assert_eq!(same["reasoning_details"][0]["text"], "ab");
         assert_eq!(same["tool_calls"][0]["extra_content"]["google"], 1);
         assert_eq!(
             same["tool_calls"][0]["function"]["arguments"],
             "{\"INVALID_JSON\":\"{bad\"}"
         );
-        let other = message(&m, "b").unwrap();
-        assert!(other.get("reasoning_details").is_none());
-        assert!(other["tool_calls"][0].get("extra_content").is_none());
+        for other in [
+            message(&m, &rules("b"), false),
+            message(&m, &rules("a"), true),
+        ] {
+            let other = other.unwrap();
+            assert!(other.get("reasoning_details").is_none());
+            assert!(other["tool_calls"][0].get("extra_content").is_none());
+        }
+    }
+
+    fn ask(base_url: &str, effort: Option<&str>, quirks: Quirks) -> Value {
+        let call = |id: &str| ToolCall {
+            id: id.into(),
+            name: "f".into(),
+            args: json!({}),
+        };
+        let reply = |calls, opaque| Message::Assistant {
+            text: "t".into(),
+            calls,
+            opaque,
+        };
+        let google = json!({"kind": "openai", "source": "generativelanguage.googleapis.com", "fields": {},
+            "calls": {"c": {"google": {"thought_signature": "real"}}}});
+        let deepseek = json!({"kind": "openai", "source": "api.deepseek.com", "calls": {},
+            "fields": {"reasoning_content": "hm"}});
+        let req = rw_core::Request {
+            system: String::new(),
+            messages: vec![
+                Message::User { text: "hi".into() },
+                // From Claude, from Gemini, from DeepSeek.
+                reply(
+                    vec![call("a"), call("b")],
+                    Some(json!({"kind": "anthropic", "content": []})),
+                ),
+                reply(vec![call("c"), call("d")], Some(google)),
+                reply(vec![], Some(deepseek)),
+            ],
+            tools: vec![rw_core::ToolSpec {
+                name: "f".into(),
+                description: String::new(),
+                schema: json!({"type": "object"}),
+            }],
+            lane: 0,
+        };
+        let config = Config {
+            kind: crate::Kind::OpenAi,
+            base_url: base_url.into(),
+            model: "m".into(),
+            api_key: None,
+            max_output: 0,
+            headers: vec![],
+        };
+        OpenAi.body(&Ask {
+            config: &config,
+            effort,
+            req: &req,
+            quirks,
+        })
+    }
+
+    #[test]
+    fn continues_what_another_provider_began() {
+        let google = ask(
+            "https://generativelanguage.googleapis.com/v1beta/openai",
+            Some("low"),
+            Quirks::default(),
+        );
+        let signature = |m: usize, c: usize| {
+            google["messages"][m]["tool_calls"][c]["extra_content"]["google"]["thought_signature"]
+                .as_str()
+        };
+        assert_eq!(
+            [
+                signature(1, 0),
+                signature(1, 1),
+                signature(2, 0),
+                signature(2, 1)
+            ],
+            [Some(NO_SIGNATURE), None, Some("real"), None]
+        );
+        assert!(google["messages"][1].get("reasoning_content").is_none());
+        assert_eq!(google["reasoning_effort"], "low");
+
+        let reasoning = |body: &Value| {
+            [1, 2, 3].map(|i| {
+                body["messages"][i]["reasoning_content"]
+                    .as_str()
+                    .map(str::to_string)
+            })
+        };
+        let other = Some(NO_REASONING.to_string());
+        let deepseek = ask("https://api.deepseek.com", None, Quirks::default());
+        assert_eq!(
+            reasoning(&deepseek),
+            [other.clone(), other.clone(), Some("hm".into())]
+        );
+        assert!(!deepseek.to_string().contains("extra_content"));
+        let off = ask("https://api.deepseek.com", Some("none"), Quirks::default());
+        assert_eq!(reasoning(&off), [None, None, Some("hm".into())]);
+
+        // Others get neither, until they ask for it.
+        let plain = ask("http://localhost/v1", None, Quirks::default());
+        assert_eq!(reasoning(&plain), [None, None, None]);
+        assert!(!plain.to_string().contains("extra_content"));
+        let mut quirks = Quirks::default();
+        let learn = |m: &str, q: &mut Quirks| {
+            let config = Config {
+                kind: crate::Kind::OpenAi,
+                base_url: String::new(),
+                model: String::new(),
+                api_key: None,
+                max_output: 0,
+                headers: vec![],
+            };
+            OpenAi.learn(m, &config, q);
+        };
+        learn(
+            "thinking is enabled but reasoning_content is missing in assistant tool call message",
+            &mut quirks,
+        );
+        learn(
+            "Function call `f` is missing a `thought_signature`",
+            &mut quirks,
+        );
+        assert!(quirks.fill_reasoning && quirks.fill_signature && quirks.old == Old::default());
+        assert_eq!(
+            reasoning(&ask("http://localhost/v1", None, quirks)),
+            [other.clone(), other.clone(), other]
+        );
+        learn(
+            "Invalid `signature` in `thinking` block. The block is bound to a different conversation.",
+            &mut quirks,
+        );
+        assert_eq!(quirks.old.strip_before, Old::ALL);
+
+        let router = ask(
+            "https://openrouter.ai/api/v1",
+            Some("high"),
+            Quirks::default(),
+        );
+        assert_eq!(router["reasoning"], json!({"effort": "high"}));
+        assert!(router.get("reasoning_effort").is_none());
     }
 }

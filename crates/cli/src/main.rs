@@ -3,16 +3,19 @@
 mod args;
 mod config;
 mod doctor;
+mod export;
+mod mcp;
 mod place;
 mod run;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use args::{Cli, Cmd, Common, RunArgs};
+use args::{Cli, Cmd, Common, ExportArgs, McpCmd, RunArgs};
 use clap::Parser;
 use config::{Settings, Theme};
 use place::{Session, Store};
 use run::SETUP;
-use rw_core::{CancellationToken, Command, Event, Provider, StepKind};
+use rw_core::{CancellationToken, Command, Event, Provider, StepId, StepKind};
+use rw_engine::{ExtraTools, Models, Places, Repair};
 use rw_layers::Layers;
 use rw_llm::scripted::{self, Pace};
 use rw_tui::clean;
@@ -82,11 +85,12 @@ fn dispatch(cli: Cli) -> Result<u8> {
         Some(Cmd::Demo) => {
             let job = setup(prepare_demo(common))?;
             let place = job.project.clone();
-            println!("The demo works on a copy in {}\n", place.display());
+            let shown = clean(&place.display().to_string());
+            println!("The demo works on a copy in {shown}\n");
             let code = interface(job, None)?;
             println!(
                 "The demo project and its session are in {}.",
-                place.with_file_name("").display()
+                clean(&place.with_file_name("").display().to_string())
             );
             println!("You can delete that folder whenever you like.");
             Ok(code)
@@ -99,6 +103,27 @@ fn dispatch(cli: Cli) -> Result<u8> {
             let project = setup(place::project(common.project.as_deref()))?;
             sessions(&project)?;
             Ok(run::OK)
+        }
+        Some(Cmd::Export(ref args)) => {
+            let project = setup(place::project(common.project.as_deref()))?;
+            setup(export(&project, args))?;
+            Ok(run::OK)
+        }
+        Some(Cmd::Mcp { ref what }) => {
+            let project = setup(place::project(common.project.as_deref()))?;
+            let settings = setup(Settings::load(&project, common))?;
+            let places = setup(mcp::places(&project))?;
+            match what {
+                None => mcp::show(&settings, &places, &runtime()?)?,
+                Some(McpCmd::Allow { name }) => setup(mcp::answer(&settings, &places, name, true))?,
+                Some(McpCmd::Deny { name }) => setup(mcp::answer(&settings, &places, name, false))?,
+            }
+            Ok(run::OK)
+        }
+        Some(Cmd::Restore { yes }) => {
+            let project = setup(place::project(common.project.as_deref()))?;
+            let good = restore(&Store::of(&project)?, &project, None, yes, true)?;
+            Ok(if good { run::OK } else { run::FAILED })
         }
         Some(Cmd::Doctor) => {
             let project = setup(place::project(common.project.as_deref()))?;
@@ -119,6 +144,49 @@ struct Job {
     model: Arc<dyn Provider>,
     session: Session,
     files: Layers,
+    /// None for the demo, which must not depend on anybody's files.
+    places: Option<Places>,
+    /// Those the user has agreed to.
+    servers: Vec<rw_mcp::ServerConfig>,
+}
+
+/// Other models for the same settings.
+struct Catalog(Settings);
+
+impl Models for Catalog {
+    fn connect(&self, model: Option<&str>, effort: Option<&str>) -> Result<Arc<dyn Provider>> {
+        match model.or(self.0.user.model.as_deref()) {
+            Some("demo") => {
+                ensure!(effort.is_none(), "the demo model has no effort levels");
+                Ok(scripted::demo_at(Pace::Natural))
+            }
+            _ => rw_llm::Server::new(self.0.llm_named(model)?)?.provider(None, effort),
+        }
+    }
+
+    /// The configured limit, or one that leaves room for the reply in a model known to be small.
+    fn context_tokens(&self, model: Option<&str>) -> Option<usize> {
+        const USUAL: usize = 150_000;
+        let user = &self.0.user;
+        if user.context_tokens.is_some() || model.or(user.model.as_deref()) == Some("demo") {
+            return user.context_tokens;
+        }
+        let info = rw_llm::model_info(&self.0.llm_named(model).ok()?);
+        let size = info.max_input.or(info.context)?;
+        Some(USUAL.min(size as usize / 4 * 3))
+    }
+}
+
+struct Fix(Layers);
+
+#[async_trait::async_trait]
+impl Repair for Fix {
+    async fn interrupted(&self) -> Result<Vec<(String, u32)>> {
+        self.0.interrupted().await
+    }
+    async fn restore(&self, id: &str) -> Result<()> {
+        self.0.restore(id).await
+    }
 }
 
 impl Job {
@@ -127,18 +195,23 @@ impl Job {
         project: PathBuf,
         common: &Common,
         pace: Pace,
+        places: Option<Places>,
         session: impl FnOnce(&Path) -> Result<Session>,
     ) -> Result<Self> {
         let settings = Settings::load(&project, common)?;
+        let effort = settings.user.effort.as_deref();
         let model = match settings.user.model.as_deref() {
             Some("demo") => scripted::demo_at(pace),
-            _ => rw_llm::connect(settings.llm()?)?,
+            _ => rw_llm::Server::new(settings.llm()?)?.provider(None, effort)?,
         };
+        let limits = settings.user.limits.layers()?;
+        let mut expose = settings.user.expose.clone();
+        if let Some(places) = &places {
+            // So that commands can run what belongs to a skill.
+            expose.extend(rw_ext::Ext::load(places.clone()).expose());
+        }
         let session = session(&project)?;
-        let opts = rw_layers::Options {
-            expose: settings.user.expose.clone(),
-            ..Default::default()
-        };
+        let opts = rw_layers::Options { expose, limits };
         let files = Layers::open(&project, &session.files(), opts)
             .context("cannot set up the sandbox; `rewind doctor` tells what is missing")?;
         Ok(Self {
@@ -147,16 +220,29 @@ impl Job {
             model,
             session,
             files,
+            places,
+            servers: vec![],
         })
     }
 
-    fn engine(&self) -> Result<(mpsc::Sender<Command>, mpsc::Receiver<Event>)> {
+    fn engine(
+        &self,
+        servers: Option<Arc<mcp::Servers>>,
+        interactive: bool,
+    ) -> Result<(mpsc::Sender<Command>, mpsc::Receiver<Event>)> {
         let mut opts = rw_engine::Options::new(&self.project, self.session.steps());
         let s = &self.settings;
         opts.auto_network = s.user.allow_network;
         opts.extra_instructions = s.instructions.clone();
         opts.max_turns = s.max_turns.unwrap_or(opts.max_turns);
-        opts.context_tokens = s.user.context_tokens.unwrap_or(opts.context_tokens);
+        let catalog = Catalog(s.clone());
+        opts.context_tokens = catalog.context_tokens(None).unwrap_or(opts.context_tokens);
+        opts.extra_tools = servers.map(|s| s as Arc<dyn ExtraTools>);
+        opts.models = Some(Arc::new(catalog));
+        opts.effort = s.user.effort.clone();
+        opts.repair = Some(Arc::new(Fix(self.files.clone())));
+        opts.places = self.places.clone();
+        opts.interactive = interactive;
         opts.check_timeout_secs = s.user.check_timeout_secs.unwrap_or(opts.check_timeout_secs);
         rw_engine::start(Arc::new(self.files.clone()), self.model.clone(), opts)
     }
@@ -173,7 +259,14 @@ fn need_terminal() -> Result<()> {
 fn prepare_ui(cli: &Cli) -> Result<(Job, Option<String>)> {
     need_terminal()?;
     let project = place::project(cli.common.project.as_deref())?;
-    let job = Job::new(project, &cli.common, Pace::Natural, |project| {
+    let places = mcp::places(&project)?;
+    let store = Store::of(&project)?;
+    // The session about to open shows its own in the interface.
+    let opened = cli.session.clone().filter(|_| !cli.new);
+    let opened = opened.or(if cli.new { None } else { store.latest()? });
+    restore(&store, &project, opened.as_deref(), false, false)?;
+    let own = Some(places.clone());
+    let mut job = Job::new(project, &cli.common, Pace::Natural, own, |project| {
         let store = Store::of(project)?;
         let latest = if cli.new { None } else { store.latest()? };
         match cli.session.clone().or(latest) {
@@ -181,6 +274,7 @@ fn prepare_ui(cli: &Cli) -> Result<(Job, Option<String>)> {
             None => store.create(project),
         }
     })?;
+    job.servers = mcp::agreed(&job.settings, &places, true)?;
     Ok((job, cli.prompt.clone().filter(|p| !p.trim().is_empty())))
 }
 
@@ -202,7 +296,7 @@ fn prepare_demo(common: &Common) -> Result<Job> {
         model: Some("demo".into()),
         ..common.clone()
     };
-    Job::new(project, &common, Pace::Natural, |p| {
+    Job::new(project, &common, Pace::Natural, None, |p| {
         Store::at(&base.join("data"), p).create(p)
     })
 }
@@ -234,7 +328,20 @@ fn prepare_run(common: &Common, args: &RunArgs) -> Result<(Job, run::Job)> {
     if args.apply && args.race.is_some_and(|n| n > 1) && check.is_none() {
         bail!("--apply after a race needs --check \"command\", to know which attempt to apply");
     }
-    let job = Job::new(project, common, Pace::Instant, |p| Store::of(p)?.create(p))?;
+    if args.apply {
+        let whole = restore(&Store::of(&project)?, &project, None, false, false)?;
+        ensure!(whole, "put the files back first, with: rewind restore");
+    }
+    let places = mcp::places(&project)?;
+    let own = Some(places.clone());
+    let mut job = Job::new(project, common, Pace::Instant, own, |p| {
+        Store::of(p)?.create(p)
+    })?;
+    job.settings
+        .user
+        .allow_tools
+        .extend(args.allow_tool.clone());
+    job.servers = mcp::agreed(&job.settings, &places, false)?;
     let work = run::Job {
         prompt,
         session: job.session.id.clone(),
@@ -255,41 +362,57 @@ fn runtime() -> Result<tokio::runtime::Runtime> {
 fn headless(job: Job, work: run::Job) -> Result<u8> {
     let rt = runtime()?;
     let code = rt.block_on(async {
-        let (cmds, events) = setup(job.engine())?;
         let stop = CancellationToken::new();
         let on_signal = stop.clone();
+        let mut signals = signals()?;
         tokio::spawn(async move {
-            stopped().await;
+            signals.recv().await;
             on_signal.cancel();
+            // Whoever asks twice does not want to wait for anything to be put away.
+            signals.recv().await;
+            std::process::exit(run::INTERRUPTED.into());
         });
-        run::run(
-            &work,
-            cmds,
-            events,
-            stop,
-            &mut std::io::stdout(),
-            &mut std::io::stderr(),
-        )
-        .await
+        let servers = mcp::Servers::start(job.servers.clone(), &job.settings.user.allow_tools);
+        if let Some(s) = &servers {
+            tokio::select! {
+                _ = s.hub.settled() => {}
+                _ = stop.cancelled() => {}
+            }
+        }
+        let code = match setup(job.engine(servers.clone(), false)) {
+            Ok((cmds, events)) => {
+                let out = Box::new(std::io::stdout());
+                run::run(&work, cmds, events, stop, out, Box::new(std::io::stderr())).await
+            }
+            Err(e) => Err(e),
+        };
+        if let Some(s) = &servers {
+            s.hub.shutdown().await;
+        }
+        code
     });
     rt.shutdown_timeout(Duration::from_secs(2));
     code
 }
 
-/// Resolves on Ctrl-C, or when asked to end by a service manager or a closed terminal.
-async fn stopped() {
+/// Ticks on Ctrl-C, and when asked to end by a service manager or a closed terminal.
+fn signals() -> Result<mpsc::Receiver<()>> {
     use tokio::signal::unix::{SignalKind, signal};
-    let wait = async |kind| match signal(kind) {
-        Ok(mut s) => {
-            s.recv().await;
-        }
-        Err(_) => std::future::pending().await,
-    };
-    tokio::select! {
-        _ = wait(SignalKind::interrupt()) => {}
-        _ = wait(SignalKind::terminate()) => {}
-        _ = wait(SignalKind::hangup()) => {}
+    let (tx, rx) = mpsc::channel(4);
+    for kind in [
+        SignalKind::interrupt(),
+        SignalKind::terminate(),
+        SignalKind::hangup(),
+    ] {
+        let mut signal = signal(kind)?;
+        let tx = tx.clone();
+        tokio::spawn(async move {
+            while signal.recv().await.is_some() {
+                let _ = tx.send(()).await;
+            }
+        });
     }
+    Ok(rx)
 }
 
 fn interface(job: Job, first: Option<String>) -> Result<u8> {
@@ -305,7 +428,8 @@ fn interface(job: Job, first: Option<String>) -> Result<u8> {
         ..Default::default()
     };
     let result = rt.block_on(async {
-        let (cmds, mut events) = setup(job.engine())?;
+        let servers = mcp::Servers::start(job.servers.clone(), &user.allow_tools);
+        let (cmds, mut events) = setup(job.engine(servers.clone(), true))?;
         let (to_ui, ui_events) = mpsc::channel(256);
         let prompts = cmds.clone();
         // Sits in between for two reasons: to send the first prompt once the tree is known, and to notice when the
@@ -334,6 +458,9 @@ fn interface(job: Job, first: Option<String>) -> Result<u8> {
             eprintln!("Saving the open steps...");
             let _ = engine_done.await;
         }
+        if let Some(s) = &servers {
+            s.hub.shutdown().await;
+        }
         result
     });
     rt.shutdown_timeout(Duration::from_secs(2));
@@ -345,7 +472,8 @@ fn sessions(project: &Path) -> Result<()> {
     let list = store.list()?;
     let mut out = std::io::stdout().lock();
     if list.is_empty() {
-        writeln!(out, "No sessions for {} yet.", project.display())?;
+        let project = clean(&project.display().to_string());
+        writeln!(out, "No sessions for {project} yet.")?;
         return Ok(());
     }
     for (id, at) in list {
@@ -364,6 +492,80 @@ fn sessions(project: &Path) -> Result<()> {
         writeln!(out, "{id:<17}  {age:>9}  {steps:>4} steps  {title}{open}")?;
     }
     writeln!(out, "\nOpen one with: rewind --session <id>")?;
+    Ok(())
+}
+
+/// Looks for applies that were cut off, in all sessions but `except`, and puts their files back if the user agrees.
+/// False when some are left.
+fn restore(
+    store: &Store,
+    project: &Path,
+    except: Option<&str>,
+    yes: bool,
+    always_say: bool,
+) -> Result<bool> {
+    let (mut found, mut left) = (0, 0);
+    let rt = runtime()?;
+    for id in store.with_applies()? {
+        if Some(id.as_str()) == except || store.is_open(&id) {
+            continue;
+        }
+        let session = store.open(&id)?;
+        let files = Layers::open(project, &session.files(), rw_layers::Options::default())?;
+        for (apply, count) in rt.block_on(files.interrupted())? {
+            found += 1;
+            eprintln!(
+                "An apply in session {id} was cut off halfway. It is about {count} file{} in {}, which may be a mix of old \
+                 and new now.",
+                if count == 1 { "" } else { "s" },
+                clean(&project.display().to_string())
+            );
+            if yes || mcp::confirm("Put the old files back?")? {
+                rt.block_on(files.restore(&apply))?;
+                eprintln!("The files are as they were before it.");
+            } else {
+                left += 1;
+            }
+        }
+    }
+    if found == 0 && always_say {
+        println!("There is no unfinished apply.");
+    }
+    if left > 0 && always_say {
+        eprintln!("Nothing was changed. To put the files back: rewind restore --yes");
+    }
+    Ok(left == 0)
+}
+
+fn export(project: &Path, args: &ExportArgs) -> Result<()> {
+    let store = Store::of(project)?;
+    let latest = || {
+        store
+            .latest()?
+            .context("there are no sessions to export yet")
+    };
+    let id = args.session.clone().map_or_else(latest, Ok)?;
+    let steps = store.steps(&id)?;
+    let tree = rw_engine::load_tree(&steps).with_context(|| format!("cannot read session {id}"))?;
+    let newest = tree.steps.last().map(|s| s.id);
+    let step: StepId = args.step.or(newest).context("the session is empty")?;
+    ensure!(tree.get(step).is_some(), "session {id} has no step {step}");
+    let text = export::markdown(&tree, step, &id, &project.display().to_string());
+    let path = match &args.output {
+        Some(path) if path == Path::new("-") => {
+            std::io::stdout().write_all(text.as_bytes())?;
+            return Ok(());
+        }
+        Some(path) => path.clone(),
+        None => format!("rewind-{id}.md").into(),
+    };
+    let shown = clean(&path.display().to_string());
+    // A session can hold private things, and an older export may have been edited.
+    let mut options = fs::File::options();
+    let file = options.write(true).create_new(true).mode(0o600).open(&path);
+    let mut file = file.with_context(|| format!("cannot write {shown}"))?;
+    file.write_all(text.as_bytes())?;
+    println!("Wrote {shown}");
     Ok(())
 }
 
@@ -396,7 +598,7 @@ fn init_config() -> Result<()> {
     }
     println!(
         "Wrote {}. Everything in it is switched off until you edit it.",
-        path.display()
+        clean(&path.display().to_string())
     );
     Ok(())
 }

@@ -28,7 +28,9 @@ def take(root):
             with open(path, "rb") as f:
                 kind, size, content = "file", s.st_size, hashlib.blake2b(f.read(), digest_size=9).hexdigest()
         # The mode of a link means nothing on Linux.
-        out[rel] = [kind, 0 if kind == "link" else stat.S_IMODE(s.st_mode), size, content, s.st_mtime_ns]
+        mode = 0 if kind == "link" else stat.S_IMODE(s.st_mode)
+        # Folder times are left out: they change by themselves whenever something is looked at through a new overlay layer.
+        out[rel] = [kind, mode, size, content, 0 if kind == "folder" else s.st_mtime_ns]
         if kind == "folder":
             for name in sorted(os.listdir(path)):
                 if name != ".git":
@@ -74,14 +76,17 @@ def decode_part(output):
 
 
 def decode(parts):
-    return json.loads(zlib.decompress(base64.b64decode("".join(parts))))
+    try:
+        return json.loads(zlib.decompress(base64.b64decode("".join(parts))))
+    except zlib.error as e:
+        raise ValueError(f"the parts of a snapshot do not fit together: {e}") from e
 
 
 def command(part):
     """A shell command that prints one part of a snapshot of the current folder."""
     with open(__file__) as f:
         source = base64.b64encode(zlib.compress(f.read().encode(), 9)).decode()
-    code = f"import base64,sys,zlib;exec(zlib.decompress(base64.b64decode(sys.argv[2])))"
+    code = "import base64,sys,zlib;exec(zlib.decompress(base64.b64decode(sys.argv[2])))"
     return f"python3 -c '{code}' {part} {source}"
 
 

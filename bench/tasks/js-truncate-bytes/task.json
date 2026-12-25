@@ -1,1 +1,18 @@
-{"title": "Cut text to a byte limit", "language": "javascript", "kind": "encoding", "needs": ["node"], "check": ["node", "check.mjs"]}
+{
+  "title": "Cut text to a byte limit",
+  "language": "javascript",
+  "kind": "encoding",
+  "needs": [
+    "node"
+  ],
+  "check": [
+    "node",
+    "check.mjs"
+  ],
+  "example": [
+    "node",
+    "--input-type=module",
+    "-e",
+    "import * as m from './truncate.mjs'; import assert from 'node:assert'; assert.equal(m.truncate('안녕하세요', 14), '안녕하…');"
+  ]
+}

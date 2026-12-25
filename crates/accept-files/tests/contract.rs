@@ -23,13 +23,31 @@ async fn exec_reports_code_and_output_in_order() {
     let lab = Lab::new(&[("a.txt", "hello\n")]);
     let l = lab.begin(&[]).await;
     let (r, live) = lab
-        .exec_opts(l, "cat a.txt; echo err >&2; sleep 0.2; echo last; exit 7", 20, false)
+        .exec_opts(
+            l,
+            "cat a.txt; echo err >&2; sleep 0.2; echo last; exit 7",
+            20,
+            false,
+        )
         .await
         .unwrap();
     assert_eq!((r.code, r.timed_out), (Some(7), false));
-    let at = |s: &str| r.output.find(s).unwrap_or_else(|| panic!("{s} not in {:?}", r.output));
-    assert!(at("hello") < at("last") && at("err") < at("last"), "{:?}", r.output);
-    let get = |k| live.iter().filter(|x| x.0 == k).map(|x| x.1.as_str()).collect::<String>();
+    let at = |s: &str| {
+        r.output
+            .find(s)
+            .unwrap_or_else(|| panic!("{s} not in {:?}", r.output))
+    };
+    assert!(
+        at("hello") < at("last") && at("err") < at("last"),
+        "{:?}",
+        r.output
+    );
+    let get = |k| {
+        live.iter()
+            .filter(|x| x.0 == k)
+            .map(|x| x.1.as_str())
+            .collect::<String>()
+    };
     assert_eq!(get(Stream::Out), "hello\nlast\n");
     assert_eq!(get(Stream::Err), "err\n");
 }
@@ -55,7 +73,10 @@ async fn exec_streams_while_running_and_cancel_is_prompt() {
     .expect("output arrives at once and cancel ends the command");
     let r = r.expect("a cancelled command is a result, so the model can be told");
     assert_eq!(r.code, None);
-    assert!(gone("61.5", 3).await.is_empty(), "the cancelled command still runs");
+    assert!(
+        gone("61.5", 3).await.is_empty(),
+        "the cancelled command still runs"
+    );
     // What it did before stays in the layer.
     assert_eq!(lab.text(l, "kept.txt").await.as_deref(), Some("first\n"));
     lab.sh(l, "echo usable").await;
@@ -68,7 +89,12 @@ async fn exec_times_out() {
     let t = Instant::now();
     // Ignoring the polite signal must not help.
     let (r, _) = lab
-        .exec_opts(l, "trap '' TERM INT HUP; echo start; while :; do sleep 0.1; done", 2, false)
+        .exec_opts(
+            l,
+            "trap '' TERM INT HUP; echo start; while :; do sleep 0.1; done",
+            2,
+            false,
+        )
         .await
         .unwrap();
     assert_eq!((r.code, r.timed_out), (None, true));
@@ -89,7 +115,11 @@ async fn exec_has_empty_stdin_and_survives_a_dropped_receiver() {
         timeout_secs: 20,
         network: false,
     };
-    let r = lab.f().exec(l, cmd, tx, CancellationToken::new()).await.unwrap();
+    let r = lab
+        .f()
+        .exec(l, cmd, tx, CancellationToken::new())
+        .await
+        .unwrap();
     assert_eq!(r.code, Some(0));
     assert_eq!(lab.text(l, "done.txt").await.as_deref(), Some("done\n"));
 }
@@ -102,8 +132,15 @@ async fn exec_copes_with_output_that_is_not_text() {
     let (r, live) = lab.exec_opts(l, cmd, 10, false).await.unwrap();
     assert_eq!(r.code, Some(0));
     let live: String = live.into_iter().map(|x| x.1).collect();
-    assert!(r.output.contains("€ euro"), "result splits a character: {:?}", r.output);
-    assert!(live.contains("€ euro"), "stream splits a character: {live:?}");
+    assert!(
+        r.output.contains("€ euro"),
+        "result splits a character: {:?}",
+        r.output
+    );
+    assert!(
+        live.contains("€ euro"),
+        "stream splits a character: {live:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -120,7 +157,11 @@ async fn exec_looks_like_the_real_folder() {
     );
     let out = lab.sh(l, &cmd).await;
     let p = lab.project.canonicalize().unwrap();
-    assert_eq!(out.lines().next(), p.to_str(), "tools print and store absolute paths");
+    assert_eq!(
+        out.lines().next(),
+        p.to_str(),
+        "tools print and store absolute paths"
+    );
     for w in ["writable", "null", "\nt\n", "git version"] {
         assert!(out.contains(w), "{w}: {out}");
     }
@@ -133,14 +174,53 @@ async fn write_creates_folders_and_keeps_the_mode() {
     std::fs::set_permissions(lab.project.join("run.sh"), x).unwrap();
     let l = lab.begin(&[]).await;
     lab.f().write(l, "x/y/z.txt", b"deep").await.unwrap();
-    lab.f().write(l, "run.sh", b"#!/bin/sh\necho new\n").await.unwrap();
+    lab.f()
+        .write(l, "run.sh", b"#!/bin/sh\necho new\n")
+        .await
+        .unwrap();
     assert_eq!(lab.sh(l, "./run.sh; cat x/y/z.txt").await, "new\ndeep");
     lab.f().write(l, "empty", b"").await.unwrap();
     assert_eq!(lab.f().read(l, "empty").await.unwrap(), Some(vec![]));
     let c = lab.f().commit(l).await.unwrap();
     assert_eq!(names(&c), ["empty", "run.sh", "x/y/z.txt"]);
     let c = find(&c, "run.sh").unwrap();
-    assert_eq!((c.kind, c.added, c.removed, c.by_shell), (ChangeKind::Modified, 1, 1, false));
+    assert_eq!(
+        (c.kind, c.added, c.removed, c.by_shell),
+        (ChangeKind::Modified, 1, 1, false)
+    );
+}
+
+/// The path held a file until the agent removed it, just now or in an earlier step.
+#[tokio::test(flavor = "multi_thread")]
+async fn write_below_a_deleted_file() {
+    let lab = Lab::new(&[("a", "0"), ("b", "0"), ("c", "0"), ("d", "0")]);
+    let one = lab
+        .step(&[], "rm a; echo x > new; echo x > t; mv t d; rm d")
+        .await;
+    let l = lab.begin(&[one]).await;
+    lab.sh(l, "rm b new; echo x > t; mv t c; rm c").await;
+    for p in ["a", "b", "c", "d", "new"] {
+        let r = lab.f().write(l, &format!("{p}/x/y"), b"1").await;
+        r.unwrap_or_else(|e| panic!("{p}: {e:#}"));
+    }
+    assert_eq!(
+        lab.sh(l, "cat a/x/y b/x/y c/x/y d/x/y new/x/y").await,
+        "11111"
+    );
+}
+
+/// Whatever comes of the write, the file the agent deleted must not come back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_below_a_deleted_file_does_not_bring_it_back() {
+    let lab = Lab::new(&[("a", "0")]);
+    let l = lab.begin(&[]).await;
+    lab.sh(l, "rm a").await;
+    let r = lab.f().write(l, "a/x", b"1").await;
+    assert_eq!(
+        lab.sh(l, "test -f a && echo back; true").await,
+        "",
+        "after {r:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -222,11 +302,19 @@ async fn commit_lists_exactly_what_changed() {
         ("new", Added, 1, 0, true),
         ("old", Deleted, 0, 1, true),
     ] {
-        let want = Change { path: p.into(), kind, added, removed, by_shell };
+        let want = Change {
+            path: p.into(),
+            kind,
+            added,
+            removed,
+            by_shell,
+        };
         assert_eq!(find(&c, p), Some(&want));
     }
     assert_eq!(find(&c, "link").map(|c| c.kind), Some(Modified));
-    let all = ["both", "d", "d/1", "d/2", "edit", "gone", "host", "link", "mode", "new", "old"];
+    let all = [
+        "both", "d", "d/1", "d/2", "edit", "gone", "host", "link", "mode", "new", "old",
+    ];
     assert_eq!(names(&c), all);
 }
 
@@ -249,7 +337,11 @@ async fn commit_leaves_out_git_and_ignored_files() {
     assert_eq!(names(&c), [".gitignore", "keep.log", "secret.env"]);
     // Still there for the next step.
     let n = lab.begin(&[l]).await;
-    assert_eq!(lab.sh(n, "cat target/o x.log sub/secret.env; git log --format=%s").await, "o\nl\ns\nx\n");
+    assert_eq!(
+        lab.sh(n, "cat target/o x.log sub/secret.env; git log --format=%s")
+            .await,
+        "o\nl\ns\nx\n"
+    );
     assert!(!lab.project.join(".git").exists());
 }
 
@@ -257,13 +349,19 @@ async fn commit_leaves_out_git_and_ignored_files() {
 async fn a_committed_layer_is_final() {
     let lab = Lab::new(&[("a", "0")]);
     let l = lab.step(&[], "printf 1 > a").await;
-    assert!(lab.f().write(l, "a", b"2").await.is_err(), "write after commit");
+    assert!(
+        lab.f().write(l, "a", b"2").await.is_err(),
+        "write after commit"
+    );
     let r = lab.exec(l, "printf 3 > a").await;
     assert!(r.is_err(), "exec after commit gave {r:?}");
     assert_eq!(lab.text(l, "a").await.as_deref(), Some("1"));
     assert!(lab.f().begin(l, &[]).await.is_err(), "id used twice");
     assert_eq!(lab.text(l, "a").await.as_deref(), Some("1"));
-    assert!(lab.f().begin(lab.id(), &[9999]).await.is_err(), "unknown parent");
+    assert!(
+        lab.f().begin(lab.id(), &[9999]).await.is_err(),
+        "unknown parent"
+    );
     assert!(lab.f().read(8888, "a").await.is_err(), "unknown layer");
     assert!(lab.f().commit(8888).await.is_err());
     assert!(lab.f().plan_apply(8888).await.is_err());
@@ -288,12 +386,29 @@ async fn abandon_leaves_no_trace() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn diff_of_one_layer_and_of_all() {
-    let lab = Lab::new(&[("a.txt", "one\ntwo\nthree\n"), ("gone.txt", "bye\n"), ("img", "\0\x01")]);
-    let a = lab.step(&[], "sed -i s/two/TWO/ a.txt; rm gone.txt; printf '\\0\\2' > img").await;
-    let b = lab.step(&[a], "echo four >> a.txt; mkdir n; echo new > n/f.txt").await;
+    let lab = Lab::new(&[
+        ("a.txt", "one\ntwo\nthree\n"),
+        ("gone.txt", "bye\n"),
+        ("img", "\0\x01"),
+    ]);
+    let a = lab
+        .step(
+            &[],
+            "sed -i s/two/TWO/ a.txt; rm gone.txt; printf '\\0\\2' > img",
+        )
+        .await;
+    let b = lab
+        .step(&[a], "echo four >> a.txt; mkdir n; echo new > n/f.txt")
+        .await;
     let one = lab.f().diff(b, false).await.unwrap();
-    assert!(one.contains("+four") && one.contains("+new") && one.contains("n/f.txt"), "{one}");
-    assert!(!one.contains("-two") && !one.contains("bye"), "holds the parent's changes: {one}");
+    assert!(
+        one.contains("+four") && one.contains("+new") && one.contains("n/f.txt"),
+        "{one}"
+    );
+    assert!(
+        !one.contains("-two") && !one.contains("bye"),
+        "holds the parent's changes: {one}"
+    );
     let whole = lab.f().diff(b, true).await.unwrap();
     for w in ["-two", "+TWO", "+four", "-bye", "+new", "img"] {
         assert!(whole.contains(w), "{w} not in {whole}");
@@ -304,7 +419,10 @@ async fn diff_of_one_layer_and_of_all() {
     put(&copy.path().join("gone.txt"), b"bye\n");
     let patch = lab.outside.join("p.diff");
     // The binary file cannot be patched from text.
-    let text: String = split_files(&whole).into_iter().filter(|s| !s.contains("img")).collect();
+    let text: String = split_files(&whole)
+        .into_iter()
+        .filter(|s| !s.contains("img"))
+        .collect();
     std::fs::write(&patch, &text).unwrap();
     let out = std::process::Command::new("git")
         .args(["apply", "-p1"])
@@ -314,9 +432,19 @@ async fn diff_of_one_layer_and_of_all() {
         .env("GIT_CEILING_DIRECTORIES", &lab.outside)
         .output()
         .unwrap();
-    assert!(out.status.success(), "{}\n{text}", String::from_utf8_lossy(&out.stderr));
-    assert_eq!(std::fs::read_to_string(copy.path().join("a.txt")).unwrap(), "one\nTWO\nthree\nfour\n");
-    assert_eq!(std::fs::read_to_string(copy.path().join("n/f.txt")).unwrap(), "new\n");
+    assert!(
+        out.status.success(),
+        "{}\n{text}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(copy.path().join("a.txt")).unwrap(),
+        "one\nTWO\nthree\nfour\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(copy.path().join("n/f.txt")).unwrap(),
+        "new\n"
+    );
     assert!(!copy.path().join("gone.txt").exists());
 }
 
@@ -330,11 +458,20 @@ async fn a_lone_carriage_return_does_not_end_a_line() {
     let c = lab.f().commit(l).await.unwrap();
     let count = |p| find(&c, p).map(|c| (c.added, c.removed));
     assert_eq!((count("a"), count("b")), (Some((1, 1)), Some((1, 0))));
+    let d = lab.f().diff(l, false).await.unwrap();
+    assert!(
+        d.contains("-x\ry\n+x\rz\n") && d.contains("+10%\r20%\r30%\n"),
+        "{d:?}"
+    );
 }
 
 /// Cuts a diff into one part per file.
 fn split_files(d: &str) -> Vec<String> {
-    let start = if d.contains("diff --git ") { "diff --git " } else { "--- " };
+    let start = if d.contains("diff --git ") {
+        "diff --git "
+    } else {
+        "--- "
+    };
     let mut out: Vec<String> = vec![];
     for l in d.split_inclusive('\n') {
         if l.starts_with(start) || out.is_empty() {
@@ -358,27 +495,52 @@ async fn odd_names_and_odd_files() {
     .await;
     let c = tokio::time::timeout(Duration::from_secs(20), lab.f().commit(l)).await;
     let c = c.expect("commit hangs").expect("commit");
-    assert!(c.iter().any(|c| c.path.to_string_lossy().starts_with("bad")), "{c:?}");
+    assert!(
+        c.iter()
+            .any(|c| c.path.to_string_lossy().starts_with("bad")),
+        "{c:?}"
+    );
     assert_eq!(lab.text(l, "hard").await, lab.text(l, "a").await);
-    assert!(find(&c, "locked").is_some(), "a mode change is a change: {c:?}");
+    assert!(
+        find(&c, "locked").is_some(),
+        "a mode change is a change: {c:?}"
+    );
     // Nothing of that stops the next step.
     let n = lab.begin(&[l]).await;
     lab.sh(n, "cat a; chmod 755 closed; cat closed/c").await;
     lab.f().commit(n).await.expect("commit on top");
-    tokio::time::timeout(Duration::from_secs(20), lab.f().diff(n, true)).await.unwrap().unwrap();
+    tokio::time::timeout(Duration::from_secs(20), lab.f().diff(n, true))
+        .await
+        .unwrap()
+        .unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn odd_project_names() {
-    for name in ["with space", "a:b", "a,b", "back\\slash", "ünï", "-dash", "q'u\"o", "100%"] {
+    for name in [
+        "with space",
+        "a:b",
+        "a,b",
+        "back\\slash",
+        "ünï",
+        "-dash",
+        "q'u\"o",
+        "100%",
+    ] {
         let lab = Lab::named(name, &[("a", "0")]);
         let l = lab.begin(&[]).await;
         lab.sh(l, "printf 1 > a").await;
-        lab.f().write(l, "b", b"2").await.unwrap_or_else(|e| panic!("{name}: {e:#}"));
+        lab.f()
+            .write(l, "b", b"2")
+            .await
+            .unwrap_or_else(|e| panic!("{name}: {e:#}"));
         assert_eq!(lab.f().commit(l).await.unwrap().len(), 2, "{name}");
         let n = lab.begin(&[l]).await;
         assert_eq!(lab.sh(n, "cat a b").await, "12", "{name}");
-        lab.f().apply(l).await.unwrap_or_else(|e| panic!("{name}: {e:#}"));
+        lab.f()
+            .apply(l)
+            .await
+            .unwrap_or_else(|e| panic!("{name}: {e:#}"));
         assert_eq!(lab.real("a").as_deref(), Some("1"), "{name}");
     }
 }
@@ -392,14 +554,29 @@ async fn eight_layers_at_once() {
             let l = lab.begin(&[]).await;
             for _ in 0..5 {
                 lab.sh(l, &format!("echo {i} >> n; sleep 0.05")).await;
-                lab.f().write(l, "w", i.to_string().as_bytes()).await.unwrap();
+                lab.f()
+                    .write(l, "w", i.to_string().as_bytes())
+                    .await
+                    .unwrap();
             }
             assert_eq!(lab.f().commit(l).await.unwrap().len(), 2);
-            assert_eq!(lab.text(l, "n").await.unwrap(), format!("0\n{}", format!("{i}\n").repeat(5)));
+            assert_eq!(
+                lab.text(l, "n").await.unwrap(),
+                format!("0\n{}", format!("{i}\n").repeat(5))
+            );
             assert_eq!(lab.text(l, "w").await.unwrap(), i.to_string());
         }
     };
-    tokio::join!(run(1), run(2), run(3), run(4), run(5), run(6), run(7), run(8));
+    tokio::join!(
+        run(1),
+        run(2),
+        run(3),
+        run(4),
+        run(5),
+        run(6),
+        run(7),
+        run(8)
+    );
     assert_eq!(lab.real("n").as_deref(), Some("0\n"));
 }
 
@@ -410,7 +587,10 @@ async fn a_long_session() {
     let mut chain = vec![];
     for i in 0..150 {
         let l = lab.begin(&chain).await;
-        lab.f().write(l, "n", i.to_string().as_bytes()).await.unwrap();
+        lab.f()
+            .write(l, "n", i.to_string().as_bytes())
+            .await
+            .unwrap();
         lab.f().write(l, &format!("f{i}"), b"x").await.unwrap();
         lab.f().commit(l).await.unwrap();
         chain.push(l);
@@ -418,6 +598,46 @@ async fn a_long_session() {
     let l = lab.begin(&chain).await;
     let out = lab.sh(l, "cat n; ls f* | wc -l").await;
     assert_eq!(out, "149150\n");
+}
+
+/// Old layers may be folded together at some length. That must not show.
+#[tokio::test(flavor = "multi_thread")]
+async fn deleted_files_stay_away_in_a_long_session() {
+    let lab = Lab::new(&[
+        ("base/a", "0"),
+        ("base/b", "0"),
+        ("plain/a", "0"),
+        ("plain/b", "0"),
+    ]);
+    let mut chain = vec![
+        lab.step(
+            &[],
+            "mkdir d; echo 1 > d/a; echo 1 > d/b; rm -r base; mkdir base; echo 1 > base/a",
+        )
+        .await,
+    ];
+    chain.push(lab.step(&chain, "rm d/a base/a plain/a").await);
+    for i in 0..70 {
+        let l = lab.begin(&chain).await;
+        lab.f()
+            .write(l, "n", i.to_string().as_bytes())
+            .await
+            .unwrap();
+        lab.f().commit(l).await.unwrap();
+        chain.push(l);
+        let l = lab.begin(&chain).await;
+        let r = lab
+            .exec(l, "ls d base plain; ls -l d base plain > /dev/null")
+            .await
+            .unwrap();
+        lab.f().abandon(l).await.unwrap();
+        assert_eq!(
+            r.output,
+            "base:\n\nd:\nb\n\nplain:\nb\n",
+            "after {} steps",
+            chain.len()
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -449,4 +669,53 @@ fn doctor_passes_here() {
     for (what, r) in rw_layers::doctor() {
         assert!(r.is_ok(), "{what}: {r:?}");
     }
+}
+
+/// The walls must not get in the way of ordinary work.
+#[tokio::test(flavor = "multi_thread")]
+async fn ordinary_tools_still_work() {
+    let lab = Lab::new(&[("a", "0\n")]);
+    let l = lab.begin(&[]).await;
+    let py = "python3 - <<'PY'
+import multiprocessing as m, socket, threading, tempfile, mmap, os, fcntl
+def f(x): return x * x
+print('pool', sum(m.get_context('fork').Pool(4).map(f, range(100))))
+for name in ('/tmp/s', '\\0inside'):
+    s = socket.socket(socket.AF_UNIX); s.bind(name); s.listen(); c = socket.socket(socket.AF_UNIX); c.connect(name)
+print('unix sockets')
+s = socket.socket(); s.bind(('127.0.0.1', 0)); s.listen(); c = socket.socket(); c.connect(s.getsockname())
+print('loopback')
+ts = [threading.Thread(target=lambda: None) for _ in range(200)]; [t.start() for t in ts]; [t.join() for t in ts]
+print('threads')
+f = open('mapped', 'wb+'); f.write(b'x' * 8192); f.flush(); m = mmap.mmap(f.fileno(), 0); m[0] = 65; m.flush(); fcntl.flock(f, fcntl.LOCK_EX)
+print('mmap')
+PY";
+    for (cmd, want) in [
+        (py, "pool 328350\nunix sockets\nloopback\nthreads\nmmap\n"),
+        (
+            "git init -q g && cd g && echo x > f && git add f && git -c user.name=t -c user.email=t@t commit -qm first && git stash list && git gc -q && git log --format=%s",
+            "first\n",
+        ),
+        ("mkfifo p; (echo through > p &) ; cat p; rm p", "through\n"),
+        ("sleep 5 & kill $!; wait $!; echo $?", "143\n"),
+        (
+            "ln a hard && mv hard moved && cat moved && head -c 200000000 /dev/zero > big && stat -c %s big && rm big",
+            "0\n200000000\n",
+        ),
+        (
+            "seq 100000 | sort -rn | head -1; printf '%s' $(seq 3 | xargs -P3 -I{} sh -c 'echo {}' | sort)",
+            "100000\n123",
+        ),
+        (
+            "printf 'int main(){return 0;}' > m.c; if command -v cc > /dev/null; then cc m.c -o m && ./m; fi; echo built",
+            "built\n",
+        ),
+    ] {
+        assert_eq!(lab.sh(l, cmd).await, want, "{cmd}");
+    }
+    let names = names(&lab.f().commit(l).await.unwrap());
+    assert!(
+        names.iter().any(|n| n == "mapped") && names.iter().any(|n| n == "moved"),
+        "{names:?}"
+    );
 }

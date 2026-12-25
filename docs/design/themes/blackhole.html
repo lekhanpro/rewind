@@ -1,0 +1,152 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>rewind</title><style>@import url('https://fonts.googleapis.com/css2?family=Julius+Sans+One&family=JetBrains+Mono:wght@400;500;700&display=block');html,body{margin:0;height:100%;overflow:hidden}canvas{display:block;width:100vw;height:100vh}</style></head><body><canvas id="c"></canvas><script>
+// Black hole. An original picture, computed: every ray of light is followed backwards from the eye through a Schwarzschild field,
+// to the hot disk, to the sky behind, or into the hole. Printed as halftone dots on a 200 by 100 grid. No image is embedded.
+// Studied, not copied: J.-P. Luminet's ink-dot plate of 1979, J. Schnittman's NASA visualisation (SVS 13326), James et al. 2015 (arXiv 1502.03808), Hubble's Einstein rings.
+// The idea of printing a scene as dots was learned from ascii.rest (MIT); scene and code are our own. Logo: Julius Sans One, Luciano Vergara (OFL).
+const cl=v=>v<0?0:v>1?1:v,sm=(a,b,v)=>{const k=cl((v-a)/(b-a));return k*k*(3-2*k)},mix=(a,b,k)=>a+(b-a)*k,S=Math.sin,C=Math.cos,PI=Math.PI,TAU=2*PI
+const hash=(x,y)=>{let h=Math.imul(x|0,374761393)+Math.imul(y|0,668265263);h=Math.imul(h^(h>>>13),1274126177);return((h^(h>>>16))>>>0)/4294967296}
+// smooth noise, periodic in x with period px
+const noise=(x,y,px)=>{const i=Math.floor(x),j=Math.floor(y),f=x-i,g=y-j,u=f*f*(3-2*f),v=g*g*(3-2*g),m=k=>((k%px)+px)%px,a=hash(m(i),j),b=hash(m(i+1),j),c=hash(m(i),j+1),d=hash(m(i+1),j+1);return a+(b-a)*u+(c-a)*v+(a-b-c+d)*u*v}
+const W=200,H=100,SS=3,N=W*H
+const Q=new URLSearchParams(location.search),LIGHT=Q.get('theme')=='light'
+// ---------------------------------------------------------------- palette: [colour, dot size 0..4]
+const TH=LIGHT?{page:'#f1e9d8',ground:'#efe6d3',ink:'#2a2018',dim:'#7a6a55',box:'#e7dcc5',acc:'#a3531a',logo:'#3a2a1c',body:'#d3b58b',dot:'#a3531a',
+  sky:[['#e2d5bc',1],['#d6c6a8',1],['#c9b592',2]],star:[['#b9a586',2],['#8d795f',3],['#4d3d2e',4]],
+  fire:[['#e0cda8',1],['#dcc49a',2],['#d2b07c',2],['#c89a5c',3],['#b98040',3],['#a4662c',4],['#8b4e20',4],['#6f3a19',4],['#532a15',4],['#392013',4],['#24150e',4]]}
+ :{page:'#050507',ground:'#050508',ink:'#f2e8d5',dim:'#857c70',box:'#100f12',acc:'#f0b45a',logo:'#f6e6c4',dot:'#f0b45a',
+  sky:[['#10131f',1],['#151a2a',1],['#1a2136',2],['#242d47',2],['#323d5b',2]],star:[['#4a5470',1],['#7c87a3',2],['#b9c1d2',2],['#fff6e4',3],['#ffffff',4]],ember:[['#26100e',1],['#3a1610',2],['#571f11',2],['#7a2f14',3],['#a04719',3],['#c56424',3],['#e08a3e',4],['#f0b46c',4]],
+  fire:[['#26130f',1],['#321810',2],['#4a2412',2],['#653415',2],['#824818',3],['#a05f1f',3],['#bd7829',3],['#d69238',3],['#e8ac4e',4],['#f3c46c',4],['#f9d791',4],['#fde7b8',4],['#fff3dc',4],['#fffcf6',4]]}
+// ---------------------------------------------------------------- time: forward, rest, back along the same path
+const LOOP=24
+const glide=u=>{const r=.32;u=cl(u);const v=1/(1-r),f=x=>v*(x/2-r/(2*PI)*S(PI*x/r));return u<r?f(u):u>1-r?1-f(1-u):v*(u-r/2)}
+const clock=t=>{t=((t%LOOP)+LOOP)%LOOP;return t<.6?0:t<12?glide((t-.6)/11.4):t<13.4?1:t<23.4?1-glide((t-13.4)/10):0}
+// ---------------------------------------------------------------- the camera and the field; the mass of the hole is 1
+// the size and place of the hole are chosen so that the ring of light meets the grid squarely at its four ends
+const P={D:70,el:5*PI/180,roll:-6*PI/180,cx:100,cy:51,M:5.12,rin:6,rout:32,dop:1.7,ring:1,cool:.80}
+const CZ=S(P.el),CX=C(P.el)
+// one ray, by its impact parameter: u=1/r as a function of the angle swept around the hole, u''=3u^2-u
+const hitC=[],hitR=[],hitP=[],hitW=[],hitB=[],skyV=new Float32Array(N*3),skyN=new Float32Array(N),veil=new Float32Array(N),ringH=new Float32Array(N),body=new Float32Array(N),disc=new Uint8Array(N),gsum=new Float32Array(N),gwt=new Float32Array(N)
+const flux=r=>1.06*Math.pow(6/r,.86)*sm(P.rin*.985,P.rin*1.10,r)*sm(P.rout,P.rout*.52,r)
+// every cell is sampled 3 by 3; cells on the thin ring of light around the shadow, 9 by 9
+const NA=180,RW=new Float32Array(NA),RG=new Float32Array(NA)
+const TW=1024,TR=512,L0=Math.log(5),L1=Math.log(48),RQ=new Float32Array(81)
+const trace=()=>{const cr=C(P.roll),sr=S(P.roll),u0=1/P.D,h=.06,RC=P.D*Math.tan(Math.asin(Math.sqrt(27*(1-2/P.D))/P.D))
+ for(let j=0;j<N;j++){const y=j/W|0,x=j%W,ds=Math.hypot(x+.5-P.cx,y+.5-P.cy)/P.M-RC,ss=Math.abs(ds)<.35?9:SS,n=ss*ss
+ const h0=hitR.length,Lr=RQ.fill(0);for(let q=0;q<n;q++){const X0=(x+(q%ss+.5)/ss-P.cx)/P.M,Y0=-(y+((q/ss|0)+.5)/ss-P.cy)/P.M,X=X0*cr+Y0*sr,Y=-X0*sr+Y0*cr
+  const rho=Math.hypot(X,Y)+1e-6,al=Math.atan(rho/P.D),b=P.D*S(al)/Math.sqrt(1-2/P.D)
+  const ex=X/rho,ey=Y/rho,ez=ey*CX,exx=-ey*CZ,eyy=ex // the direction across the line of sight; the camera looks from (CX,0,CZ)
+  let u=u0,ord=0,v=Math.sqrt(Math.max(0,1/(b*b)-u*u*(1-2*u))),f=0,T=1,fc=Math.atan2(-CZ,ez);if(fc<=0)fc+=PI
+  const lz=b*CX*eyy // the turning of the light about the axis of the disk
+  let end=0
+  for(let k=0;k<420;k++){const a1=3*u*u-u,u2=u+h/2*v,v2=v+h/2*a1,a2=3*u2*u2-u2,u3=u+h/2*v2,v3=v+h/2*a2,a3=3*u3*u3-u3,u4=u+h*v3,v4=v+h*a3,a4=3*u4*u4-u4
+   const nu=u+h/6*(v+2*v2+2*v3+v4),nv=v+h/6*(a1+2*a2+2*a3+a4),e=nu<=0?h*u/(u-nu):h
+   if(fc<=f+e){const r=1/(u+(nu-u)*(fc-f)/h);if(r>P.rin*.98&&r<P.rout){const om=Math.pow(r,-1.5),g=Math.sqrt(1-3/r)/(1+om*lz),px=r*(CX*C(fc)+exx*S(fc)),py=r*eyy*S(fc)
+      const w=flux(r)*Math.pow(g,P.dop)*T/n,op=.93*sm(P.rout,P.rout*.6,r)*sm(P.rin*.98,P.rin*1.08,r)
+      if(fc>4.3){const a=((Math.atan2(Y0,X0)/TAU+1)*NA|0)%NA;RW[a]+=w;RG[a]+=w*g}else{if(!ord)Lr[q]=r;hitC.push(j);hitR.push(r);hitB.push(ord?-1:q);hitP.push(Math.atan2(py,px));hitW.push(w);T*=1-op}
+      gsum[j]+=w*g;gwt[j]+=w}
+     fc+=PI;ord++}
+   f+=e;if(nu<=0){end=1;break}if(nu>.5)break;u=nu;v=nv}
+  if(!end)body[j]+=T/n
+  else{skyV[j*3]+=CX*C(f)+exx*S(f);skyV[j*3+1]+=eyy*S(f);skyV[j*3+2]+=CZ*C(f)+ez*S(f);skyN[j]+=1/n;veil[j]+=T/n}}
+ for(let k=h0;k<hitB.length;k++){const q=hitB[k];if(q<0){hitB[k]=0;continue}const o=q+ss<n?q+ss:q-ss,b=Lr[o]?Math.abs(Math.log(Lr[o]/hitR[k]))*TR/(L1-L0)/2:0;hitB[k]=b<3?0:b<6?1:b<12?2:3}}
+ for(let j=0;j<N;j++){const l=Math.hypot(skyV[j*3],skyV[j*3+1],skyV[j*3+2])||1;skyV[j*3]/=l;skyV[j*3+1]/=l;skyV[j*3+2]/=l;}
+ mkRing(RC*P.M)
+ blur(gsum,1);blur(gwt,1);for(let j=0;j<N;j++)gsum[j]=gwt[j]>1e-4?gsum[j]/gwt[j]:1}
+// the ring of light: brightness by angle from the traced rays, drawn as one even circle whose light is shared between neighbouring cells
+const mkRing=RR=>{const TT=body.map((v,j)=>v+veil[j]);blur(TT,2)
+ for(const A of[RW,RG])for(let k=0;k<3;k++){const B=A.slice(),r=4;for(let i=0;i<NA;i++){let s=0;for(let d=-r;d<=r;d++)s+=B[(i+d+NA)%NA];A[i]=s/(2*r+1)}}
+ let top=0;for(let i=0;i<NA;i++)top=Math.max(top,RW[i])
+ for(let j=0;j<N;j++){const x=j%W+.5-P.cx,y=P.cy-(j/W|0)-.5,D=Math.hypot(x,y)-RR-.25,d=Math.abs(D);disc[j]=D<.3?1:0;if(d>1.3)continue
+  const a=(Math.atan2(y,x)/TAU+1)*NA-.5,i=Math.floor(a),f=a-i,q=A=>A[i%NA]*(1-f)+A[(i+1)%NA]*f,w=q(RW),g=q(RG)/(w||1),c=cl(1.16-d);if(c<.25)continue
+  const e=P.ring*1.15*Math.pow(g,1.3)*Math.max(LIGHT?.45:0,sm(.05,.42,w/top))*Math.pow(c,1.25)*Math.max(LIGHT&&y<-6?.55:0,sm(.25,.85,body[j]+veil[j])*sm(.30,.92,TT[j]));ringH[j]=e;gsum[j]+=e*g;gwt[j]+=e}}
+// ---------------------------------------------------------------- the disk: streaks drawn out along the orbits
+// four copies, each softer across the orbits: where the disk is seen nearly edge on, one dot covers many streaks and must show their average
+const TEX=new Float32Array(TW*TR*4)
+const mkTex=()=>{for(let i=0;i<TR;i++)for(let k=0;k<TW;k++){const a=k/TW,r=i/TR
+  const f=.18*noise(a*2,r*30,2)+.28*noise(a*4,r*74+40,4)+.30*noise(a*8,r*132+90,8)+.24*noise(a*18,r*210+200,18),big=noise(a*3,r*8+7,3),fil=1-Math.abs(noise(a*3,r*96+400,3)*2-1),fi2=1-Math.abs(noise(a*2,r*60+600,2)*2-1)
+  TEX[i*TW+k]=(.20+1.15*sm(.33,.70,f)+1.1*Math.pow(fil,10)*sm(.3,.7,big))*(1-.72*Math.pow(fi2,7))*(.55+.85*sm(.2,.8,big))*(.52+.96*sm(.22,.78,.6*noise(a*26,r*44+700,26)+.4*noise(a*52,r*90+800,52)))}
+ for(let m=1;m<4;m++){const R=[0,4,9,16][m],o=m*TW*TR;for(let k=0;k<TW;k++){let s=0;const at=i=>TEX[Math.max(0,Math.min(TR-1,i))*TW+k];for(let i=-R;i<=R;i++)s+=at(i);for(let i=0;i<TR;i++){TEX[o+i*TW+k]=s/(2*R+1);s+=at(i+R+1)-at(i-R)}}}}
+const tex=(lr,ph,m)=>{let y=(lr-L0)/(L1-L0)*TR;y=y<0?0:y>TR-2?TR-2:y;let x=ph/TAU*TW;x-=Math.floor(x/TW)*TW;const i=y|0,k=x|0,f=y-i,g=x-k,k1=(k+1)&(TW-1),a=(m*TR+i)*TW,b=a+TW
+ return(TEX[a+(k&(TW-1))]*(1-g)+TEX[a+k1]*g)*(1-f)+(TEX[b+(k&(TW-1))]*(1-g)+TEX[b+k1]*g)*f}
+// ---------------------------------------------------------------- picture
+const BAY=[0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5].map(v=>(v+.5)/16-.5)
+const heat=new Float32Array(N),glow=new Float32Array(N),tmp=new Float32Array(N),star=new Float32Array(N),dust=new Float32Array(N)
+let HB,HC,HR,HP,HW,HL
+const blur=(a,r)=>{for(let k=0;k<2;k++){for(let y=0;y<H;y++){let s=0;for(let d=-r;d<=r;d++)s+=a[y*W+Math.max(0,Math.min(W-1,d))];for(let x=0;x<W;x++){tmp[y*W+x]=s/(2*r+1);s+=a[y*W+Math.min(W-1,x+r+1)]-a[y*W+Math.max(0,x-r)]}}
+ for(let x=0;x<W;x++){let s=0;for(let d=-r;d<=r;d++)s+=tmp[Math.max(0,Math.min(H-1,d))*W+x];for(let y=0;y<H;y++){a[y*W+x]=s/(2*r+1);s+=tmp[Math.min(H-1,y+r+1)*W+x]-tmp[Math.max(0,y-r)*W+x]}}}}
+// sky: a band of far starlight and dust, seen through the lens
+const SKW=512,SKH=256,SKY=new Float32Array(SKW*SKH)
+const mkSky=()=>{for(let y=0;y<SKH;y++)for(let x=0;x<SKW;x++){const a=x/SKW,lat=(y/SKH-.5)*PI,w=lat+.16*(noise(a*8,3,8)-.5);const f=.55*noise(a*14,y*.055,14)+.30*noise(a*34,y*.12+50,34)+.15*noise(a*80,y*.28+90,80)
+  const band=Math.exp(-((w/.30)**2)),rift=sm(.10,.0,Math.abs(w+.05*(noise(a*30,9,30)-.5)))*sm(.35,.65,noise(a*20,y*.14+20,20));SKY[y*SKW+x]=band*(.35+.75*sm(.25,.8,f))*(1-.6*rift)+.12*f}}
+const yaw=p=>.10-.24*p
+// stars: for each, the table gives the impact parameter whose ray, bent by the hole, ends on the star
+const NB=1600,bA=new Float32Array(NB),bX=new Float32Array(NB) // swept angle -> place on the screen, in units of M
+const mkLens=()=>{let m=0;const R=[];for(let i=0;i<NB;i+=2){const rho=5.05+Math.pow(i/(NB-1),2.2)*24,al=Math.atan(rho/P.D),b=P.D*S(al)/Math.sqrt(1-2/P.D);let u=1/P.D,q=1/(b*b)-u*u*(1-2*u),v=Math.sqrt(q),f=0,h=.02,ok=0
+  for(let k=0;k<900;k++){const a1=3*u*u-u,u2=u+h/2*v,v2=v+h/2*a1,a2=3*u2*u2-u2,u3=u+h/2*v2,v3=v+h/2*a2,a3=3*u3*u3-u3,u4=u+h*v3,v4=v+h*a3,a4=3*u4*u4-u4,nu=u+h/6*(v+2*v2+2*v3+v4);if(nu<=0){f+=h*u/(u-nu);ok=1;break}if(nu>.5)break;v+=h/6*(a1+2*a2+2*a3+a4);u=nu;f+=h}
+  if(ok)R.push([f,rho])}return R}
+// one table, even in the angle: place on the screen for a star at that angle from the point behind the eye
+const LN=1400,LT=new Float32Array(LN+2);let F0=0,FK=1
+const mkTable=()=>{const L=mkLens(),m=L.length;F0=L[m-1][0];FK=LN/(L[0][0]-F0);let b=m-1;for(let i=0;i<=LN;i++){const f=F0+i/FK;while(b>1&&L[b-1][0]<f)b--;const A=L[b-1],B=L[b];LT[i]=A[1]+(B[1]-A[1])*cl((f-A[0])/((B[0]-A[0])||1))}LT[LN+1]=LT[LN]}
+const onScreen=f=>{const q=(f-F0)*FK;if(q<0||q>=LN)return -1;const i=q|0;return LT[i]+(LT[i+1]-LT[i])*(q-i)}
+let STARS=[]
+const spot=(st,cw,sw,k)=>{const x=st[0]*cw-st[1]*sw,y=st[0]*sw+st[1]*cw,z=st[2],co=x*CX+z*CZ,ey=-x*CZ+z*CX,si=Math.hypot(y,ey)+1e-9,th=Math.atan2(si,co),f=k?TAU-th:th,sg=k?-1:1,rho=onScreen(f);if(rho<0)return 0
+ const a=onScreen(f-.006),b=onScreen(f+.006);if(a<0||b<0)return 0;const s=Math.max(.004,Math.abs(S(f))),F=st[3]*Math.pow(Math.min(3,rho/P.D*Math.abs(a-b)/P.D/.012/s),.55);if(F<.36)return 0
+ return[sg*y/si,sg*ey/si,rho,F,Math.min(3,rho/P.D/Math.max(.02,s)*.62)]}
+const mkStars=()=>{for(let i=0;i<30000;i++){const z=hash(i,11)*2-1,a=hash(i,23)*TAU,s=Math.sqrt(1-z*z),st=[s*C(a),s*S(a),z,Math.pow(hash(i,37)+.003,-.55),0];let use=0;for(let k=0;k<2;k++)for(let q=0;q<7&&!use;q++){const w=yaw(q/6),o=spot(st,C(w),S(w),k);if(o&&Math.abs(o[0]*o[2]*P.M)<112&&Math.abs(o[1]*o[2]*P.M)<75)use=1}if(use)STARS.push(st)}}
+const drawStars=p=>{star.fill(0);const cr=C(P.roll),sr=S(P.roll),w=yaw(p),cw=C(w),sw=S(w)
+ for(const st of STARS)for(let k=0;k<2;k++){const o=spot(st,cw,sw,k);if(!o)continue;const[ux,uy,rho,F,len]=o,n=len>1.8?3:1,A0=Math.min(1.5,Math.pow(F-.36,1.25)*.62+.10)/(n>1?1.25:1)
+  for(let q=0;q<n;q++){const m=q-(n-1)/2,A=m?A0*.42:A0,d=m*.9/P.M,X=ux*rho-uy*d,Y=uy*rho+ux*d,sx=(X*cr-Y*sr)*P.M+P.cx-.5,sy=-(X*sr+Y*cr)*P.M+P.cy-.5,i=Math.floor(sx),j=Math.floor(sy);if(i<0||j<0||i>W-2||j>H-2)continue
+   const u=sm(.30,.70,sx-i),v=sm(.30,.70,sy-j),c=j*W+i;star[c]+=A*(1-u)*(1-v);star[c+1]+=A*u*(1-v);star[c+W]+=A*(1-u)*v;star[c+W+1]+=A*u*v}}}
+const TURN=62,FALL=.0032 // how far time runs; how fast the gas falls in
+const render=t=>{const p=clock(t),tau=TURN*p
+ heat.set(ringH);const kk=(1-Math.exp(-1.5*FALL*tau))/(1.5*FALL)+95,dl=FALL*tau
+ for(let i=0;i<HC.length;i++)heat[HC[i]]+=HW[i]*tex(HL[i]+dl,HP[i]-HR[i]*kk,HB[i])
+ for(let j=0;j<3*W;j++)heat[j]*=[.30,.55,.85][j/W|0] // the arch never touches the frame
+ for(let j=0;j<N;j++)glow[j]=Math.min(1.6,heat[j]);blur(glow,4)
+ drawStars(p)
+ const w=yaw(p)
+ for(let j=0;j<N;j++){if(skyN[j]<.01){dust[j]=0;continue}const x=skyV[j*3],y=skyV[j*3+1],z=skyV[j*3+2],a=Math.atan2(y,x)-w
+  const X=C(a)*Math.sqrt(1-z*z),Y=S(a)*Math.sqrt(1-z*z),z2=z*.80+Y*.60,y2=-z*.60+Y*.80 // the band lies aslant
+  let u=(Math.atan2(y2,X)/TAU+1)*SKW,v=(Math.asin(Math.max(-1,Math.min(1,z2)))/PI+.5)*(SKH-1);const i=u|0,k=v|0,f=u-i,g=v-k,q=(a,b)=>SKY[Math.min(SKH-1,b)*SKW+a%SKW]
+  dust[j]=mix(mix(q(i,k),q(i+1,k),f),mix(q(i,k+1),q(i+1,k+1),f),g)}}
+const cv=document.getElementById('c'),g=cv.getContext('2d')
+const R5=[0,.17,.27,.37,.485]
+let LOGO=[],LW=0
+// the letters are spaced by eye; each is nudged by less than a dot until its stems sit cleanly on the grid
+const LS=5 // how much weight is added to the thin letters, in px
+const mkLogo=()=>{const o=document.createElement('canvas');o.width=400;o.height=300;const q=o.getContext('2d',{willReadFrequently:true}),K=4,P=2.6,F='"Julius Sans One"',CAP=22;q.font='200px '+F;const sz=200*(CAP*P-.4-LS)*K/q.measureText('E').actualBoundingBoxAscent;q.font=sz+'px '+F;q.fillStyle=q.strokeStyle='#fff';q.lineWidth=LS*K;q.lineJoin='miter'
+ const gap=[0,5,5,5,6,6];let X0=0;[...'REWIND'].forEach((c,i)=>{const m=q.measureText(c),w=(m.actualBoundingBoxLeft+m.actualBoundingBoxRight)/K,n=Math.ceil(w/P)+2;let best=null,bs=-1
+  for(let o=0;o<9;o++){q.clearRect(0,0,400,300);const gx=20+m.actualBoundingBoxLeft+o/9*P*K;q.fillText(c,gx,262-LS/2*K);q.strokeText(c,gx,262-LS/2*K);const D=q.getImageData(0,0,400,300).data,A=[];let sc=0
+   for(let y=-CAP-1;y<1;y++)for(let x=0;x<n;x++){let s=0;for(let v=0;v<5;v++)for(let u=0;u<5;u++){const X=Math.round(20+(x*P+u*P/5+.26)*K),Y=Math.round(262+(y*P+v*P/5+.26)*K);if(X<400&&Y>=0&&Y<300)s+=D[(Y*400+X)*4+3]/255}s/=25;sc+=(s-.5)**2;if(s>.27&&y<0&&y>=-CAP)A.push(x,y,s)}
+   if(sc>bs){bs=sc;best=A}}
+  let l=99,r=0;for(let k=0;k<best.length;k+=3){l=Math.min(l,best[k]);r=Math.max(r,best[k])}X0+=gap[i];
+  for(let k=0;k<best.length;k+=3)LOGO.push((X0+best[k]-l+.5)*P,(best[k+1]+.5)*P,Math.min(1.3,Math.max(1.1,1.5*Math.sqrt(best[k+2]))));X0+=r-l+1});LW=X0*P}
+const RGB={},rgb=h=>RGB[h]||(RGB[h]=[1,3,5].map(i=>parseInt(h.slice(i,i+2),16)))
+let IMG=null
+const draw=t=>{const VW=innerWidth,VH=innerHeight,DPR=Math.max(1,devicePixelRatio||1),K=Math.min(VW/1536,VH/864);if(cv.width!=Math.round(VW*DPR)||cv.height!=Math.round(VH*DPR)){cv.width=Math.round(VW*DPR);cv.height=Math.round(VH*DPR)}
+ g.setTransform(DPR,0,0,DPR,0,0);g.fillStyle=TH.page;g.fillRect(0,0,VW,VH);g.translate((VW-1536*K)/2,(VH-864*K)/2);g.scale(K,K)
+ const PX=268,PY=140,P=5,PW=1000,PH=500
+ g.globalAlpha=1;g.fillStyle=TH.logo;{const ox=768-LW/2;for(let i=0;i<LOGO.length;i+=3){const a=cl((t-.55*LOGO[i]/LW)/.4);if(a<=0)continue;g.globalAlpha=a;g.beginPath();g.arc(ox+LOGO[i],112+LOGO[i+1],LOGO[i+2],0,6.2832);g.fill()}g.globalAlpha=1}
+ render(t)
+ const Z=K*DPR,bx=Math.round(((VW-1536*K)/2+PX*K)*DPR),by=Math.round(((VH-864*K)/2+PY*K)*DPR),bw=Math.round(PW*Z),bh=Math.round(PH*Z),cw=bw/W,ch=bh/H
+ if(!IMG||IMG.width!=bw||IMG.height!=bh)IMG=g.createImageData(bw,bh)
+ const px=new Uint32Array(IMG.data.buffer),D=IMG.data,GR=rgb(TH.ground);px.fill(255<<24|GR[2]<<16|GR[1]<<8|GR[0]);const used=new Set()
+ // one round dot, its edge softened by how much of each pixel it covers
+ const put=(c,x,y,r)=>{const q=rgb(c);used.add(c);const X=(x+.5)*cw,Y=(y+.5)*ch;r*=cw;const x0=Math.max(0,Math.floor(X-r-.5)),x1=Math.min(bw-1,Math.floor(X+r+.5)),y0=Math.max(0,Math.floor(Y-r-.5)),y1=Math.min(bh-1,Math.floor(Y+r+.5))
+  for(let j=y0;j<=y1;j++)for(let i=x0;i<=x1;i++){const u=i+.5-X,v=j+.5-Y,a=r+.5-Math.sqrt(u*u+v*v);if(a<=0)continue;const k=(j*bw+i)*4;if(a>=1){D[k]=q[0];D[k+1]=q[1];D[k+2]=q[2]}else{D[k]+=(q[0]-D[k])*a;D[k+1]+=(q[1]-D[k+1])*a;D[k+2]+=(q[2]-D[k+2])*a}}}
+ for(let y=0;y<H;y++)for(let x=0;x<W;x++){const j=y*W+x,b=BAY[(y&3)*4+(x&3)];let R,l
+  const h=heat[j]+.16*glow[j]*skyN[j],f=1-Math.exp(-1.75*h)
+  if(f>.055+.03*b){R=gsum[j]+.13*BAY[((y+2)&3)*4+((x+1)&3)]<P.cool?TH.ember:TH.fire;l=(f-.05)*1.08}
+  else if(veil[j]>.4){const s=star[j]*veil[j];if(s>.16){R=TH.star;l=Math.min(1,(s-.16)*.86);const e=R[Math.max(0,Math.min(R.length-1,Math.round(l*(R.length-1))))];put(e[0],x,y,R5[e[1]]);continue}R=TH.sky;l=dust[j]*.75*veil[j]}
+  else{if(TH.body&&disc[j])put(TH.body,x,y,R5[4]);continue}
+  const n=R.length,q=Math.max(0,Math.min(n-1,Math.round(l*(n-1)+b*.75))),e=R[q];if(TH.body&&disc[j]&&(R==TH.sky||q<3||l*(n-1)<2.6))put(TH.body,x,y,R5[4]);else put(e[0],x,y,R5[e[1]])}
+ g.putImageData(IMG,bx,by);window.tones=used.size
+ const F=(w,c,a='left')=>{g.font=w+' 15px "JetBrains Mono",monospace';g.fillStyle=c;g.textAlign=a;g.textBaseline='alphabetic'},R=PX+PW,BY=658
+ g.fillStyle=TH.box;g.fillRect(PX,BY,PW,88);if(t%1.1<.6){g.fillStyle=TH.dot;g.fillRect(PX+20,BY+20,9,19)}
+ F(400,TH.dim);g.fillText('What should we change?',PX+38,BY+35);F(700,TH.acc);g.fillText('Build',PX+20,BY+67);F(400,TH.ink);g.fillText('claude-opus-5-6',PX+83,BY+67);F(400,TH.dim,'right');g.fillText('tab modes   / commands   @ files',R-20,BY+67)
+ F(400,TH.dim);g.fillText('~/Projects/cart',PX,776);F(400,TH.dim,'right');g.fillText('0.1.0',R,776)}
+Promise.all(['60px "Julius Sans One"','400 15px "JetBrains Mono"','700 15px "JetBrains Mono"'].map(f=>document.fonts.load(f,'REWIND'))).catch(()=>0).then(()=>{const a0=performance.now();mkLogo();trace();mkTex();mkSky();mkTable();mkStars()
+ HC=Int32Array.from(hitC);HB=Uint8Array.from(hitB);HP=Float32Array.from(hitP);HW=Float32Array.from(hitW);HL=Float32Array.from(hitR,Math.log);HR=Float32Array.from(hitR,r=>Math.pow(r,-1.5));window.boot=performance.now()-a0;
+ window.ms=()=>{const a=performance.now();for(let i=0;i<20;i++)draw(i*1.2);return(performance.now()-a)/20}
+ window.shot=draw;if(Q.get('t')!==null){draw(+Q.get('t'));return}const t0=performance.now(),loop=()=>{draw((performance.now()-t0)/1000);setTimeout(()=>requestAnimationFrame(loop),20)};loop()})
+</script></body></html>

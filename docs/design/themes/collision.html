@@ -1,0 +1,169 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>rewind</title><style>@import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&display=block');html,body{margin:0;height:100%;overflow:hidden}canvas{display:block;width:100vw;height:100vh}</style></head><body><canvas id="c"></canvas><script>
+// Milky Way and Andromeda, an original scene: a restricted N-body simulation computed at load, printed as halftone dots on a 200 by 100 grid.
+// Two rigid halos on a decaying orbit; every star is a test particle that feels both (the other galaxy a little more softly, so the near edges bridge instead of tearing). No picture is embedded and none was traced.
+// Looked at while drawing, nothing copied: M31 (NASA/JPL-Caltech, WISE and GALEX), M51, M81, Arp 273, NGC 4676, the Antennae, NGC 2207, UGC 10214 (NASA, ESA, STScI),
+// and the simulation of our own future (NASA, ESA, G. Besla, R. van der Marel, F. Summers). The idea of printing a scene as dots was learned from ascii.rest (MIT). Logo: drawn here, no font.
+const cl=v=>v<0?0:v>1?1:v,sm=(a,b,v)=>{const k=cl((v-a)/(b-a));return k*k*(3-2*k)},mix=(a,b,k)=>a+(b-a)*k,S=Math.sin,C=Math.cos,PI=Math.PI,E=Math.exp
+const hash=(x,y)=>{let h=Math.imul(x|0,374761393)+Math.imul(y|0,668265263);h=Math.imul(h^(h>>>13),1274126177);return((h^(h>>>16))>>>0)/4294967296}
+const noise=(x,y)=>{const i=Math.floor(x),j=Math.floor(y),f=x-i,g=y-j,u=f*f*(3-2*f),v=g*g*(3-2*g),a=hash(i,j),b=hash(i+1,j),c=hash(i,j+1),d=hash(i+1,j+1);return a+(b-a)*u+(c-a)*v+(a-b-c+d)*u*v}
+const W=200,H=100,N=W*H
+const Q=new URLSearchParams(location.search),LIGHT=Q.get('theme')=='light'
+// ---------------------------------------------------------------- palette: ramps of printed tones, faint to bright: [colour, dot size 0..4]
+const TH=LIGHT?{page:'#f3eee1',ground:'#efe8d6',ink:'#1b2140',dim:'#6c6878',box:'#e7dfcc',acc:'#a8341f',logo:'#232a5c',dot:'#c04a26',
+  sky:[['#d9d0c0',1],['#d9d0c0',2],['#c4bdbb',2]],
+  cool:[['#bdbfce',2],['#a3aecd',3],['#8b9ac6',3],['#7187bd',3],['#5069ad',4],['#2f4291',4],['#1a2158',4]],
+  mid:[['#ccbdb8',2],['#bda9b0',3],['#a78fa8',3],['#8f759b',3],['#745684',4],['#533766',4],['#2e1c44',4]],
+  warm:[['#d8bf9f',2],['#d4ab7c',3],['#cb8f58',3],['#c1743a',3],['#a95222',4],['#81331a',4],['#481711',4]],
+  rose:[['#dd8f92',3],['#cf5b6c',4],['#a92c4a',4]],dust:[['#dccbb0',2],['#e6d8bf',2]]}
+ :{page:'#070812',ground:'#0a0c1b',ink:'#ebeaf4',dim:'#7f819c',box:'#10132a',acc:'#ffb765',logo:'#e9ecff',dot:'#ffb45e',
+  sky:[['#181c38',1],['#181c38',2],['#222850',2]],
+  cool:[['#263063',2],['#304182',3],['#3f5cae',3],['#5a82d2',3],['#83abec',4],['#b4d2fb',4],['#e8f4ff',4]],
+  mid:[['#332c55',2],['#4d4175',3],['#71609a',3],['#9a87bb',3],['#c3b2d6',4],['#e6daea',4],['#fdf6f6',4]],
+  warm:[['#3f2a3a',2],['#6b4243',3],['#9c6246',3],['#cf8a4e',4],['#f2b563',4],['#ffd891',4],['#fff3d2',4]],
+  rose:[['#9c3f68',3],['#e0638c',4],['#ffa9bd',4]],dust:[['#2a1a26',2],['#3f2628',2]]}
+// ---------------------------------------------------------------- time
+// The phase runs 0 (both spirals whole) to PEND (joined by a bridge, each with its great tail). PACE is how much the picture changes per unit of phase,
+// measured on the printed dots; the clock divides by it, so the whole passage flows at one even speed, and time runs back exactly as it came.
+const LOOP=30,PEND=.64,PACE=[935,1050,1170,1030,950,890,820,740,645],WAY=new Float32Array(257)
+for(let i=1;i<257;i++){const u=(i-.5)/32,k=Math.min(7,u|0);WAY[i]=WAY[i-1]+mix(PACE[k],PACE[k+1],u-k)}
+const even=u=>{const a=cl(u)*WAY[256];let i=1;while(i<256&&WAY[i]<a)i++;return PEND*(i-1+(a-WAY[i-1])/(WAY[i]-WAY[i-1]))/256}
+const glide=u=>{const r=.24;u=cl(u);const v=1/(1-r),f=x=>v*(x/2-r/(2*PI)*S(PI*x/r));return u<r?f(u):u>1-r?1-f(1-u):v*(u-r/2)}
+const clock=t=>{t=((t%LOOP)+LOOP)%LOOP;return even(t<15?glide((t-.6)/13.6):glide((29.4-t)/13.6))}
+// ---------------------------------------------------------------- the two halos: rotation curves rise inside A and stay flat to B
+const A2=12*12,XA2=18*18,GM1=40,GM2=46,ETA=.01,B2=40*40,AA2=20*20,RC2=45*45
+const TEND=284*PEND,KEYS=84,SUB=3,DT=TEND/((KEYS-1)*SUB)
+const PX_=new Float32Array(KEYS*4) // x1 y1 x2 y2 of the two cores at each key
+const START=[[46,58],[156,36]],CAM=[[0,0,0,1],[.33,0,1,.95],[.50,-4,4,.89],[.64,-8,1,.85]] // camera: phase, shift x, shift y, zoom
+const GAL=[
+ {n:38000,R:47,inc:.60,pa:-.35,gm:GM1,seed:1},
+ {n:38000,R:48,inc:1.17,pa:-.72,gm:GM2,seed:2}]
+// ---------------------------------------------------------------- the opening portrait: light of the disc at radius r (0..1) and angle th
+const arms=[
+ // Milky Way: a bar and two great arms with two lighter ones between
+ {bar:.17,barA:.5,pitch:.27,r0:.17,n:[[0,1,.055],[PI,1,.055],[PI*.5+.25,.55,.045],[PI*1.5+.1,.5,.045]],h:.30},
+ // Andromeda: tight arms that almost close into rings
+ {bar:.0,barA:0,pitch:.30,r0:.13,n:[[.2,1,.052],[PI+.45,.80,.044],[PI*1.5+.3,.42,.034]],h:.32}]
+const KN=[[],[]]
+arms.forEach((a,g)=>{for(const[o,w]of a.n)for(let k=0;k<26;k++){const r=.24+.70*Math.pow(hash(k,g*50+o*9),.8);if(hash(k*3+1,g*7+o*5)>w)continue
+ const th=o+Math.log(r/a.r0)/Math.tan(a.pitch)+(hash(k,g+90+o)-.5)*.10;KN[g].push([r*C(th),r*S(th),.016+.016*hash(k+5,o*8),.6+.6*hash(k,o+3)])}})
+const paint=(g,r,th,out)=>{const a=arms[g],lr=Math.log(Math.max(r,.02)/a.r0)/Math.tan(a.pitch),X=r*C(th),Y=r*S(th)
+ // flocculent texture, stretched along the arms
+ const ph=th-lr,wx=C(ph),wy=S(ph),f1=noise(wx*3.2+r*9+g*30,wy*3.2+20),f2=noise(wx*7+r*22+40,wy*7+r*3+g*9),f3=noise(X*26+90,Y*26+g*50),fl=.45*f1+.33*f2+.22*f3
+ let arm=0,ridge=0,dust=0
+ for(const[o,w,wd]of a.n){let d=ph-o+(f1-.5)*.35;d-=2*PI*Math.round(d/(2*PI));const x=d*r*S(a.pitch) // distance across the arm; positive is the trailing, outer side
+  const ww=wd*(.7+.9*r),fade=w*sm(a.r0*.75,a.r0*1.35,r)
+  arm+=fade*E(-(x*x)/(ww*ww*3.2));ridge+=fade*E(-(x*x)/(ww*ww*(x>0?1.1:.34)))*(.45+1.1*sm(.25,.7,noise(lr*1.6+o*3+g*7,o+5)));const y=(x+ww*1.25)/(ww*.55);dust+=fade*E(-y*y)}
+ const edge=Math.pow(sm(1.03,.62,r+(fl-.5)*.26),1.3)
+ const old=(.95*E(-r/a.h)+.10+.5*E(-((r/.2)**2)))*edge*(.55+.65*arm)
+ let bar=0;if(a.bar){const u=X*C(a.barA)+Y*S(a.barA),v=-X*S(a.barA)+Y*C(a.barA);bar=.9*E(-Math.pow(Math.abs(u)/a.bar,3)-(v*v)/(.045*.045))}
+ const young=edge*(1.15*ridge*(.10+1.9*sm(.28,.72,fl))+.42*arm*fl+.10*sm(.55,.75,f3)*sm(.2,.5,r))*(.25+.9*sm(.08,.42,r))
+ let hii=0;for(const k of KN[g]){const dx=X-k[0],dy=Y-k[1],q=(dx*dx+dy*dy)/(k[2]*k[2]);if(q<6)hii+=k[3]*E(-q)}
+ out[0]=old+bar;out[1]=young;out[2]=hii*edge;if(g&&Y>0){const n=sm(0,.5,Y);dust*=1+.9*n}out[3]=(dust*(.55+.9*f2)*sm(.04,.14,r)+.35*sm(.60,.8,f2)*sm(.9,.3,r)*sm(.1,.25,r))*edge}
+// ---------------------------------------------------------------- the simulation
+const NT=GAL[0].n+GAL[1].n,KX=new Int16Array(NT*KEYS),KY=new Int16Array(NT*KEYS),WT=new Float32Array(NT*4)
+let CNT=0
+const simulate=()=>{
+ // orbit of the centres first, at full and half steps
+ const ST=(KEYS-1)*SUB,M=GM1+GM2,f1=GM2/M,f2=GM1/M,O=new Float32Array((ST+1)*6)
+ const d=[START[1][0]-START[0][0],START[1][1]-START[0][1],-35],V0=[1.05*C(170*PI/180),-1.05*S(170*PI/180),-.45],v=V0.slice()
+ const acc=()=>{const r2=d[0]*d[0]+d[1]*d[1]+d[2]*d[2],f=M/((r2+AA2)*Math.sqrt(r2+B2)),k=ETA/Math.pow(1+r2/RC2,1.5);return[0,1,2].map(i=>-f*d[i]-k*v[i])}
+ const b0=[START[0][0]*f2+START[1][0]*f1,START[0][1]*f2+START[1][1]*f1]
+ let a=acc();for(let s=0;s<=ST;s++){const bx=b0[0]-100,by=b0[1]-50;O.set([-f1*d[0],-f1*d[1],-f1*d[2],f2*d[0],f2*d[1],f2*d[2]],s*6)
+  if(s%SUB==0){const k=s/SUB*4;PX_[k]=bx-f1*d[0];PX_[k+1]=by-f1*d[1];PX_[k+2]=bx+f2*d[0];PX_[k+3]=by+f2*d[1];BX[s/SUB]=bx;BY[s/SUB]=by}
+  for(let i=0;i<3;i++){v[i]+=a[i]*DT/2;d[i]+=v[i]*DT}a=acc();for(let i=0;i<3;i++)v[i]+=a[i]*DT/2}
+ const o=[0,0,0,0],GA=PI*(3-Math.sqrt(5))
+ for(let g=0;g<2;g++){const G=GAL[g],ci=C(G.inc),si=S(G.inc),cp=C(G.pa),sp=S(G.pa),c0=O.subarray(g*3,g*3+3),vs=g?f2:-f1
+  for(let i=0;i<G.n;i++){const r=Math.sqrt((i+.5)/G.n),th=(i*GA)%(2*PI);paint(g,r,th,o);if(o[0]+o[1]+o[2]<.02)continue
+   const R=r*G.R+.01,u=R*C(th),w=R*S(th),zz=(hash(i,g+4)-.5)*2.2,vc=Math.sqrt(G.gm*R*R/((R*R+A2)*Math.sqrt(R*R+B2))),vu=vc*S(th)+(hash(i,g+7)-.5)*.05,vw=-vc*C(th)+(hash(i,g+8)-.5)*.05
+   let x=u*cp-w*ci*sp+zz*si*sp+c0[0],y=u*sp+w*ci*cp-zz*si*cp+c0[1],z=w*si+zz*ci+c0[2]
+   let vx=vu*cp-vw*ci*sp+vs*V0[0],vy=vu*sp+vw*ci*cp+vs*V0[1],vz=vw*si+vs*V0[2]
+   const n=CNT++;WT[n*4]=o[0];WT[n*4+1]=o[1];WT[n*4+2]=o[2];WT[n*4+3]=o[3]
+   let ax=0,ay=0,az=0,j=0
+   for(let s=0;s<=ST;s++){j=s*6
+    const p=x-O[j],q=y-O[j+1],e=z-O[j+2],r1=p*p+q*q+e*e,h1=GM1/((r1+(g?XA2:A2))*Math.sqrt(r1+B2)),P=x-O[j+3],K=y-O[j+4],L=z-O[j+5],r2=P*P+K*K+L*L,h2=GM2/((r2+(g?A2:XA2))*Math.sqrt(r2+B2))
+    ax=-h1*p-h2*P;ay=-h1*q-h2*K;az=-h1*e-h2*L
+    if(s){vx+=ax*DT/2;vy+=ay*DT/2;vz+=az*DT/2}
+    if(s%SUB==0){const k=s/SUB,m=n*KEYS+k,X=(x+BX[k])*64,Y=(y+BY[k])*64;KX[m]=X>32000?32000:X<-32000?-32000:X;KY[m]=Y>32000?32000:Y<-32000?-32000:Y}
+    vx+=ax*DT/2;vy+=ay*DT/2;vz+=az*DT/2;x+=vx*DT;y+=vy*DT;z+=vz*DT}}}}
+const BX=new Float32Array(KEYS),BY=new Float32Array(KEYS)
+// ---------------------------------------------------------------- the deep sky behind: stars and faint far galaxies, drawn once
+const SKY=new Float32Array(N),SKR=[],FAR=[]
+{const put=(x,y,l,w,e)=>{x=Math.round(x);y=Math.round(y);if(x>=0&&y>=0&&x<W&&y<H)SKR.push([y*W+x,l,w,e])}
+ // small stars, most of them one dot
+ for(let i=0;i<150;i++){const x=hash(i,11)*W,y=hash(i,12)*H,m=hash(i,13),mid=x>62&&x<138&&y>26&&y<70;if(mid&&m>.55)continue;put(x,y,.16+.42*m*m,hash(i,14)>.62?.9:.1,i)}
+ // a few near stars with the four spikes of a telescope mirror
+ for(const[x,y,b,w]of[[104,10,1,.1],[17,13,.62,.9],[186,85,.8,.1],[120,89,.62,.9],[77,94,.45,.1]]){const n=b>.9?4:b>.7?3:2;put(x,y,.5+.5*b,w,0);for(let d=1;d<=n;d++)for(const[u,v]of[[1,0],[-1,0],[0,1],[0,-1]])put(x+u*d,y+v*d,(.42+.30*b)*Math.pow(1-(d-1)/n,1.4)+.02,w,0)}
+ // faint far galaxies: slim ellipses, amber or blue
+ for(const[cx,cy,a,an,w,b]of[[92,20,3.4,.5,.95,.42],[133,82,3.6,-.6,.95,.40],[108,94,2.4,1.2,.1,.34],[26,6,2.6,-.3,.6,.36],[72,8,2.2,1.0,.1,.32],[193,66,2.8,1.9,.95,.36],[150,92,2.2,.2,.6,.34],[8,90,2.4,.8,.95,.34],[120,14,1.8,2.2,.95,.3]])
+  for(let y=-5;y<6;y++)for(let x=-5;x<6;x++){const u=(x*C(an)+y*S(an))/a,v=(-x*S(an)+y*C(an))/(a*.36),q=u*u+v*v;if(q<1.4)put(cx+x,cy+y,.12+b*E(-q*2.2),w,0)}}
+for(let y=0;y<H;y++)for(let x=0;x<W;x++)SKY[y*W+x]=.18+.75*noise(x*.022+3,y*.030+8)*noise(x*.05+30,y*.06+1)+.16*(noise(x*.12,y*.12+60)-.5)
+// ---------------------------------------------------------------- picture
+const BAY=[0,32,8,40,2,34,10,42,48,16,56,24,50,18,58,26,12,44,4,36,14,46,6,38,60,28,52,20,62,30,54,22,3,35,11,43,1,33,9,41,51,19,59,27,49,17,57,25,15,47,7,39,13,45,5,37,63,31,55,23,61,29,53,21].map(v=>(v+.5)/64-.5)
+const CH=new Float32Array(N*4),tmp=new Float32Array(N),OUT=new Array(N)
+const cam=p=>{let i=1;while(i<CAM.length-1&&p>CAM[i][0])i++;const T=k=>{const P=j=>CAM[Math.max(0,Math.min(CAM.length-1,j))],a=P(i-1),b=P(i),h=b[0]-a[0],u=cl((p-a[0])/h),m=j=>j<=0||j>=CAM.length-1?0:(P(j+1)[k]-P(j-1)[k])/(P(j+1)[0]-P(j-1)[0]),u2=u*u,u3=u2*u;return a[k]*(2*u3-3*u2+1)+m(i-1)*h*(u3-2*u2+u)+b[k]*(3*u2-2*u3)+m(i)*h*(u3-u2)};return[T(1),T(2),T(3)]}
+const splat=(p,cm)=>{CH.fill(0);const zx=cm[2]/64,ox=100+cm[0]-.5,oy=50+cm[1]-.5;const s=p/PEND*(KEYS-1),k=Math.min(KEYS-2,Math.floor(s)),f=s-k,g=1-f
+ for(let i=0;i<CNT;i++){const m=i*KEYS+k,x=(KX[m]*g+KX[m+1]*f)*zx+ox,y=(KY[m]*g+KY[m+1]*f)*zx+oy;if(x<0||y<0||x>=W-1||y>=H-1)continue
+  const X=x|0,Y=y|0,u=x-X,v=y-Y,a=(1-u)*(1-v),b=u*(1-v),c=(1-u)*v,d=u*v,j=(Y*W+X)*4,q=i*4,o=WT[q],w=WT[q+1],h=WT[q+2],e=WT[q+3]
+  CH[j]+=o*a;CH[j+1]+=w*a;CH[j+2]+=h*a;CH[j+3]+=e*a;CH[j+4]+=o*b;CH[j+5]+=w*b;CH[j+6]+=h*b;CH[j+7]+=e*b
+  const l=j+W*4;CH[l]+=o*c;CH[l+1]+=w*c;CH[l+2]+=h*c;CH[l+3]+=e*c;CH[l+4]+=o*d;CH[l+5]+=w*d;CH[l+6]+=h*d;CH[l+7]+=e*d}}
+const OLD=new Float32Array(N),HALO=new Float32Array(N)
+const blur=(a,r)=>{const n=2*r+1;for(let y=0;y<H;y++){let s=0;for(let d=-r;d<=r;d++)s+=a[y*W+Math.max(0,Math.min(W-1,d))];for(let x=0;x<W;x++){tmp[y*W+x]=s/n;s+=a[y*W+Math.min(W-1,x+r+1)]-a[y*W+Math.max(0,x-r)]}}
+ for(let x=0;x<W;x++){let s=0;for(let d=-r;d<=r;d++)s+=tmp[Math.max(0,Math.min(H-1,d))*W+x];for(let y=0;y<H;y++){a[y*W+x]=s/n;s+=tmp[Math.min(H-1,y+r+1)*W+x]-tmp[Math.max(0,y-r)*W+x]}}}
+const G0=1/(NT/(PI*48*48*2)),YNG=new Float32Array(N) // one particle per cell of a face-on disc = 1
+const render=t=>{const p=clock(t),s=p/PEND*(KEYS-1),k=Math.min(KEYS-2,Math.floor(s)),f=s-k,cm=cam(p),c=[0,1,2,3].map(i=>mix(PX_[k*4+i],PX_[k*4+4+i],f)*cm[2]+(i%2?50+cm[1]:100+cm[0])),zi=1/cm[2],EA=-.72
+ splat(p,cm);for(let j=0;j<N;j++){OLD[j]=CH[j*4]*G0;YNG[j]=CH[j*4+1]*G0;HALO[j]=OLD[j]+YNG[j]}blur(OLD,1);blur(YNG,1);blur(HALO,3);blur(HALO,3)
+ const far=sm(.34,.64,p),gold=sm(.12,.36,p),burst=1+.9*E(-(((p-.46)/.16)**2)),expo=1.7*far,top=Math.log(1+4.2*(7+6*E(-(((p-.31)/.085)**2))+1.5*far)) // the eye opens a little as the arms thin out, and closes while the discs overlap
+ for(let y=0;y<H;y++)for(let x=0;x<W;x++){const j=y*W+x,q=j*4
+  const X1=(x+.5-c[0])*zi,Y1=(y+.5-c[1])*zi,ux=(x+.5-c[2])*zi,uy=(y+.5-c[3])*zi,u=ux*C(EA)+uy*S(EA),v=-ux*S(EA)+uy*C(EA),r1=Math.sqrt(X1*X1+Y1*Y1*1.2),r2=Math.sqrt(u*u+v*v*2.6)
+  const g2=E(-r2*r2/70)*gold,g1=E(-r1*r1/45)*far,core=5.5*E(-r1/1.8)+.62*E(-r1/5)+5.5*E(-r2/1.9)+.62*E(-r2/5.4)
+  // sparse light far from home is smoothed, so tails read as mist and not as grit
+  const yo=mix(CH[q+1]*G0,YNG[j],mix(.18+.42*far,0,sm(.25,1.4,YNG[j]+OLD[j]*.6)))*(1-.80*g2)*(1-.55*g1),hi=CH[q+2]*G0*burst*(1-g2)*(1-.7*g1),du=CH[q+3]*G0,tau=E(-1.25*du/(1+.35*du))
+  const warm=OLD[j]*tau*(1-.3*g2)+core*(.35+.65*tau)+HALO[j]*.12,cool=yo*(.35+.65*tau)*1.2+HALO[j]*.15*(1-g2),ro=hi*1.3
+  const L0=(warm+cool+ro*.7)*(1-.45*g2)*(1-.2*g1),ex=1+expo/(1+L0*L0*2.5),L=L0*ex,o=OUT[j]||(OUT[j]=[0,0,0,0]);o[0]=Math.log(1+L*4.2)/top;o[1]=mix(warm/(warm+cool+ro*.7+1e-4),1,.35*g2+.25*g1);o[2]=ro;o[3]=ro*ex/(L+1e-4)}
+ for(const[j,l,w,e]of SKR){const o=OUT[j],k=l*(e?1+.16*S(2*PI*(t/LOOP*(2+e%4)+e*.37)):1);if(k>o[0]+.06){o[0]=k;o[1]=w;o[2]=0}}}
+// ---------------------------------------------------------------- printing
+const cv=document.getElementById('c'),g=cv.getContext('2d')
+const R5=[0,.15,.25,.36,.47]
+const pick=(j,x,y)=>{const o=OUT[j],b=BAY[(y&7)*8+(x&7)],b2=BAY[((x+3)&7)*8+((y+5)&7)],l=o[0]
+ if(l<.075+.05*b)return TH.sky[Math.max(0,Math.min(2,Math.round(SKY[j]*2.4-.5+b)))]
+ if(o[2]>.40+.3*b2&&o[3]>.27+.16*b2&&l>.2)return TH.rose[Math.max(0,Math.min(2,Math.round((l-.36)*4.2+b*.7)))]
+ const w=o[1]+b2*.36,R=w>.78?TH.warm:w>.46?TH.mid:TH.cool
+ return R[Math.max(0,Math.min(6,Math.round((l-.08)*7.2-.3+b)))]}
+// the word, drawn for this theme: round letters of one pen, and a d whose ascender swings back over the word like a tidal tail toward its golden body
+let LOGO=[],LW=0
+const mkLogo=()=>{const K=4,P=2.6,o=document.createElement('canvas');o.width=1200;o.height=400;const q=o.getContext('2d',{willReadFrequently:true}),PEN=7.3;q.fillStyle='#fff'
+ const run=(f,w=()=>1)=>{for(let i=0;i<=400;i++){const u=i/400,[x,y]=f(u);q.beginPath();q.arc((x+12)*K,(y+80)*K,PEN/2*w(u)*K,0,7);q.fill()}}
+ const ln=(a,b,c,d)=>u=>[mix(a,c,u),mix(b,d,u)],bz=(a,b,c,d)=>u=>{const v=1-u,A=v*v*v,B=3*v*v*u,D=3*v*u*u,F=u*u*u;return[A*a[0]+B*b[0]+D*c[0]+F*d[0],A*a[1]+B*b[1]+D*c[1]+F*d[1]]},ar=(x,y,rx,ry,a,b)=>u=>[x+rx*C(mix(a,b,u)),y+ry*S(mix(a,b,u))]
+ const T=(a,b)=>u=>1-a*sm(b,1,u)
+ run(ln(3,-37,3,-3));run(bz([3,-20],[4,-32],[13,-39],[25,-36]),T(.35,.5))                                   // r
+ run(ln(33,-14.5,67,-23.5),u=>.72);run(ar(50,-19.5,17.5,17.5,-.23,-5.45),T(.45,.75))                              // e, its bar tilted like a disc
+ run(ar(96,-18,14,15.5,PI,0));run(ar(124,-18,14,15.5,PI,0));run(ln(82,-37,82,-18));run(ln(110,-32,110,-18));run(bz([138,-18],[138,-28],[137,-34],[132,-38]),T(.4,.3)) // w
+ run(ln(154,-37,154,-3))                                                                                     // i
+ run(ln(172,-37,172,-3));run(ar(187.5,-21,15.5,16,-PI,0));run(ln(203,-21,203,-3))                            // n
+ run(ar(237,-19.5,17.5,17.5,0,2*PI));run(bz([254.5,-19],[256,-50],[226,-66],[170,-59]),T(.72,.25))           // d
+ const D=q.getImageData(0,0,1200,400).data,gx=154,gy=-55.5,gr=5.6;LW=258
+ for(let y=-29;y<4;y++)for(let x=-3;x<LW/P+4;x++){const X0=x*P,Y0=y*P;let s=0,a=0;for(let v=0;v<5;v++)for(let u=0;u<5;u++){const X=X0+(u+.5)*P/5,Y=Y0+(v+.5)*P/5,i=Math.round((X+12)*K),j=Math.round((Y+80)*K);if(i>=0&&j>=0&&i<1200&&j<400)s+=D[(j*1200+i)*4+3]/255;if(Math.hypot(X-gx,Y-gy)<gr)a++}
+  s/=25;a/=25;const k=Math.max(s,a);if(k>.16)LOGO.push(X0+P/2,Y0+P/2,Math.min(1.28,Math.max(.62,1.42*Math.sqrt(k))),a>s?1:0)}}
+const RGB={},rgb=h=>RGB[h]||(RGB[h]=[1,3,5].map(i=>parseInt(h.slice(i,i+2),16)))
+let IMG=null
+const draw=t=>{const VW=innerWidth,VH=innerHeight,DPR=Math.max(1,devicePixelRatio||1),K=Math.min(VW/1536,VH/864);if(cv.width!=Math.round(VW*DPR)||cv.height!=Math.round(VH*DPR)){cv.width=Math.round(VW*DPR);cv.height=Math.round(VH*DPR)}
+ g.setTransform(DPR,0,0,DPR,0,0);g.fillStyle=TH.page;g.fillRect(0,0,VW,VH);g.translate((VW-1536*K)/2,(VH-864*K)/2);g.scale(K,K)
+ const PX=268,PY=140,PW=1000,PH=500
+ {const ox=768-LW/2;for(let i=0;i<LOGO.length;i+=4){g.fillStyle=LOGO[i+3]?TH.dot:TH.logo;g.beginPath();g.arc(ox+LOGO[i],112+LOGO[i+1],LOGO[i+2],0,6.2832);g.fill()}}
+ render(t)
+ const Z=K*DPR,bx=Math.round(((VW-1536*K)/2+PX*K)*DPR),by=Math.round(((VH-864*K)/2+PY*K)*DPR),bw=Math.round(PW*Z),bh=Math.round(PH*Z),cw=bw/W,ch=bh/H
+ if(!IMG||IMG.width!=bw||IMG.height!=bh)IMG=g.createImageData(bw,bh)
+ const px=new Uint32Array(IMG.data.buffer),D=IMG.data,GR=rgb(TH.ground);px.fill(255<<24|GR[2]<<16|GR[1]<<8|GR[0]);const used=new Set()
+ const put=(c,x,y,r)=>{const q=rgb(c);used.add(c);const X=(x+.5)*cw,Y=(y+.5)*ch;r*=cw;const x0=Math.max(0,Math.floor(X-r-.5)),x1=Math.min(bw-1,Math.floor(X+r+.5)),y0=Math.max(0,Math.floor(Y-r-.5)),y1=Math.min(bh-1,Math.floor(Y+r+.5))
+  for(let j=y0;j<=y1;j++)for(let i=x0;i<=x1;i++){const u=i+.5-X,v=j+.5-Y,a=r+.5-Math.sqrt(u*u+v*v);if(a<=0)continue;const k=(j*bw+i)*4;if(a>=1){D[k]=q[0];D[k+1]=q[1];D[k+2]=q[2]}else{D[k]+=(q[0]-D[k])*a;D[k+1]+=(q[1]-D[k+1])*a;D[k+2]+=(q[2]-D[k+2])*a}}}
+ for(let y=0;y<H;y++)for(let x=0;x<W;x++){const e=pick(y*W+x,x,y);if(e&&e[1])put(e[0],x,y,R5[e[1]])}
+ g.putImageData(IMG,bx,by);window.tones=used.size
+ const F=(w,c,a='left')=>{g.font=w+' 15px "JetBrains Mono",monospace';g.fillStyle=c;g.textAlign=a;g.textBaseline='alphabetic'},R=PX+PW,BY=658
+ g.fillStyle=TH.box;g.fillRect(PX,BY,PW,88);if(t%1.1<.6){g.fillStyle=TH.dot;g.fillRect(PX+20,BY+20,9,19)}
+ F(400,TH.dim);g.fillText('What should we change?',PX+38,BY+35);F(700,TH.acc);g.fillText('Build',PX+20,BY+67);F(400,TH.ink);g.fillText('claude-opus-5-6',PX+83,BY+67);F(400,TH.dim,'right');g.fillText('tab modes   / commands   @ files',R-20,BY+67)
+ F(400,TH.dim);g.fillText('~/Projects/cart',PX,776);F(400,TH.dim,'right');g.fillText('0.1.0',R,776)}
+Promise.all(['400 15px "JetBrains Mono"','700 15px "JetBrains Mono"'].map(f=>document.fonts.load(f,'rewind'))).catch(()=>0).then(()=>{
+ const a=performance.now();mkLogo();simulate();window.boot=performance.now()-a
+ window.ms=()=>{const a=performance.now();for(let i=0;i<20;i++)draw(i*1.4);return(performance.now()-a)/20}
+ window.shot=draw;if(Q.get('t')!==null){draw(+Q.get('t'));return}const t0=performance.now(),loop=()=>{draw((performance.now()-t0)/1000);setTimeout(()=>requestAnimationFrame(loop),20)};loop()})
+</script></body></html>

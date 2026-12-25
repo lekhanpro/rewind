@@ -1,0 +1,188 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>rewind</title><style>@import url('https://fonts.googleapis.com/css2?family=Fondamento&family=JetBrains+Mono:wght@400;500;700&display=block');html,body{margin:0;height:100%;overflow:hidden}canvas{display:block;width:100vw;height:100vh}</style></head><body><canvas id="c"></canvas><script>
+// Leonardo's machines. The great wing: every stroke traced from Codex Atlanticus f. 858 r (Biblioteca Ambrosiana), its outer ribs carried on past the edge of his sheet, its post
+// raised to the top of ours. The aerial screw: rebuilt in space from Paris Ms. B f. 83 v (Institut de France), with his slanted left-handed hatching.
+// Both by Leonardo da Vinci (1452-1519), scans on Wikimedia Commons:
+//   File:Leonardo da Vinci - Ambrosiana-Codice-Atlantico-Codex-Atlanticus-f-858-recto.jpg
+//   File:Leonardo da Vinci helicopter.jpg
+// Licence stated on each page (PD-Art, Public Domain Mark 1.0): "This is a faithful photographic reproduction of a two-dimensional, public domain work of art."
+// The motion, wash, shadow and code are our own. The idea of printing a scene as dots was learned from ascii.rest (MIT). Logo: Fondamento, Brian J. Bonislawsky / Astigmatic (OFL).
+const cl=v=>v<0?0:v>1?1:v,sm=(a,b,v)=>{const k=cl((v-a)/(b-a));return k*k*(3-2*k)},mix=(a,b,k)=>a+(b-a)*k,S=Math.sin,C=Math.cos,PI=Math.PI
+const hash=(x,y)=>{let h=Math.imul(x|0,374761393)+Math.imul(y|0,668265263);h=Math.imul(h^(h>>>13),1274126177);return((h^(h>>>16))>>>0)/4294967296}
+const noise=(x,y)=>{const i=Math.floor(x),j=Math.floor(y),f=x-i,g=y-j,u=f*f*(3-2*f),v=g*g*(3-2*g),a=hash(i,j),b=hash(i+1,j),c=hash(i,j+1),d=hash(i+1,j+1);return a+(b-a)*u+(c-a)*v+(a-b-c+d)*u*v}
+const W=200,H=100,SS=3,SW=W*SS,SH=H*SS,NN=SW*SH,N=W*H
+const Q=new URLSearchParams(location.search),LIGHT=Q.get('theme')!='dark'
+
+// ---------------------------------------------------------------- palette
+// a printed tone is [colour, dot size 0..4]. paper: the sheet. ink: the pen, pale to full. hat: hatched shadow. skin and sail: from shadow to light, each on its own plate
+const TH=LIGHT?{page:'#efe4cb',ground:'#e6d6b4',ink:'#38220f',dim:'#79664a',box:'#e4d6b6',acc:'#a2401f',logo:'#38200f',dot:'#a2401f',
+  paper:[['#d5bf95',2],['#d5bf95',1],['#e6d6b4',0],['#f0e4c8',1],['#f0e4c8',2]],
+  ink_:[['#b5905c',2],['#8d6138',2],['#8d6138',3],['#5d3a1e',3],['#38220f',3],['#38220f',4]],hat:[['#d2b888',2],['#b08a50',3]],
+  skin:['#d3b27c',['#8a5a31',3],['#a87543',3],['#c1935b',3],['#c1935b',2],['#e6cf9f',2],['#efddb6',3]],
+  sail:['#ddc18c',['#73461f',4],['#8f5c30',4],['#b07f49',3],['#c79d63',2],['#efdfba',3],['#f9efd6',4]]}
+ :{page:'#0a0e19',ground:'#101828',ink:'#f3e6c8',dim:'#8b8a86',box:'#141c2c',acc:'#eeb05c',logo:'#f6d79a',dot:'#e8803f',
+  paper:[['#0b111e',2],['#0b111e',1],['#101828',0],['#1a2539',1],['#1a2539',2]],
+  ink_:[['#7d6440',2],['#a98045',2],['#c99a55',3],['#e6b96c',3],['#f8d791',3],['#fff0c6',4]],hat:[['#0a0f1b',3],['#33486a',3]],
+  skin:['#3a2a24',['#211d2a',3],['#5c3c2a',3],['#925e32',3],['#bf8541',3],['#dcaa5a',3],['#f6d28c',3]],
+  sail:['#4c3829',['#2a2230',4],['#6b482f',3],['#a57440',3],['#d3a25c',3],['#efcb88',4],['#ffefc4',4]]}
+
+// ---------------------------------------------------------------- time: runs forward, rests, runs back along the same path
+const LOOP=26
+const glide=u=>{const r=.15;u=cl(u);const v=1/(1-r),f=x=>v*(x/2-r/(2*PI)*S(PI*x/r));return u<r?f(u):u>1-r?1-f(1-u):v*(u-r/2)}
+const clock=t=>{t=((t%LOOP)+LOOP)%LOOP;return t<.2?0:t<13.4?glide((t-.2)/13.2):t<15?1:t<25.9?1-glide((t-15)/10.9):0}
+
+// ---------------------------------------------------------------- sheets of the picture, three samples to a cell
+const INK=new Float32Array(NN),FIL=new Float32Array(NN),COV=new Float32Array(NN),KIND=new Uint8Array(NN),ZB=new Float32Array(NN)
+// one stroke of the pen: a chain of points [x,y,z?], w its width in cells, k how dark, a to b the part already drawn
+const pen=(P,w,k,a=0,b=1,o={})=>{if(b<=a)return;const B=INK,n=P.length;let len=0;const D=[0];for(let i=1;i<n;i++)D.push(len+=Math.hypot(P[i][0]-P[i-1][0],P[i][1]-P[i-1][1]));if(!len)return
+ const d0=a*len,d1=b*len,sd=o.seed||n
+ for(let i=1;i<n;i++){if(D[i]<=d0||D[i-1]>=d1)continue;const L=D[i]-D[i-1]||1e-6,f0=Math.max(0,(d0-D[i-1])/L),f1=Math.min(1,(d1-D[i-1])/L),p=P[i-1],q=P[i]
+  const ax=mix(p[0],q[0],f0)*SS,ay=mix(p[1],q[1],f0)*SS,bx=mix(p[0],q[0],f1)*SS,by=mix(p[1],q[1],f1)*SS,s0=mix(D[i-1],D[i],f0),s1=mix(D[i-1],D[i],f1)
+  const wd=s=>{const e=Math.min(s,len-s);return w*SS/2*(o.flat?1:(.80+.40*noise(s*.16+sd*7.3,sd))*(.45+.55*sm(0,Math.min(5,len*.2),e)))*(o.w?o.w(s/len):1)}
+  const wa=wd(s0),wb=wd(s1),wet=o.wet&&b<1?1:0,m=Math.max(wa,wb)+1,dx=bx-ax,dy=by-ay,l2=dx*dx+dy*dy+1e-9
+  const x0=Math.max(0,Math.floor(Math.min(ax,bx)-m)),x1=Math.min(SW-1,Math.ceil(Math.max(ax,bx)+m)),y0=Math.max(0,Math.floor(Math.min(ay,by)-m)),y1=Math.min(SH-1,Math.ceil(Math.max(ay,by)+m))
+  for(let y=y0;y<=y1;y++)for(let x=x0;x<=x1;x++){const X=x+.5-ax,Y=y+.5-ay,t=cl((X*dx+Y*dy)/l2),e=Math.hypot(X-dx*t,Y-dy*t),c=mix(wa,wb,t)+.5-e;if(c<=0)continue;const j=y*SW+x
+   if(o.z&&mix(mix(p[2],q[2],f0),mix(p[2],q[2],f1),t)+(o.bias||.6)<ZB[j])continue
+   const s=mix(s0,s1,t),v=Math.min(1,c)*(k+wet*.35*sm(7,0,d1-s));if(v>B[j])B[j]=v}}}
+// one stretched skin: a grid of points, painted in shadow and light
+const GX=new Float32Array(6000),GY=new Float32Array(6000),GZ=new Float32Array(6000)
+const sheet=(nu,nv,pt,paint,z)=>{const m=nv+1;for(let i=0;i<=nu;i++)for(let j=0;j<=nv;j++){const p=pt(i/nu,j/nv),k=i*m+j;GX[k]=p[0]*SS;GY[k]=p[1]*SS;GZ[k]=p[2]||0}
+ const tri=(a,b,c,ua,va,ub,vb,uc,vc)=>{const ax=GX[a],ay=GY[a],bx=GX[b],by=GY[b],cx=GX[c],cy=GY[c],D=(bx-ax)*(cy-ay)-(cx-ax)*(by-ay);if(Math.abs(D)<1e-7)return;const face=D>0
+  const x0=Math.max(0,Math.ceil(Math.min(ax,bx,cx)-.5)),x1=Math.min(SW-1,Math.floor(Math.max(ax,bx,cx)-.5)),y0=Math.max(0,Math.ceil(Math.min(ay,by,cy)-.5)),y1=Math.min(SH-1,Math.floor(Math.max(ay,by,cy)-.5))
+  for(let y=y0;y<=y1;y++)for(let x=x0;x<=x1;x++){const X=x+.5-ax,Y=y+.5-ay,q=(X*(cy-ay)-(cx-ax)*Y)/D,r=((bx-ax)*Y-X*(by-ay))/D;if(q<-1e-4||r<-1e-4||q+r>1.0001)continue
+   const j=y*SW+x;if(z){const d=GZ[a]+(GZ[b]-GZ[a])*q+(GZ[c]-GZ[a])*r;if(d<=ZB[j])continue;const s=paint(j,ua+(ub-ua)*q+(uc-ua)*r,va+(vb-va)*q+(vc-va)*r,face,x,y);if(s)ZB[j]=d}else paint(j,ua+(ub-ua)*q+(uc-ua)*r,va+(vb-va)*q+(vc-va)*r,face,x,y)}}
+ for(let i=0;i<nu;i++)for(let j=0;j<nv;j++){const a=i*m+j,b=a+1,c=a+m,d=c+1,u0=i/nu,u1=(i+1)/nu,v0=j/nv,v1=(j+1)/nv;tri(a,c,b,u0,v0,u1,v0,u0,v1);tri(c,d,b,u1,v0,u1,v1,u0,v1)}}
+
+// ---------------------------------------------------------------- the great wing. Every stroke was traced from Codex Atlanticus f. 858 r, in pixels of the scan
+const cr=(a,b,c,d,t)=>.5*(2*b+(c-a)*t+(2*a-5*b+4*c-d)*t*t+(3*b-a-3*c+d)*t*t*t)
+const curve=(P,n)=>{const o=[],m=P.length-1,g=j=>j<0?[2*P[0][0]-P[1][0],2*P[0][1]-P[1][1]]:j>m?[2*P[m][0]-P[m-1][0],2*P[m][1]-P[m-1][1]]:P[j],D=[0];const f=[]
+ for(let i=0;i<m;i++)for(let k=0;k<12;k++){const t=k/12,q=[g(i-1),g(i),g(i+1),g(i+2)];f.push([cr(q[0][0],q[1][0],q[2][0],q[3][0],t),cr(q[0][1],q[1][1],q[2][1],q[3][1],t)])}f.push(P[m])
+ for(let i=1;i<f.length;i++)D.push(D[i-1]+Math.hypot(f[i][0]-f[i-1][0],f[i][1]-f[i-1][1]));let k=0;for(let i=0;i<=n;i++){const d=i/n*D[D.length-1];while(k<f.length-2&&D[k+1]<d)k++;const e=(d-D[k])/(D[k+1]-D[k]);o.push([mix(f[k][0],f[k+1][0],e),mix(f[k][1],f[k+1][1],e)])}return o}
+const RIB=[
+ [[500,120],[450,97],[400,81],[300,70],[200,64],[100,69],[0,79],[-120,98],[-260,135]],
+ [[500,119],[450,107],[400,104],[300,118],[200,152],[100,198],[0,258],[-110,336],[-230,450]],
+ [[500,140],[450,146],[400,160],[350,195],[290,238],[230,285],[180,340],[137,405],[100,470],[78,525],[66,600],[64,655]],
+ [[537,180],[500,190],[450,220],[400,262],[355,325],[330,385],[300,455],[275,522],[255,590],[240,680],[235,755]],
+ [[578,208],[534,258],[500,330],[480,390],[470,470],[466,560],[468,640],[480,720],[505,780]],
+ [[620,235],[604,270],[595,330],[598,420],[610,480],[632,545],[665,620],[705,690],[752,747]],
+ [[666,250],[664,300],[670,355],[695,420],[740,500],[790,550],[850,605],[928,655]],
+ [[752,268],[765,320],[795,380],[850,440],[920,505],[980,545],[1036,577]]].map(p=>curve(p,36))
+const LEAF=curve([[100,80],[200,92],[280,110],[340,132],[400,160],[470,208],[535,258],[560,295],[595,330],[640,355],[700,373],[770,381],[822,384]],60)
+const ARM=curve([[500,130],[535,185],[580,218],[640,250],[700,270],[750,284],[830,294],[900,290],[962,282]],50)
+const ROPE=curve([[500,120],[560,150],[640,180],[735,205],[838,216]],40)
+const POST=curve([[772,40],[800,110],[835,192],[865,265],[888,334]],20)
+const WIRE=[curve([[105,85],[155,172],[230,285],[330,388],[470,475],[560,520],[630,547],[700,551],[800,546],[868,539],[908,531]],60),curve([[137,405],[200,455],[275,522],[350,565],[468,620],[560,642],[650,652]],40)]
+const HINGE=curve([[500,118],[497,160],[500,195],[515,230],[535,258]],12)
+const KX=.121,JX=44,JY=9,ROT=-.13,RC=C(ROT),RS=S(ROT)             // scale, and the joint of the hand: the leaf is turned about it a little, so that the arm rises over the page
+// one beat of the wing: down it falls and folds a little, up it opens to the drawn shape; the tips and the hem follow late
+const beat=(q,lag)=>(1-C(cl((q*(6*PI+2.4)-lag)/(6*PI))*6*PI))/2
+const wingAt=(q,x,y)=>{const d=Math.max(0,(880-x)/880),h=Math.max(0,(y-150)/650)*sm(1000,640,x),s=beat(q,1.2*d+1.2*h),a=Math.pow(d,1.6)
+ const X=x+s*a*70+s*h*34-500,Y=y+s*a*170-s*h*d*150-s*h*26-118;return[JX+KX*(X*RC-Y*RS),JY+KX*(X*RS+Y*RC)]}
+
+// ---------------------------------------------------------------- the aerial screw, Ms. B f. 83 v, built again in space so that it can turn
+const CX=156.5,TILT=.34,TOP=Math.sqrt(1-TILT*TILT)
+const at=(r,a,h)=>[CX+r*C(a),h+r*S(a)*TILT,r*S(a)*TOP-h*TILT/TOP]     // h: height on the sheet, down is more. a grows from the right towards us, then to the left
+const TURNS=1.8,SEAMS=10,AR=u=>34.5-17*Math.pow(u,.9),AH=u=>49-33*u
+const FOOT=83,RING=16.5,NECK=57
+const A0=5.6,SWING=2*PI/3                                              // the sail swings a third of a turn round its best view, so it always reads as one rising spiral
+const line=(a,b,n=8)=>{const P=[];for(let i=0;i<=n;i++)P.push([mix(a[0],b[0],i/n),mix(a[1],b[1],i/n),mix(a[2],b[2],i/n)]);return P}
+const ring=(r,h,n=56,a0=0,a1=2*PI)=>{const P=[];for(let i=0;i<=n;i++)P.push(at(r,mix(a0,a1,i/n),h));return P}
+
+let P_=0
+const scene=p=>{P_=p;INK.fill(0);FIL.fill(0);COV.fill(0);KIND.fill(0);ZB.fill(-1e9)
+ const w=(a,b)=>sm(a,b,p),X=P=>P.map(e=>wingAt(p,e[0],e[1])),rib=RIB.map(X)
+ // skin: seven panels, each hung between two ribs and cut out at the hem
+ for(let i=0;i<7;i++){const A=rib[i],B=rib[i+1],dip=[.10,.20,.16,.13,.12,.13,.12][i]
+  const pt=(u,v)=>{const e=u*(1-dip*4*v*(1-v))*36,k=Math.min(35,Math.floor(e)),f=e-k;return[mix(mix(A[k][0],A[k+1][0],f),mix(B[k][0],B[k+1][0],f),v),mix(mix(A[k][1],A[k+1][1],f),mix(B[k][1],B[k+1][1],f),v)]}
+  sheet(18,8,pt,(j,u,v)=>{FIL[j]=.60-.72*Math.exp(-v*4.2)-.16*Math.exp(-(1-v)*8)-.26*sm(.40,0,u)+.46*Math.exp(-(((v-.62)/.24)**2))*sm(.05,.55,u)-.12*sm(.72,1,u);COV[j]=1;KIND[j]=1})
+  const hem=[];for(let k=0;k<=14;k++)hem.push(pt(1,k/14));pen(hem,.8,.55,0,1,{seed:i+3})}
+ WIRE.forEach((c,i)=>pen(X(c),.95,.66,0,w(.02+.05*i,.24+.05*i),{seed:31+i,wet:1}))
+ const rw=[2.0,1.6,1.55,1.6,1.75,1.7,1.5,1.4];rib.forEach((r,i)=>pen(r,rw[i],1,0,1,{seed:i+1,w:s=>1.12-.55*s}))
+ pen(X(LEAF),1.4,.9,0,1,{seed:12});pen(X(ARM),2.8,1,0,1,{seed:13,flat:1,w:s=>.62+.40*s});pen(X(HINGE),1.8,1,0,1,{seed:14})
+ // the rope, twisted: its strands run along it with the beat
+ {const run=beat(p,.6)*7;pen(X(ROPE),1.4,.95,0,1,{seed:15,flat:1,w:s=>.75+.45*S((s*30+run)*2*PI/2.4)})}
+ pen(X(POST),2.6,1,0,1,{seed:16,flat:1})
+ // the screw: the platform, the frame and the mast; the sail climbs round it, cloth and rim together
+ const an=A0+SWING*(p-.5),un=mix(.66,1,w(0,.34))
+ {const disc=(r0,r1,h,l)=>sheet(48,2,(u,v)=>at(mix(r0,r1,v),u*2*PI,h),(j,u,v)=>{INK[j]=0;FIL[j]=l+.12*C(u*2*PI-2.6);COV[j]=1;KIND[j]=2;return 1},1)
+  disc(RING*.62,RING,FOOT,.60);disc(0,RING*.62,FOOT+.4,.16)
+  sheet(40,1,(u,v)=>at(RING,PI*u,FOOT+v*2.4),(j,u)=>{INK[j]=0;FIL[j]=.10+.22*Math.exp(-(((u-.68)/.2)**2));COV[j]=1;KIND[j]=2;return 1},1)
+  pen(ring(RING,FOOT),1.0,1,0,1,{seed:70,z:1});pen(ring(RING,FOOT+2.4,40,0,PI),1.1,1,0,1,{seed:71,z:1});pen(ring(RING*.62,FOOT),.7,.8,0,1,{seed:72,z:1})
+  // four legs, tied at half height, turning with the mast
+  for(let i=0;i<4;i++){const a=an+i*PI/2+1.2,f=at(RING*.80,a,FOOT-.3),t=at(3.0,a,NECK),m=at(RING*.40+1.5,a,mix(FOOT,NECK,.5)),m2=at(RING*.40+1.5,a+PI/2,mix(FOOT,NECK,.5));pen(line(f,t),1.6,1,0,1,{seed:80+i,z:1});pen(line(m,m2),.8,.75,0,1,{seed:84+i,z:1})}
+  sheet(16,1,(u,v)=>at(3.6,u*2*PI,mix(75,FOOT-.4,v)),(j,u)=>{INK[j]=0;FIL[j]=.32+.5*C(u*2*PI-2.3);COV[j]=1;KIND[j]=2;return 1},1);pen(ring(3.6,75,20),.7,.9,0,1,{seed:90,z:1})
+  for(const a of[an,an+PI])pen(line(at(3,a,77),at(RING*.9,a,76.6)),.8,.9,0,1,{seed:91,z:1})
+  pen(line([CX,FOOT-7,-60],[CX,9,-9*TILT/TOP],20),2.2,1,0,1,{seed:92,z:1,flat:1})
+  for(const e of[-1,1])pen([[CX+e*1.2,13,9],[CX+e*1.8,8,9],[CX+e*.4,4.4,9]],1.0,1,0,w(.10,.22),{seed:93})}
+ {const nu=160,th=u=>u*TURNS*2*PI+an,rim=(u,k=1)=>at(AR(u)*k,th(u),AH(u))
+  const shadow=(u,k)=>u+1/TURNS<un+.03?.40*sm(1.10,.5,k*AR(u)/AR(Math.min(1,u+1/TURNS))):0
+  sheet(nu,5,(u,v)=>rim(u*un,mix(.05,1,v)),(j,u,v,face)=>{const U=u*un,a=th(U),k=.05+.95*v,f=(U*TURNS*SEAMS+.5)%1
+    let l=.70+.24*C(a-3.7)-shadow(U,k)-.24*sm(.36,0,v)-.10*sm(.80,1,v)*sm(-.2,.5,S(a));l+=(.11*S(f*PI)-.07)*sm(.1,.5,v);if(face)l=.10+.10*v
+    INK[j]=0;FIL[j]=l;COV[j]=1;KIND[j]=2;return 1},1)
+  // the hem of the cloth, a hand deep
+  const HEM=2.4,D=(p,d)=>[p[0],p[1]+d,p[2]]
+  sheet(nu,1,(u,v)=>D(rim(u*un),v*HEM),(j,u,v)=>{const a=th(u*un);if(S(a)<-.12)return 0;INK[j]=0;FIL[j]=.24+.20*C(a-2.6);COV[j]=1;KIND[j]=2;return 1},1)
+  // seams, from the mast to the rim
+  for(let i=1;i<=TURNS*SEAMS;i++){const u=(i-.5)/SEAMS/TURNS;if(u<un-.004)pen(line(rim(u,.1),rim(u),6),.8,.8,0,1,{seed:i,z:1,flat:1,bias:.8})}
+  const R=[];let R2=[];const flush=()=>{if(R2.length>1)pen(R2,.8,.9,0,1,{seed:95,z:1,flat:1});R2=[]};for(let i=0;i<=nu;i++){const u=i/nu*un,q=rim(u);R.push(q);if(S(th(u))>-.05)R2.push(D(q,HEM));else flush()}flush()
+  pen(R,1.25,1,0,1,{seed:96,z:1,flat:1,bias:.9})
+  for(const u of[0,un]){pen(line(rim(u,.05),rim(u)),1.2,1,0,1,{seed:97,z:1,bias:.9});if(S(th(u))>-.05)pen([rim(u),D(rim(u),HEM)],1.1,1,0,1,{z:1,flat:1})}
+  for(const u of[.05,.17,.29,.41])pen(line(rim(u),at(RING*.95,th(u),FOOT)),.7,.62,0,w(.06+.3*u,.24+.3*u),{seed:98,z:1})}}
+
+// ---------------------------------------------------------------- print
+const BAY=[0,32,8,40,2,34,10,42,48,16,56,24,50,18,58,26,12,44,4,36,14,46,6,38,60,28,52,20,62,30,54,22,3,35,11,43,1,33,9,41,51,19,59,27,49,17,57,25,15,47,7,39,13,45,5,37,63,31,55,23,61,29,53,21].map(v=>(v+.5)/64-.5)
+const PAPER=new Float32Array(N) // the sheet: slow clouds, a few stains, a fold, darker edges
+for(let y=0;y<H;y++)for(let x=0;x<W;x++){let l=.56+.42*(noise(x*.035+3,y*.045+8)-.5)+.20*(noise(x*.11,y*.13+40)-.5);const e=Math.min(x,W-1-x,y*1.2,(H-1-y)*1.2);l-=.30*sm(26,0,e);PAPER[y*W+x]=l}
+// where the logo floats the ink is old and pale, so the letters stay clear
+const PALE=new Float32Array(N);for(let y=0;y<H;y++)for(let x=0;x<W;x++)PALE[y*W+x]=sm(60,72,x)*sm(134,122,x)*sm(24,31,y)*sm(54,47,y)
+const O={i:new Float32Array(N),f:new Float32Array(N),c:new Float32Array(N),k:new Uint8Array(N),s:new Float32Array(N)}
+const HS=5
+const render=t=>{scene(clock(t))
+ for(let y=0;y<H;y++)for(let x=0;x<W;x++){const j=y*W+x;let a=0,f=0,c=0,k1=0,k2=0;for(let v=0;v<SS;v++)for(let u=0;u<SS;u++){const i=(y*SS+v)*SW+x*SS+u;a+=INK[i];c+=COV[i];f+=FIL[i]*COV[i];if(KIND[i]==1)k1++;else if(KIND[i]==2)k2++}
+  O.i[j]=a/9;O.c[j]=c/9;O.f[j]=c?f/c:0;O.k[j]=k2&&k2>=k1?2:1}
+ // the shadow on the sheet, laid in with slanted strokes from his left hand. The wing lifts off the paper as it rises, and its shadow slips away from it
+ const lift=1-beat(P_,.9),dx=Math.round(4+4*lift),dy=dx
+ for(let y=0;y<H;y++)for(let x=0;x<W;x++){const j=y*W+x,X=x-dx,Y=y-dy;let v=X>=0&&Y>=0?O.c[Y*W+X]*(O.k[Y*W+X]==1):0
+  // round the screw the strokes gather to a cloud, each with its own ends
+  const n=Math.floor((x-y+400)/HS),e=hash(n,7)*10,ex=(x-CX+3)/(41-e),ey=(y-45)/(39-e);if(x>112){const r=ex*ex+ey*ey;if(r<1&&v<.5&&P_>.012*(n-73)+.05*(1+ex)*(n>72))v=2}
+  O.s[j]=v}}
+const LOGOW=8,DOTY=-46,DOTA=.55,DOTB=.66
+const cv=document.getElementById('c'),g=cv.getContext('2d')
+const R5=[0,.17,.27,.37,.485]
+let LOGO=[],LW=0
+const FONT=/*FONT*/'',FNAME='"Fondamento"',FW_='400'
+const mkLogo=()=>{const o=document.createElement('canvas');o.width=2000;o.height=700;const q=o.getContext('2d',{willReadFrequently:true}),K=4,P=2.6;q.font=FW_+' 200px '+FNAME;const sz=200*64*K/q.measureText('d').actualBoundingBoxAscent;q.font=FW_+' '+sz+'px '+FNAME;q.fillStyle=q.strokeStyle='#fff';q.lineWidth=LOGOW;q.lineJoin='round'
+ const m=q.measureText('rewind');q.fillText('rewind',80,420);if(LOGOW)q.strokeText('rewind',80,420);const D=q.getImageData(0,0,2000,700).data,x0=80-m.actualBoundingBoxLeft,x1=80+m.actualBoundingBoxRight;LW=(x1-x0)/K
+ for(let y=-28;y<10;y++)for(let x=-2;x<LW/P+2;x++){let s=0;for(let v=0;v<5;v++)for(let u=0;u<5;u++){const X=Math.round(x0+(x*P+u*P/5+.26)*K),Y=Math.round(420+(y*P+v*P/5+.26)*K);if(X>=0&&X<2000&&Y>=0&&Y<700)s+=D[(Y*2000+X)*4+3]/255}s/=25;if(s>.17)LOGO.push((x+.5)*P,(y+.5)*P,Math.min(1.3,Math.max(.82,1.46*Math.sqrt(s))))}}
+const RGB={},rgb=h=>RGB[h]||(RGB[h]=[1,3,5].map(i=>parseInt(h.slice(i,i+2),16)))
+let IMG=null
+const draw=t=>{const VW=innerWidth,VH=innerHeight,DPR=Math.max(1,devicePixelRatio||1),K=Math.min(VW/1536,VH/864);if(cv.width!=Math.round(VW*DPR)||cv.height!=Math.round(VH*DPR)){cv.width=Math.round(VW*DPR);cv.height=Math.round(VH*DPR)}
+ g.setTransform(DPR,0,0,DPR,0,0);g.fillStyle=TH.page;g.fillRect(0,0,VW,VH);g.translate((VW-1536*K)/2,(VH-864*K)/2);g.scale(K,K)
+ const PX=268,PY=140,PW=1000,PH=500
+ g.globalAlpha=1;{const ox=768-LW/2;for(let i=0;i<LOGO.length;i+=3){const a=cl((t-.55*LOGO[i]/LW)/.4);if(a<=0)continue;g.globalAlpha=a;g.fillStyle=LOGO[i+1]<DOTY&&LOGO[i]>LW*DOTA&&LOGO[i]<LW*DOTB?TH.dot:TH.logo;g.beginPath();g.arc(ox+LOGO[i],112+LOGO[i+1],LOGO[i+2],0,6.2832);g.fill()}g.globalAlpha=1}
+ render(t)
+ const Z=K*DPR,bx=Math.round(((VW-1536*K)/2+PX*K)*DPR),by=Math.round(((VH-864*K)/2+PY*K)*DPR),bw=Math.round(PW*Z),bh=Math.round(PH*Z),cw=bw/W,ch=bh/H
+ if(!IMG||IMG.width!=bw||IMG.height!=bh)IMG=g.createImageData(bw,bh)
+ const px=new Uint32Array(IMG.data.buffer),D=IMG.data,GR=rgb(TH.ground);px.fill(255<<24|GR[2]<<16|GR[1]<<8|GR[0]);const used=new Set([TH.ground])
+ // one round dot, its edge softened by how much of each pixel it covers
+ const put=(c,x,y,r)=>{if(r<=0)return;const q=rgb(c);used.add(c);const X=(x+.5)*cw,Y=(y+.5)*ch;r*=cw;const x0=Math.max(0,Math.floor(X-r-.5)),x1=Math.min(bw-1,Math.floor(X+r+.5)),y0=Math.max(0,Math.floor(Y-r-.5)),y1=Math.min(bh-1,Math.floor(Y+r+.5))
+  for(let j=y0;j<=y1;j++)for(let i=x0;i<=x1;i++){const u=i+.5-X,v=j+.5-Y,a=r+.5-Math.sqrt(u*u+v*v);if(a<=0)continue;const k=(j*bw+i)*4;if(a>=1){D[k]=q[0];D[k+1]=q[1];D[k+2]=q[2]}else{D[k]+=(q[0]-D[k])*a;D[k+1]+=(q[1]-D[k+1])*a;D[k+2]+=(q[2]-D[k+2])*a}}}
+ const pick=(R,l,b)=>R[Math.max(0,Math.min(R.length-1,Math.round(l*(R.length-1)+b)))]
+ for(let j=0;j<N;j++){const c=O.c[j];if(c>.05){const s=O.k[j]==2?TH.sail:TH.skin;put(s[0],j%W,j/W|0,.72*Math.sqrt(c))}}
+ const SK=TH.skin.slice(1),SA=TH.sail.slice(1)
+ for(let y=0;y<H;y++)for(let x=0;x<W;x++){const j=y*W+x,b=BAY[(y&7)*8+(x&7)],a=O.i[j],c=O.c[j],h=O.s[j]
+  let e,s=1
+  if(a>.16+.05*b){const l=cl(a*1.32-.18),on=!LIGHT&&c>.5&&O.k[j]==1;e=pick(TH.ink_,(on?.5+.5*l:l)*(1-(LIGHT?.50:.70)*PALE[j]),b*.45)}
+  else if(c>.5+.4*b){e=pick(O.k[j]==2?SA:SK,LIGHT?mix(O.f[j],.86,.62*PALE[j]):O.f[j]*(1-.62*PALE[j]),b*.85);s=Math.sqrt(c)}
+  else if(h>.5&&(x-y+400)%HS==0)e=TH.hat[1]
+  else if(h>.5&&h<2)e=TH.hat[0]
+  else e=pick(TH.paper,PAPER[j],b*1.0)
+  put(e[0],x,y,R5[e[1]]*s)}
+ g.putImageData(IMG,bx,by);window.tones=used.size
+ const F=(w,c,a='left')=>{g.font=w+' 15px "JetBrains Mono",monospace';g.fillStyle=c;g.textAlign=a;g.textBaseline='alphabetic'},R=PX+PW,BY=658
+ g.fillStyle=TH.box;g.fillRect(PX,BY,PW,88);if(t%1.1<.6){g.fillStyle=TH.dot;g.fillRect(PX+20,BY+20,9,19)}
+ F(400,TH.dim);g.fillText('What should we change?',PX+38,BY+35);F(700,TH.acc);g.fillText('Build',PX+20,BY+67);F(400,TH.ink);g.fillText('claude-opus-5-6',PX+83,BY+67);F(400,TH.dim,'right');g.fillText('tab modes   / commands   @ files',R-20,BY+67)
+ F(400,TH.dim);g.fillText('~/Projects/cart',PX,776);F(400,TH.dim,'right');g.fillText('0.1.0',R,776)}
+Promise.all([FW_+' 60px '+FNAME,'400 15px "JetBrains Mono"','700 15px "JetBrains Mono"'].map(f=>document.fonts.load(f,'rewind'))).catch(()=>0).then(()=>{mkLogo()
+ window.ms=()=>{const a=performance.now();for(let i=0;i<20;i++)draw(i*1.3);return(performance.now()-a)/20}
+ window.shot=draw;if(Q.get('t')!==null){draw(+Q.get('t'));return}const t0=performance.now(),loop=()=>{draw((performance.now()-t0)/1000);setTimeout(()=>requestAnimationFrame(loop),20)};loop()})
+</script></body></html>

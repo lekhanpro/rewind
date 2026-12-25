@@ -1,0 +1,54 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Hue on your desktop</title>
+<meta name="claude:search" content="Interactive design preview of a terminal coding agent with a desktop companion. A dark desktop shows a terminal home screen with a handwritten name, and a small flat green pixel chameleon that talks in text bubbles, answers questions and can be dragged around. Buttons below play its sixteen animations.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+:root{color-scheme:dark;--ink:#f1efe9;--dim:#8b8a90;--mint:#5ecfa0}*{box-sizing:border-box;min-width:0}
+body{margin:0;background:#0b0c0e;color:var(--ink);font:15px/1.5 Inter,system-ui,sans-serif}
+#desk{position:relative;height:min(860px,100vh);min-height:640px;overflow:hidden;background:radial-gradient(90% 80% at 75% 0,#27403a 0,#14201f 45%,#0b0e10 100%)}
+#term{position:absolute;left:5%;top:6%;width:min(1000px,90%);height:80%;border-radius:14px;background:#101113f5;border:1px solid #ffffff1c;box-shadow:0 40px 90px #000a;overflow:hidden;display:flex;flex-direction:column;font:14px/1.6 'JetBrains Mono',ui-monospace,Menlo,monospace}
+#hero{flex:1;position:relative;display:grid;place-content:center;justify-items:center;background:radial-gradient(50% 60% at 50% 46%,#5ecfa01c,transparent)}
+#hero svg{width:min(800px,72vw);height:auto;overflow:visible}
+#line{fill:none;stroke:url(#ink);stroke-width:7;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:1;stroke-dashoffset:1;animation:w 1.1s .15s cubic-bezier(.5,.1,.3,1) forwards}
+#dot{fill:var(--mint);transform-origin:__DX__px __DY__px;animation:pop .35s 1.2s cubic-bezier(.3,1.9,.5,1) backwards}
+@keyframes w{to{stroke-dashoffset:0}}@keyframes pop{from{transform:scale(0)}}
+.facts{display:grid;grid-template-columns:auto auto;gap:4px 28px;margin-top:44px;color:var(--dim);animation:up .5s 1.2s backwards}.facts b{color:var(--ink);font-weight:400}@keyframes up{from{opacity:0;transform:translateY(6px)}}
+#ask{margin:0 22px;background:#1b1d20;border-radius:10px;padding:13px 16px;color:var(--dim);display:flex;gap:12px}#ask i{color:var(--mint);font-style:normal}#ask u{text-decoration:none;width:8px;background:var(--ink);animation:bl 1.1s steps(2) infinite}@keyframes bl{50%{opacity:0}}
+#foot{display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap;padding:12px 26px 16px;color:#6d6c73;font-size:13px}
+#pal{position:absolute;right:4%;bottom:26px;width:330px;display:flex;flex-direction:column;align-items:flex-end;touch-action:none}
+#hue{width:180px;height:144px;image-rendering:pixelated;cursor:grab;filter:drop-shadow(0 10px 8px #0007)}
+#chat{display:flex;flex-direction:column;gap:7px;width:100%;margin-bottom:2px;max-height:430px;overflow:hidden;justify-content:flex-end}
+.m{max-width:86%;padding:9px 13px;border-radius:18px;background:#24272b;box-shadow:0 6px 18px #0006;align-self:flex-end;border-bottom-right-radius:5px;animation:in .28s cubic-bezier(.2,1.4,.4,1)}
+.m.me{align-self:flex-start;background:var(--mint);color:#08251a;border-radius:18px;border-bottom-left-radius:5px}.m code{font:13px 'JetBrains Mono',monospace}
+@keyframes in{from{opacity:0;transform:translateY(10px) scale(.94)}}
+.dots{display:flex;gap:4px;padding:14px}.dots i{width:6px;height:6px;border-radius:9px;background:#9a9aa2;animation:dd 1s infinite}.dots i:nth-child(2){animation-delay:.15s}.dots i:nth-child(3){animation-delay:.3s}@keyframes dd{40%{transform:translateY(-4px)}}
+.b{display:flex;gap:7px;align-self:flex-end;flex-wrap:wrap;justify-content:flex-end;animation:in .28s}button{font:inherit;color:inherit;cursor:pointer;border:0}.b button{min-height:38px;padding:0 15px;border-radius:19px;background:#33373c;font-weight:500}.b button:first-child{background:var(--ink);color:#111}
+form{display:flex;width:100%;margin-top:2px}input{flex:1;font:inherit;font-size:16px;color:var(--ink);background:#1a1c1fe8;border:1px solid #ffffff24;border-radius:20px;height:42px;padding:0 16px}:focus-visible{outline:2px solid var(--mint);outline-offset:2px}
+#acts{display:flex;flex-wrap:wrap;gap:8px;padding:20px 5%}#acts button{min-height:44px;padding:0 15px;border-radius:9px;background:#1b1d20}#acts [aria-pressed=true]{background:var(--mint);color:#08251a;font-weight:600}
+p{margin:0;padding:0 5% 32px;color:#9a99a0;max-width:80ch}
+@media(max-width:1100px){#term{height:58%;width:90%}}@media(max-width:600px){#pal{width:290px}#foot span:last-child{display:none}.facts{font-size:12px}}
+@media(prefers-reduced-motion:reduce){*,*::before{animation:none!important}#line{stroke-dashoffset:0}}
+</style></head><body>
+<div id="desk"><div id="term"><div id="hero"><svg viewBox="0 0 680 __H__" role="img" aria-label="rewind"><defs><linearGradient id="ink" x1="0" x2="1"><stop stop-color="#fff"/><stop offset=".6" stop-color="#f1efe9"/><stop offset="1" stop-color="#5ecfa0"/></linearGradient></defs><path id="line" pathLength="1" d="__D__"/><circle id="dot" cx="__DX__" cy="__DY__" r="9"/></svg>
+<div class="facts"><span>Last time</span><b>fix the failing tests, 28 steps</b><span>Since then</span><b>2 files changed</b><span>Pick it up</span><b>/resume</b></div></div>
+<div id="ask"><i>›</i><u></u><span>What should we change?</span></div><div id="foot"><span>claude-opus-5-6&nbsp;&nbsp; ~/Projects/cart</span><span>/ commands&nbsp;&nbsp; @ files&nbsp;&nbsp; ← go back in time</span></div></div>
+<div id="pal"><div id="chat" aria-live="polite"></div><canvas id="hue" width="180" height="144" role="img" aria-label="Hue, a small green pixel chameleon"></canvas><form id="f"><input id="msg" autocomplete="off" placeholder="Text Hue" aria-label="Text Hue"></form></div></div>
+<div id="acts" aria-label="Animations"></div><p>A design preview: the conversation is scripted. In the real app these bubbles come from your running session, and your answer goes straight back to it. Drag Hue anywhere.</p>
+<script>{
+__PET__
+const $=i=>document.getElementById(i),g=$('hue').getContext('2d'),still=matchMedia('(prefers-reduced-motion:reduce)').matches;let act='wave',at=performance.now(),run=0
+const set=a=>{act=a;at=performance.now();for(const b of $('acts').children)b.setAttribute('aria-pressed',b.dataset.a==a)}
+$('acts').innerHTML=Object.entries(ACTS).map(([k,n])=>`<button type="button" id="a-${k}" data-a="${k}">${n}</button>`).join('')
+$('acts').onclick=e=>{const b=e.target.closest('button');if(b)set(b.dataset.a)}
+const paint=n=>{g.clearRect(0,0,180,144);for(const[k,c]of pet(act,still?.3:(n-at)/1000)){g.fillStyle=c;g.fillRect(k%PW*6,Math.floor(k/PW)*6,6,6)}requestAnimationFrame(paint)};requestAnimationFrame(paint)
+const wait=ms=>new Promise(r=>setTimeout(r,ms)),add=(c,h)=>{const d=document.createElement('div');d.className=c;if(typeof h=='string')d.innerHTML=h;$('chat').append(d);while($('chat').children.length>6)$('chat').firstChild.remove();return d}
+const say=async(h,a,id)=>{const d=add('m dots','<i></i><i></i><i></i>');await wait(750);d.remove();if(id!=run)throw 0;if(a)set(a);add('m',h);await wait(500)}
+const me=t=>{const d=add('m me','');d.textContent=t},pick=(o)=>new Promise(r=>{const d=add('b','');for(const t of o){const b=document.createElement('button');b.type='button';b.textContent=t;b.onclick=()=>{d.remove();me(t);r(t)};d.append(b)}})
+const story=async()=>{const id=++run,s=(h,a)=>say(h,a,id);try{await wait(1500);await s('Hey! 3 tests are failing in <code>cart.py</code>.','wave');await s('Want me to race a few fixes?','ask')
+const a=await pick(['Race 3','Just one','Later']);if(a=='Later'){await s('Okay. Wake me when you need me.','sleep');return}
+await s('On it. Your files stay untouched.','read');await wait(1900);set('type');await wait(2200);set('test');await wait(2000);await s(a=='Race 3'?'Lane 2 won. One line changed, all 8 tests pass.':'Fixed. One line changed, all 8 tests pass.','pass');await wait(900);await s('Copy it into your folder?','ask')
+const b=await pick(['Copy it','Show me','No, go back']);if(b=='Show me'){await s('<code>- if quantity &gt; minimum</code><br><code>+ if quantity &gt;= minimum</code>','read');const c=await pick(['Copy it','No, go back']);if(c!='Copy it'){await s('Rewinding to step 1. Nothing lost.','rewind');return}}else if(b=='No, go back'){await s('Rewinding to step 1. Nothing lost.','rewind');return}
+await s('Done. Say <code>undo</code> any time.','pass');await wait(3500);if(id==run)set('coffee')}catch(e){if(e)throw e}}
+story()
+$('f').onsubmit=async e=>{e.preventDefault();const t=$('msg').value.trim();if(!t)return;$('msg').value='';me(t);const id=++run;try{if(/undo|back|rewind/i.test(t))await say('Rewound one step. Your files are as they were.','rewind',id);else if(/bug/i.test(t))await say('Got it. Tasty.','bug',id);else if(/sleep|bye|night/i.test(t))await say('Night!','sleep',id);else if(/test/i.test(t)){await say('Running them now.','test',id);await wait(2200);await say('All green.','pass',id)}else await say('In the real app I would start on that right away. Try "run the tests", "undo" or "catch a bug".','think',id)}catch(e){if(e)throw e}}
+let dr=null;$('hue').onpointerdown=e=>{$('hue').setPointerCapture(e.pointerId);const r=$('pal').getBoundingClientRect(),d=$('desk').getBoundingClientRect();dr=[e.clientX-r.left,e.clientY-r.top,d]};$('hue').onpointermove=e=>{if(!dr)return;const[x,y,d]=dr,p=$('pal');p.style.right='auto';p.style.bottom=Math.max(0,d.bottom-(e.clientY-y)-p.offsetHeight)+'px';p.style.left=Math.max(-100,Math.min(d.width-200,e.clientX-x-d.left))+'px'};$('hue').onpointerup=()=>dr=null
+}</script></body></html>

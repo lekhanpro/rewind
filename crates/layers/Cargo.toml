@@ -1,0 +1,23 @@
+[package]
+name = "rw-layers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rw-core.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
+blake3.workspace = true
+ignore.workspace = true
+rustix.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+similar.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+xattr.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

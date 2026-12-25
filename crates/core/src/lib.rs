@@ -1,0 +1,408 @@
+//! Types shared by every part of Rewind. Nothing here does any work.
+//!
+//! The one idea: a session is a tree of steps. A step is one exchange that leaves the conversation valid
+//! (a user message, or a model reply together with the results of every tool it called) plus the files it changed.
+//! The conversation at a step is the messages on the path from the root. The files at a step are the layers on
+//! that path. So going back, and forking, is only ever "continue from another step".
+
+use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::path::PathBuf;
+use tokio::sync::mpsc;
+pub use tokio_util::sync::CancellationToken;
+
+pub type StepId = u32;
+/// One continuous line of work by the model. A race has several at once.
+pub type RunId = u32;
+
+pub const ROOT: StepId = 0;
+
+// ---------------------------------------------------------------- conversation
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "role", rename_all = "snake_case")]
+pub enum Message {
+    User {
+        text: String,
+    },
+    Assistant {
+        text: String,
+        calls: Vec<ToolCall>,
+        /// Provider data that must be sent back unchanged, such as signed reasoning.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        opaque: Option<Value>,
+    },
+    Tool {
+        call_id: String,
+        output: String,
+        ok: bool,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ToolCall {
+    pub id: String,
+    pub name: String,
+    /// A JSON object. If the model sent broken JSON this is a string holding the raw text.
+    pub args: Value,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ToolSpec {
+    pub name: String,
+    pub description: String,
+    /// JSON Schema for the arguments.
+    pub schema: Value,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Usage {
+    pub input: u64,
+    pub output: u64,
+    pub cached: u64,
+}
+
+impl std::ops::AddAssign for Usage {
+    fn add_assign(&mut self, o: Self) {
+        self.input += o.input;
+        self.output += o.output;
+        self.cached += o.cached;
+    }
+}
+
+// ---------------------------------------------------------------- steps
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StepKind {
+    Root,
+    User,
+    Model,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChangeKind {
+    Added,
+    Modified,
+    Deleted,
+}
+
+/// One file changed, relative to the parent step.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Change {
+    pub path: PathBuf,
+    pub kind: ChangeKind,
+    pub added: u32,
+    pub removed: u32,
+    /// Made by a shell command rather than an edit tool: exactly what other agents fail to undo.
+    pub by_shell: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Step {
+    pub id: StepId,
+    pub parent: Option<StepId>,
+    pub run: RunId,
+    pub kind: StepKind,
+    /// Short label for the timeline, one line.
+    pub title: String,
+    /// What this step adds to the conversation.
+    pub messages: Vec<Message>,
+    pub changes: Vec<Change>,
+    pub usage: Usage,
+    /// Milliseconds since the Unix epoch.
+    pub at: u64,
+    pub took_ms: u64,
+}
+
+/// The whole tree. Steps are never removed, so ids index straight into `steps`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Tree {
+    pub steps: Vec<Step>,
+}
+
+impl Tree {
+    pub fn get(&self, id: StepId) -> Option<&Step> {
+        self.steps.get(id as usize)
+    }
+    /// From the root to `id`, both included.
+    pub fn path(&self, id: StepId) -> Vec<StepId> {
+        let mut out = vec![];
+        let mut at = self.get(id);
+        while let Some(s) = at {
+            out.push(s.id);
+            at = s.parent.and_then(|p| self.get(p));
+        }
+        out.reverse();
+        out
+    }
+    pub fn children(&self, id: StepId) -> impl Iterator<Item = &Step> {
+        self.steps.iter().filter(move |s| s.parent == Some(id))
+    }
+    pub fn conversation(&self, id: StepId) -> Vec<Message> {
+        self.path(id)
+            .into_iter()
+            .flat_map(|s| self.steps[s as usize].messages.clone())
+            .collect()
+    }
+}
+
+// ---------------------------------------------------------------- the model
+
+pub struct Request {
+    pub system: String,
+    pub messages: Vec<Message>,
+    pub tools: Vec<ToolSpec>,
+    /// Which attempt in a race this is, from 0. Lets a scripted model answer differently per lane.
+    pub lane: u32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Delta {
+    Text(String),
+    Thinking(String),
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Reply {
+    pub text: String,
+    pub calls: Vec<ToolCall>,
+    pub usage: Usage,
+    pub opaque: Option<Value>,
+    /// The reply hit the output limit, so it may be cut off mid-thought.
+    pub truncated: bool,
+}
+
+#[async_trait]
+pub trait Provider: Send + Sync {
+    /// Shown in the interface, such as "claude-opus-5-6".
+    fn name(&self) -> String;
+    /// Streams deltas as they come and returns the full reply. Retries temporary failures itself, but never after
+    /// it has sent a delta. Returns promptly with an error once `cancel` fires.
+    async fn reply(
+        &self,
+        req: Request,
+        out: mpsc::Sender<Delta>,
+        cancel: CancellationToken,
+    ) -> anyhow::Result<Reply>;
+}
+
+// ---------------------------------------------------------------- files
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stream {
+    Out,
+    Err,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Exec {
+    pub command: String,
+    pub timeout_secs: u64,
+    /// Off by default. The interface asks the user first.
+    pub network: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ExecResult {
+    /// None when killed or timed out.
+    pub code: Option<i32>,
+    /// Stdout and stderr in arrival order, cut in the middle if huge.
+    pub output: String,
+    pub timed_out: bool,
+}
+
+/// What applying a step to the real folder would do.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ApplyPlan {
+    pub changes: Vec<Change>,
+    /// Files the user changed since the agent first touched them. Applying is refused while there are any.
+    pub conflicts: Vec<PathBuf>,
+    /// Changes left out on purpose, with the reason: .git, ignored build output, links that leave the folder.
+    pub skipped: Vec<(PathBuf, String)>,
+}
+
+/// Files as layers over the untouched project. Every path given is relative to the project; anything that
+/// escapes it, by `..`, an absolute path or a symlink, is an error.
+#[async_trait]
+pub trait Files: Send + Sync {
+    /// Start a writable layer on top of the layers of `parents` (root first). The layer belongs to `step`
+    /// but is not part of history until `commit`.
+    async fn begin(&self, step: StepId, parents: &[StepId]) -> anyhow::Result<()>;
+    /// Run a shell command inside the open layer of `step`. Output arrives on `out` as it is produced.
+    async fn exec(
+        &self,
+        step: StepId,
+        cmd: Exec,
+        out: mpsc::Sender<(Stream, String)>,
+        cancel: CancellationToken,
+    ) -> anyhow::Result<ExecResult>;
+    /// Reads as seen from `step`, open or committed. None when missing.
+    async fn read(&self, step: StepId, path: &str) -> anyhow::Result<Option<Vec<u8>>>;
+    /// Write a whole file into the open layer of `step`, creating folders.
+    async fn write(&self, step: StepId, path: &str, data: &[u8]) -> anyhow::Result<()>;
+    /// Close the layer and list what changed against the parent step. `.git` and ignored files are kept in the
+    /// layer but not listed.
+    async fn commit(&self, step: StepId) -> anyhow::Result<Vec<Change>>;
+    /// Give up on an open layer. Its files are left for the next cleanup.
+    async fn abandon(&self, step: StepId) -> anyhow::Result<()>;
+    /// Unified diff for one step against its parent, or against the untouched project when `whole`.
+    async fn diff(&self, step: StepId, whole: bool) -> anyhow::Result<String>;
+    async fn plan_apply(&self, step: StepId) -> anyhow::Result<ApplyPlan>;
+    /// Copy the files of `step` into the real project, keeping a backup. Refuses when there are conflicts.
+    /// Returns an id for `unapply`.
+    async fn apply(&self, step: StepId) -> anyhow::Result<String>;
+    /// Put back what the last apply overwrote. Refuses if those files changed again since.
+    async fn unapply(&self, id: &str) -> anyhow::Result<()>;
+}
+
+// ---------------------------------------------------------------- engine <-> interface
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunState {
+    Thinking,
+    /// Running a tool.
+    Working,
+    /// Waiting for the user to answer an `Ask`.
+    Waiting,
+    /// Running the race's check command.
+    Checking,
+    /// Finished its turn. In a race, `passed` says how the check went.
+    Done {
+        passed: Option<bool>,
+    },
+    Failed,
+    Cancelled,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum Event {
+    /// Sent first. `tree` holds the earlier steps when a session is resumed.
+    Ready {
+        project: PathBuf,
+        model: String,
+        tree: Tree,
+    },
+    /// A run began on top of `from`. Lanes of one race share `race`.
+    RunStarted {
+        run: RunId,
+        from: StepId,
+        race: Option<u32>,
+        lane: u32,
+    },
+    RunChanged {
+        run: RunId,
+        state: RunState,
+        #[serde(default)]
+        note: String,
+    },
+    Text {
+        run: RunId,
+        text: String,
+    },
+    Thinking {
+        run: RunId,
+        text: String,
+    },
+    ToolStarted {
+        run: RunId,
+        call: ToolCall,
+    },
+    ToolOutput {
+        run: RunId,
+        call_id: String,
+        text: String,
+    },
+    ToolEnded {
+        run: RunId,
+        call_id: String,
+        ok: bool,
+        output: String,
+    },
+    /// A step joined the tree. Clears that run's live text and tools.
+    StepAdded {
+        step: Step,
+    },
+    /// Something needs a yes or no, such as network access.
+    Ask {
+        id: u32,
+        run: RunId,
+        question: String,
+        detail: String,
+    },
+    /// Every lane has finished. `winner` is the last step of the best passing lane, if any passed.
+    RaceEnded {
+        race: u32,
+        winner: Option<StepId>,
+    },
+    Diff {
+        step: StepId,
+        whole: bool,
+        text: String,
+    },
+    ApplyPlanned {
+        step: StepId,
+        plan: ApplyPlan,
+    },
+    Applied {
+        step: StepId,
+        id: String,
+        files: u32,
+    },
+    Unapplied {
+        id: String,
+    },
+    Error {
+        run: Option<RunId>,
+        text: String,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "command", rename_all = "snake_case")]
+pub enum Command {
+    /// Say something on top of step `at`. If `at` already has children this is a fork.
+    Prompt {
+        at: StepId,
+        text: String,
+    },
+    /// The same prompt in `lanes` parallel runs. `check` is a shell command whose exit code 0 means passed.
+    Race {
+        at: StepId,
+        text: String,
+        lanes: u32,
+        check: Option<String>,
+    },
+    Cancel {
+        run: RunId,
+    },
+    Answer {
+        id: u32,
+        yes: bool,
+    },
+    Diff {
+        step: StepId,
+        whole: bool,
+    },
+    PlanApply {
+        step: StepId,
+    },
+    Apply {
+        step: StepId,
+    },
+    Unapply {
+        id: String,
+    },
+    Quit,
+}
+
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}

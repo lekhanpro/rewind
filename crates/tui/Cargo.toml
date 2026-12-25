@@ -1,0 +1,18 @@
+[package]
+name = "rw-tui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rw-core.workspace = true
+anyhow.workspace = true
+crossterm.workspace = true
+futures.workspace = true
+ratatui.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tachyonfx.workspace = true
+tokio.workspace = true
+unicode-width.workspace = true

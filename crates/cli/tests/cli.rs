@@ -1,0 +1,498 @@
+//! The real program against the demo project: real sandbox, real files, scripted model. Everything lives in a
+//! temporary folder, including the home folder the program sees.
+
+use serde_json::Value;
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::{BufRead, BufReader, Read, Write},
+    path::PathBuf,
+    process::{Command, Output, Stdio},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+const CHECK: &str = "python3 -m unittest";
+const FIX: &str = "fix the failing tests";
+
+struct Place {
+    tmp: tempfile::TempDir,
+    project: PathBuf,
+}
+
+impl Place {
+    fn new() -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::create_dir(tmp.path().join("home")).unwrap();
+        let project = tmp.path().join("cart");
+        rw_llm::scripted::demo_project(&project).unwrap();
+        Self { tmp, project }
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_rewind"));
+        c.args(args)
+            .current_dir(&self.project)
+            .stdin(Stdio::null())
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap())
+            .env("HOME", self.tmp.path().join("home"))
+            .env("TMPDIR", self.tmp.path());
+        c
+    }
+
+    fn rewind(&self, args: &[&str]) -> Output {
+        self.command(args).output().unwrap()
+    }
+
+    fn config(&self, text: &str) {
+        let dir = self.tmp.path().join("home/.config/rewind");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("config.toml"), text).unwrap();
+    }
+
+    fn files(&self) -> BTreeMap<String, String> {
+        let entries = fs::read_dir(&self.project).unwrap();
+        entries
+            .map(|e| e.unwrap())
+            .map(|e| {
+                (
+                    e.file_name().into_string().unwrap(),
+                    fs::read_to_string(e.path()).unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    fn tests_pass(&self) -> bool {
+        let mut c = Command::new("python3");
+        c.args(["-B", "-m", "unittest"]).current_dir(&self.project);
+        c.output().unwrap().status.success()
+    }
+}
+
+fn err(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stderr).into_owned()
+}
+fn out(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+#[track_caller]
+fn expect(o: &Output, code: i32, says: &str) {
+    assert_eq!(o.status.code(), Some(code), "{}\n{}", out(o), err(o));
+    assert!(err(o).contains(says), "wanted {says:?} in:\n{}", err(o));
+}
+fn events(o: &Output) -> Vec<Value> {
+    out(o)
+        .lines()
+        .map(|l| serde_json::from_str(l).expect(l))
+        .collect()
+}
+
+#[test]
+fn race_of_three_then_apply() {
+    let p = Place::new();
+    let before = p.files();
+    assert!(!p.tests_pass(), "the demo starts out broken");
+
+    let o = p.rewind(&[
+        "run", FIX, "--model", "demo", "--race", "3", "--check", CHECK, "--json",
+    ]);
+    expect(&o, 0, "");
+    assert_eq!(p.files(), before, "nothing may change without --apply");
+    let ev = events(&o);
+    assert_eq!(ev[0]["event"], "ready");
+    let mut passed: Vec<_> = ev
+        .iter()
+        .filter_map(|e| Some((e["run"].as_u64()?, e["state"]["done"]["passed"].as_bool()?)))
+        .collect();
+    passed.sort();
+    assert_eq!(passed, [(1, false), (2, true), (3, true)]);
+    let last = ev.last().unwrap();
+    assert_eq!(
+        (&last["event"], &last["exit_code"]),
+        (&"finished".into(), &0.into())
+    );
+    assert!(last["applied"].is_null());
+    // Lane 2 changes one comparison, lane 3 rewrites the module, so the smaller one wins.
+    let winner = last["step"].as_u64().unwrap();
+    let step = ev
+        .iter()
+        .find(|e| e["event"] == "step_added" && e["step"]["id"] == winner)
+        .unwrap();
+    assert_eq!(step["step"]["run"], 2);
+    let shell = ev
+        .iter()
+        .filter(|e| e["event"] == "step_added" && e["step"]["run"] == 2);
+    let shell: Vec<_> = shell
+        .flat_map(|e| e["step"]["changes"].as_array().unwrap())
+        .filter(|c| c["by_shell"] == true)
+        .map(|c| c["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        shell,
+        ["sample_receipt.txt"],
+        "a file changed by a shell command is tracked"
+    );
+
+    let o = p.rewind(&[
+        "run", FIX, "--model", "demo", "--race", "3", "--check", CHECK, "--apply",
+    ]);
+    expect(&o, 0, "applied 2 files");
+    assert!(err(&o).contains("attempt 2 won"), "{}", err(&o));
+    let mut want = before.clone();
+    want.insert(
+        "cart.py".into(),
+        before["cart.py"].replace("quantity > minimum:", "quantity >= minimum:"),
+    );
+    let receipt = "  3 x Mug           36.00  0% off\n      add 2 more for a bigger discount\n 10 x Notebook      \
+                   40.50  10% off\n      add 15 more for a bigger discount\n 25 x Pencil        16.00  20% off\n      \
+                   Total         92.50\n";
+    want.insert("sample_receipt.txt".into(), receipt.into());
+    assert_ne!(want["cart.py"], before["cart.py"]);
+    assert_eq!(p.files(), want);
+    assert!(p.tests_pass());
+
+    let o = p.rewind(&["sessions"]);
+    assert_eq!(out(&o).matches(FIX).count(), 2, "{}", out(&o));
+}
+
+#[test]
+fn a_single_run_and_its_check() {
+    let p = Place::new();
+    let before = p.files();
+    // The first lane of the demo gets it wrong on purpose.
+    let o = p.rewind(&["run", FIX, "--model", "demo", "--check", CHECK, "--apply"]);
+    expect(&o, 3, "nothing was applied");
+    assert_eq!(p.files(), before);
+
+    let o = p.rewind(&["run", FIX, "--model", "demo"]);
+    expect(&o, 0, "M cart.py");
+    assert!(out(&o).contains("Don't apply this attempt"), "{}", out(&o));
+    assert_eq!(p.files(), before);
+
+    let mut c = p.command(&["run", "-", "--model", "demo", "--apply"]);
+    let mut child = c
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(FIX.as_bytes())
+        .unwrap();
+    let o = child.wait_with_output().unwrap();
+    expect(&o, 0, "applied 2 files");
+    assert!(p.files()["cart.py"].contains("(4, 5), (9, 10), (24, 20)"));
+}
+
+#[test]
+fn an_edit_made_meanwhile_is_not_overwritten() {
+    let p = Place::new();
+    let mine = "# mine\n";
+    // The check runs last, in the sandbox, so it can hold the run open while the real file changes.
+    let check = format!("sleep 2; {CHECK}");
+    let args = [
+        "run", FIX, "--model", "demo", "--race", "2", "--check", &check, "--apply", "--json",
+    ];
+    let mut c = p.command(&args);
+    let mut child = c
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    lines
+        .by_ref()
+        .map(|l| l.unwrap())
+        .find(|l| l.contains("\"checking\"") && l.contains("\"run\":2"))
+        .unwrap();
+    fs::write(p.project.join("cart.py"), mine).unwrap();
+    let last = lines.last().unwrap().unwrap();
+    assert!(last.contains("\"exit_code\":4"), "{last}");
+    assert_eq!(child.wait().unwrap().code(), Some(4));
+    assert_eq!(p.files()["cart.py"], mine);
+}
+
+#[test]
+fn stopping_leaves_the_project_alone_and_the_session_readable() {
+    let p = Place::new();
+    let before = p.files();
+    let args = [
+        "run", FIX, "--model", "demo", "--check", "sleep 60", "--json",
+    ];
+    let mut child = p
+        .command(&args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    lines
+        .by_ref()
+        .map(|l| l.unwrap())
+        .find(|l| l.contains("\"checking\""))
+        .unwrap();
+    let begun = Instant::now();
+    let killed = Command::new("kill")
+        .args(["-INT", &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    let last = lines.last().unwrap().unwrap();
+    assert_eq!(child.wait().unwrap().code(), Some(130));
+    assert!(
+        begun.elapsed() < Duration::from_secs(8),
+        "took {:?}",
+        begun.elapsed()
+    );
+    assert!(last.contains("\"exit_code\":130"), "{last}");
+    assert_eq!(p.files(), before);
+    let o = p.rewind(&["sessions"]);
+    assert!(
+        out(&o).contains(FIX) && !out(&o).contains("(open)"),
+        "{}",
+        out(&o)
+    );
+}
+
+#[test]
+fn wrong_usage_is_explained() {
+    let p = Place::new();
+    let run = |args: &[&str]| p.rewind(args);
+    expect(&run(&["run", FIX]), 2, "rewind demo");
+    expect(&run(&["run", FIX]), 2, "ANTHROPIC_API_KEY");
+    expect(
+        &run(&["run", FIX, "--model", "gemini/x"]),
+        2,
+        "GEMINI_API_KEY",
+    );
+    expect(&run(&["run", " ", "--model", "demo"]), 2, "prompt is empty");
+    expect(
+        &run(&["run", FIX, "--model", "demo", "--race", "2", "--apply"]),
+        2,
+        "--check",
+    );
+    expect(
+        &run(&["run", FIX, "--model", "demo", "--project", "/"]),
+        2,
+        "root of the whole system",
+    );
+    let home = p.tmp.path().join("home");
+    expect(
+        &run(&[
+            "run",
+            FIX,
+            "--model",
+            "demo",
+            "--project",
+            home.to_str().unwrap(),
+        ]),
+        2,
+        "your home folder",
+    );
+    expect(&run(&["run", FIX, "--project", "/no/such"]), 2, "/no/such");
+    expect(&run(&[]), 2, "not a terminal");
+    expect(&run(&["demo"]), 2, "not a terminal");
+    expect(&run(&["demo", "--model", "x"]), 2, "--model");
+    expect(&run(&["sesions"]), 2, "rewind sessions");
+    expect(&run(&["--new", "doctor"]), 2, "--new");
+    expect(&run(&["run", FIX, "--nope"]), 2, "--nope");
+    let share = home.join(".local/share");
+    fs::create_dir_all(&share).unwrap();
+    expect(
+        &run(&[
+            "run",
+            FIX,
+            "--model",
+            "demo",
+            "--project",
+            share.to_str().unwrap(),
+        ]),
+        2,
+        "inside each other",
+    );
+    // None of that may leave a session behind.
+    assert!(!home.join(".local/share/rewind").exists());
+    assert!(out(&run(&["sessions"])).contains("No sessions"));
+}
+
+#[test]
+fn config_files() {
+    let p = Place::new();
+    let o = p.rewind(&["init-config"]);
+    expect(&o, 0, "");
+    let file = p.tmp.path().join("home/.config/rewind/config.toml");
+    assert!(fs::read_to_string(&file).unwrap().contains("max_turns"));
+    expect(&p.rewind(&["init-config"]), 2, "exists already");
+
+    p.config("model = \"demo\"\n");
+    expect(&p.rewind(&["run", "hello"]), 0, "model demo");
+    p.config("modle = \"demo\"\n");
+    expect(&p.rewind(&["run", "hello"]), 2, "modle");
+
+    p.config("model = \"demo\"\n");
+    let theirs = p.project.join("rewind.toml");
+    fs::write(&theirs, format!("check = \"{CHECK}\"\n")).unwrap();
+    expect(&p.rewind(&["run", FIX, "--race", "1"]), 3, "did not pass");
+    fs::write(&theirs, "max_turns = 1\n").unwrap();
+    expect(&p.rewind(&["run", FIX]), 1, "Stopped after 1 turns");
+    for bad in [
+        "allow_network = true",
+        "expose = [\"/\"]",
+        "[provider]\nbase_url = \"http://x\"",
+    ] {
+        fs::write(&theirs, bad).unwrap();
+        expect(&p.rewind(&["run", FIX]), 2, "a project may not set");
+    }
+    // The text of a linked file must not show up in the error.
+    fs::remove_file(&theirs).unwrap();
+    fs::write(p.tmp.path().join("private"), "token hunter2").unwrap();
+    std::os::unix::fs::symlink("../private", &theirs).unwrap();
+    let o = p.rewind(&["run", FIX]);
+    expect(&o, 2, "not a regular file");
+    assert!(!err(&o).contains("hunter2"));
+}
+
+#[test]
+fn doctor_reports() {
+    let p = Place::new();
+    let o = p.rewind(&["doctor"]);
+    assert_eq!(o.status.code(), Some(1), "no model is set up");
+    let text = out(&o);
+    assert!(
+        text.contains("ANTHROPIC_API_KEY") && text.contains("bubblewrap"),
+        "{text}"
+    );
+
+    let secret = "sk-very-secret";
+    let mut c = p.command(&["doctor"]);
+    let o = c.env("ANTHROPIC_API_KEY", secret).output().unwrap();
+    let text = out(&o);
+    assert_eq!(o.status.code(), Some(0), "{text}");
+    assert!(
+        text.contains("with a key") && !text.contains(secret),
+        "{text}"
+    );
+}
+
+#[test]
+fn an_open_session_is_not_opened_twice() {
+    let p = Place::new();
+    p.config("model = \"demo\"\n");
+    expect(&p.rewind(&["run", "hello"]), 0, "");
+    let projects = p.tmp.path().join("home/.local/share/rewind/projects");
+    let project = fs::read_dir(projects)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let session = fs::read_dir(project.join("sessions"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let lock = fs::File::open(session.join("lock")).unwrap();
+    lock.lock().unwrap();
+    assert!(out(&p.rewind(&["sessions"])).contains("(open)"));
+    // Another run gets a session of its own.
+    expect(&p.rewind(&["run", "hello"]), 0, "");
+    let text = in_terminal(
+        &p,
+        &["--session", session.file_name().unwrap().to_str().unwrap()],
+        "",
+    );
+    assert!(text.contains("open in another Rewind"), "{text}");
+}
+
+/// Runs in a pseudo-terminal made by util-linux `script`, types `keys`, and returns everything drawn.
+fn in_terminal(p: &Place, args: &[&str], keys: &str) -> String {
+    let command = p.command(args);
+    let quoted: Vec<_> = std::iter::once(command.get_program())
+        .chain(command.get_args())
+        .map(|a| format!("'{}'", a.to_str().unwrap()))
+        .collect();
+    let line = format!(
+        "stty rows 30 cols 100; {}; echo \"exit=$?\"; stty -a",
+        quoted.join(" ")
+    );
+    let mut c = Command::new("script");
+    c.args(["-qec", &line, "/dev/null"])
+        .current_dir(&p.project)
+        .env_clear()
+        .envs(command.get_envs().filter_map(|(k, v)| Some((k, v?))))
+        .env("TERM", "xterm-256color")
+        .env("SHELL", "/bin/sh")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped());
+    let mut child = c.spawn().unwrap();
+    let stdin = Arc::new(Mutex::new(child.stdin.take().unwrap()));
+    let mut stdout = child.stdout.take().unwrap();
+    // Failing to write means the program ended early, and then what it said is more telling.
+    let answers = stdin.clone();
+    let reader = std::thread::spawn(move || {
+        let (mut seen, mut buf) = (vec![], [0; 4096]);
+        while let Ok(n @ 1..) = stdout.read(&mut buf) {
+            let from = seen.len();
+            seen.extend_from_slice(&buf[..n]);
+            // A terminal answers when asked for the cursor position and for what it is.
+            for (question, answer) in [("\x1b[6n", "\x1b[1;1R"), ("\x1b[c", "\x1b[?62c")] {
+                let new = &seen[from.saturating_sub(question.len() - 1)..];
+                if new
+                    .windows(question.len())
+                    .any(|w| w == question.as_bytes())
+                {
+                    let _ = answers.lock().unwrap().write_all(answer.as_bytes());
+                }
+            }
+        }
+        seen
+    });
+    for part in keys.split('|') {
+        std::thread::sleep(Duration::from_millis(1500));
+        let _ = stdin.lock().unwrap().write_all(part.as_bytes());
+    }
+    let deadline = Instant::now() + Duration::from_secs(40);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() > deadline {
+            let _ = child.kill();
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    String::from_utf8_lossy(&reader.join().unwrap()).into_owned()
+}
+
+#[test]
+fn the_interface_opens_and_puts_the_terminal_back() {
+    if Command::new("script").arg("--version").output().is_err() {
+        eprintln!("skipped: needs `script` from util-linux");
+        return;
+    }
+    let p = Place::new();
+    p.config("model = \"demo\"\n");
+    let text = in_terminal(&p, &["what are you"], "|/quit|\r");
+    assert!(
+        text.contains("\x1b[?1049h") && text.contains("\x1b[?1049l"),
+        "{text:?}"
+    );
+    let after = text.rsplit("\x1b[?1049l").next().unwrap();
+    assert!(after.contains("exit=0"), "{after:?}");
+    assert!(
+        after.contains(" icanon") && after.contains(" echo "),
+        "{after:?}"
+    );
+    // The first prompt went out by itself, and the session was kept.
+    assert!(out(&p.rewind(&["sessions"])).contains("what are you"));
+
+    let text = in_terminal(&p, &["demo", "--reduced-motion"], "|/quit|\r");
+    let after = text.rsplit("\x1b[?1049l").next().unwrap();
+    assert!(
+        after.contains("rewind-demo-") && after.contains("exit=0"),
+        "{after:?}"
+    );
+}

@@ -1,0 +1,16 @@
+{
+  "command": ["{bin}", "demo"],
+  "size": [160, 45],
+  "ready": "use the example",
+  "paints": true,
+  "stream": [
+    {"type": "/race 3 python3 -m unittest", "cps": 200},
+    {"key": "enter"},
+    {"type": "Fix the failing tests", "cps": 200},
+    {"key": "enter"},
+    {"sleep": 1}
+  ],
+  "finished": [{"quiet": 3, "timeout": 90}],
+  "quit": [{"key": "ctrl+c", "every": 0.05}, {"key": "ctrl+c", "every": 0}],
+  "idle_seconds": 10
+}

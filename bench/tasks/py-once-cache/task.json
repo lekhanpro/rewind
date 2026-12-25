@@ -1,0 +1,1 @@
+{"title": "Compute once under threads", "language": "python", "kind": "race", "needs": ["python3"], "check": ["python3", "check_once.py"]}

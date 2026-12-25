@@ -1,0 +1,1 @@
+{"title": "Log summary with long lines", "language": "go", "kind": "API misuse", "needs": ["go"], "check": ["go", "test", "-count=1", "-timeout=20s", "."]}

@@ -1,0 +1,1 @@
+{"title": "HTTP byte ranges", "language": "python", "kind": "off-by-one", "needs": ["python3"], "check": ["python3", "check_range.py"]}

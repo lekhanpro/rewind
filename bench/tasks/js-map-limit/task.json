@@ -1,0 +1,1 @@
+{"title": "Concurrency limited map", "language": "javascript", "kind": "async race", "needs": ["node"], "check": ["node", "check.mjs"]}

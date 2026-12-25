@@ -1,0 +1,556 @@
+//! The tools the model can call. Every problem comes back as text the model can act on.
+
+mod edit;
+mod search;
+
+use crate::text::{cut_middle, head, tail};
+use anyhow::{anyhow, bail, ensure};
+use rw_core::*;
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use std::path::{Component, Path};
+use std::time::Duration;
+use tokio::sync::mpsc;
+
+const MAX_READ_FILE: usize = 5_000_000;
+const MAX_READ_OUT: usize = 40_000;
+const MAX_LINES: usize = 2000;
+const MAX_LINE: usize = 2000;
+const MAX_COMMAND_OUT: usize = 30_000;
+const DEFAULT_TIMEOUT: u64 = 120;
+const MAX_TIMEOUT: u64 = 600;
+/// How long a cancelled command gets to hand over its output before it is dropped.
+const CANCEL_GRACE: Duration = Duration::from_secs(2);
+
+pub const CANCELLED: &str = "cancelled by user";
+
+// The aliases are names other agents use for the same thing, which models tend to slip into.
+
+#[derive(Debug, Deserialize)]
+pub struct Read {
+    #[serde(alias = "file_path")]
+    path: String,
+    offset: Option<usize>,
+    limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Write {
+    #[serde(alias = "file_path")]
+    path: String,
+    content: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Edit {
+    #[serde(alias = "file_path")]
+    path: String,
+    #[serde(alias = "old_string")]
+    old: String,
+    #[serde(alias = "new_string")]
+    new: String,
+    #[serde(default)]
+    replace_all: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Bash {
+    pub command: String,
+    timeout: Option<u64>,
+    #[serde(default)]
+    pub network: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Ls {
+    path: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Grep {
+    pattern: String,
+    path: Option<String>,
+    glob: Option<String>,
+    #[serde(default)]
+    ignore_case: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Glob {
+    pattern: String,
+    path: Option<String>,
+}
+
+#[derive(Debug)]
+pub enum Tool {
+    Read(Read),
+    Write(Write),
+    Edit(Edit),
+    Bash(Bash),
+    Ls(Ls),
+    Grep(Grep),
+    Glob(Glob),
+}
+
+pub fn specs() -> Vec<ToolSpec> {
+    let spec = |name: &str, description: &str, required: &[&str], properties: Value| ToolSpec {
+        name: name.into(),
+        description: description.into(),
+        schema: json!({
+            "type": "object",
+            "properties": properties,
+            "required": required,
+            "additionalProperties": false,
+        }),
+    };
+    let s = |d: &str| json!({"type": "string", "description": d});
+    let n = |d: &str| json!({"type": "integer", "minimum": 1, "description": d});
+    let b = |d: &str| json!({"type": "boolean", "description": d});
+    vec![
+        spec(
+            "read",
+            "Read a text file with line numbers. Long files come in parts: continue with offset.",
+            &["path"],
+            json!({
+                "path": s("File, relative to the project."),
+                "offset": n("First line to show, from 1."),
+                "limit": n("How many lines to show, 2000 at most."),
+            }),
+        ),
+        spec(
+            "write",
+            "Create a file, or replace all of an existing one. Folders are created as needed.",
+            &["path", "content"],
+            json!({"path": s("File, relative to the project."), "content": s("The whole new content.")}),
+        ),
+        spec(
+            "edit",
+            "Replace text in a file. `old` must match the file exactly, including indentation and without the line \
+             numbers that `read` shows, and must occur once unless replace_all is set.",
+            &["path", "old", "new"],
+            json!({
+                "path": s("File, relative to the project."),
+                "old": s("The text to replace, with enough lines around it to be unique."),
+                "new": s("The text to put there."),
+                "replace_all": b("Replace every occurrence."),
+            }),
+        ),
+        spec(
+            "bash",
+            "Run a shell command in the project folder, in a sandbox. Returns stdout, stderr and the exit code.",
+            &["command"],
+            json!({
+                "command": s("The command."),
+                "timeout": n("Seconds before it is stopped. 120 by default, 600 at most."),
+                "network": b("Ask the user for network access. Only when the command cannot work without it."),
+            }),
+        ),
+        spec(
+            "ls",
+            "List one folder, hidden files included. Folders end with a slash.",
+            &[],
+            json!({"path": s("Folder, relative to the project. The project itself by default.")}),
+        ),
+        spec(
+            "grep",
+            "Search file contents with a regular expression. Ignored files are skipped. Returns path:line:text.",
+            &["pattern"],
+            json!({
+                "pattern": s("Regular expression."),
+                "path": s("File or folder to search. The whole project by default."),
+                "glob": s("Only files with matching names, such as *.rs"),
+                "ignore_case": b("Ignore upper and lower case."),
+            }),
+        ),
+        spec(
+            "glob",
+            "Find files by name, such as *.rs or src/**/*.ts. Ignored files are skipped.",
+            &["pattern"],
+            json!({
+                "pattern": s("Pattern. Without a slash it matches names at any depth."),
+                "path": s("Folder to look in. The whole project by default."),
+            }),
+        ),
+    ]
+}
+
+/// Checks a call before anything runs.
+pub fn parse(call: &ToolCall, truncated: bool, project: &Path) -> anyhow::Result<Tool> {
+    let args = match &call.args {
+        Value::Null => json!({}),
+        Value::String(s) if s.trim().is_empty() => json!({}),
+        Value::String(raw) => match serde_json::from_str::<Value>(raw) {
+            Ok(v) if v.is_object() => v,
+            Ok(_) => bail!("The arguments of `{}` must be a JSON object.", call.name),
+            Err(_) if truncated => bail!(
+                "Your reply hit the output limit, so the arguments of `{}` were cut off and nothing was done. Send \
+                 less at once, for example write the file in several smaller parts.",
+                call.name
+            ),
+            Err(e) => bail!(
+                "The arguments of `{}` are not valid JSON ({e}). Nothing was done. They began with: {}\nSend the \
+                 call again as one JSON object, with quotes, backslashes and newlines inside strings escaped.",
+                call.name,
+                head(raw, 200)
+            ),
+        },
+        other => other.clone(),
+    };
+    fn to<T: DeserializeOwned>(name: &str, args: Value) -> anyhow::Result<T> {
+        serde_json::from_value(args).map_err(|e| {
+            let schema = specs().into_iter().find(|s| s.name == name);
+            let schema = schema.map_or(Value::Null, |s| s.schema);
+            anyhow!(
+                "Wrong arguments for `{name}`: {e}. Expected: {}. Required: {}",
+                schema["properties"],
+                schema["required"]
+            )
+        })
+    }
+    let name = call.name.as_str();
+    let clean = |path: &mut String| -> anyhow::Result<()> {
+        *path = relative(path, project)?;
+        Ok(())
+    };
+    let clean_dir = |path: &mut Option<String>| -> anyhow::Result<()> {
+        let given = path.as_deref().filter(|p| !p.is_empty()).unwrap_or(".");
+        *path = Some(relative(given, project)?);
+        Ok(())
+    };
+    Ok(match name {
+        "read" => {
+            let mut a: Read = to(name, args)?;
+            clean(&mut a.path)?;
+            Tool::Read(a)
+        }
+        "write" => {
+            let mut a: Write = to(name, args)?;
+            clean(&mut a.path)?;
+            Tool::Write(a)
+        }
+        "edit" => {
+            let mut a: Edit = to(name, args)?;
+            clean(&mut a.path)?;
+            Tool::Edit(a)
+        }
+        "bash" => {
+            let a: Bash = to(name, args)?;
+            ensure!(!a.command.trim().is_empty(), "`command` is empty.");
+            ensure!(!a.command.contains('\0'), "`command` contains a NUL byte.");
+            Tool::Bash(a)
+        }
+        "ls" => {
+            let mut a: Ls = to(name, args)?;
+            clean_dir(&mut a.path)?;
+            Tool::Ls(a)
+        }
+        "grep" => {
+            let mut a: Grep = to(name, args)?;
+            ensure!(!a.pattern.is_empty(), "`pattern` is empty.");
+            clean_dir(&mut a.path)?;
+            Tool::Grep(a)
+        }
+        "glob" => {
+            let mut a: Glob = to(name, args)?;
+            if let Ok(rest) = Path::new(&a.pattern).strip_prefix(project) {
+                a.pattern = rest.to_string_lossy().into_owned();
+            }
+            ensure!(!a.pattern.is_empty(), "`pattern` is empty.");
+            ensure!(
+                !a.pattern.starts_with(['!', '/']) && !a.pattern.split('/').any(|p| p == ".."),
+                "`pattern` must be relative to the project and not start with `!`. Use `path` to look in a folder."
+            );
+            clean_dir(&mut a.path)?;
+            Tool::Glob(a)
+        }
+        other => {
+            let names: Vec<_> = specs().into_iter().map(|s| s.name).collect();
+            bail!(
+                "There is no tool `{other}`. The tools are: {}.",
+                names.join(", ")
+            )
+        }
+    })
+}
+
+/// The path relative to the project, without `.` and `..`. Models often send absolute paths, so those inside the
+/// project are accepted. Files does the real checking; this is for clear messages.
+fn relative(path: &str, project: &Path) -> anyhow::Result<String> {
+    ensure!(!path.trim().is_empty(), "`path` is empty.");
+    ensure!(!path.contains('\0'), "`path` contains a NUL byte.");
+    let given = Path::new(path);
+    let mut parts: Vec<&str> = vec![];
+    for part in given.strip_prefix(project).unwrap_or(given).components() {
+        match part {
+            Component::CurDir => {}
+            Component::Normal(p) => parts.extend(p.to_str()),
+            Component::ParentDir if parts.pop().is_some() => {}
+            _ => bail!(
+                "{path} is outside the project. Use a path relative to {}.",
+                project.display()
+            ),
+        }
+    }
+    Ok(if parts.is_empty() {
+        ".".into()
+    } else {
+        parts.join("/")
+    })
+}
+
+/// What a tool needs to run.
+pub struct Cx<'a> {
+    pub files: &'a dyn Files,
+    pub layer: LayerId,
+    pub cancel: &'a CancellationToken,
+}
+
+impl Cx<'_> {
+    pub async fn exec(
+        &self,
+        command: String,
+        timeout_secs: u64,
+        network: bool,
+        on_out: impl FnMut((Stream, String)) + Send,
+    ) -> anyhow::Result<ExecResult> {
+        let (tx, rx) = mpsc::channel(64);
+        let cmd = Exec {
+            command,
+            timeout_secs,
+            network,
+        };
+        let run = self.files.exec(self.layer, cmd, tx, self.cancel.clone());
+        let run = async {
+            tokio::select! {
+                r = run => r,
+                _ = async {
+                    self.cancel.cancelled().await;
+                    tokio::time::sleep(CANCEL_GRACE).await;
+                } => Err(anyhow!("the command did not stop in time")),
+            }
+        };
+        pump(run, rx, on_out).await
+    }
+
+    async fn text(&self, path: &str) -> anyhow::Result<String> {
+        let Some(bytes) = self.files.read(self.layer, path).await? else {
+            bail!("{path} does not exist. Use `glob` or `ls` to find the right path.");
+        };
+        ensure!(
+            bytes.len() <= MAX_READ_FILE,
+            "{path} is too large to open ({} MB). Use `grep`, or `bash` with head, tail or sed, to see parts of it.",
+            bytes.len() / 1_000_000
+        );
+        match String::from_utf8(bytes) {
+            Ok(s) if !s.contains('\0') => Ok(s),
+            _ => bail!(
+                "{path} is not a UTF-8 text file. Use `bash` with file, xxd or iconv to inspect it."
+            ),
+        }
+    }
+}
+
+/// Runs `fut` while handing over everything it sends.
+pub async fn pump<T, R>(
+    fut: impl Future<Output = R>,
+    mut rx: mpsc::Receiver<T>,
+    mut on: impl FnMut(T),
+) -> R {
+    tokio::pin!(fut);
+    let mut open = true;
+    loop {
+        tokio::select! {
+            biased;
+            item = rx.recv(), if open => match item {
+                Some(item) => on(item),
+                None => open = false,
+            },
+            result = &mut fut => {
+                while let Ok(item) = rx.try_recv() {
+                    on(item);
+                }
+                return result;
+            }
+        }
+    }
+}
+
+impl Tool {
+    /// Whether it can change files, and so whether the step needs a layer.
+    pub fn changes_files(&self) -> bool {
+        matches!(self, Tool::Write(_) | Tool::Edit(_) | Tool::Bash(_))
+    }
+
+    /// Ok is a success, Err a failure the model should read.
+    pub async fn run(
+        self,
+        cx: &Cx<'_>,
+        mut on_out: impl FnMut(String) + Send,
+    ) -> anyhow::Result<String> {
+        match self {
+            Tool::Read(a) => read(&cx.text(&a.path).await?, &a),
+            Tool::Write(a) => {
+                ensure!(a.path != ".", "`path` must name a file.");
+                cx.files
+                    .write(cx.layer, &a.path, a.content.as_bytes())
+                    .await?;
+                Ok(format!(
+                    "Wrote {} ({} lines).",
+                    a.path,
+                    a.content.lines().count()
+                ))
+            }
+            Tool::Edit(a) => {
+                let text = cx.text(&a.path).await?;
+                let (new, done) = edit::apply(&text, &a)?;
+                cx.files.write(cx.layer, &a.path, new.as_bytes()).await?;
+                Ok(done)
+            }
+            Tool::Bash(a) => bash(cx, a, &mut on_out).await,
+            Tool::Ls(a) => search::ls(cx, a).await,
+            Tool::Grep(a) => search::grep(cx, a).await,
+            Tool::Glob(a) => search::glob(cx, a).await,
+        }
+    }
+}
+
+fn read(text: &str, a: &Read) -> anyhow::Result<String> {
+    let total = text.lines().count();
+    let from = a.offset.unwrap_or(1).max(1);
+    if total == 0 {
+        return Ok("(the file is empty)".into());
+    }
+    ensure!(
+        from <= total,
+        "{} has only {total} lines, so there is nothing at line {from}.",
+        a.path
+    );
+    let limit = a.limit.unwrap_or(MAX_LINES).clamp(1, MAX_LINES);
+    let mut out = String::new();
+    let mut last = from - 1;
+    for (i, line) in text.lines().enumerate().skip(from - 1).take(limit) {
+        let shown = head(line, MAX_LINE);
+        if out.len() + shown.len() > MAX_READ_OUT {
+            break;
+        }
+        let cut = if shown.len() < line.len() {
+            " [line cut]"
+        } else {
+            ""
+        };
+        out.push_str(&format!("{:>5}\t{shown}{cut}\n", i + 1));
+        last = i + 1;
+    }
+    if last < total {
+        out.push_str(&format!(
+            "[lines {from} to {last} of {total}. Continue with offset {}.]",
+            last + 1
+        ));
+    }
+    Ok(out)
+}
+
+async fn bash(
+    cx: &Cx<'_>,
+    a: Bash,
+    on_out: &mut (dyn FnMut(String) + Send),
+) -> anyhow::Result<String> {
+    let timeout = a.timeout.unwrap_or(DEFAULT_TIMEOUT).clamp(1, MAX_TIMEOUT);
+    // Kept in case the command has to be dropped before it can return its output itself.
+    let mut seen = String::new();
+    let result = cx
+        .exec(a.command, timeout, a.network, |(_, chunk)| {
+            seen.push_str(&chunk);
+            if seen.len() > MAX_COMMAND_OUT * 4 {
+                seen = tail(&seen, MAX_COMMAND_OUT).to_string();
+            }
+            on_out(chunk);
+        })
+        .await;
+    let with = |output: String, note: String| {
+        let output = cut_middle(output, MAX_COMMAND_OUT);
+        match output.trim_end() {
+            "" => note,
+            out => format!("{out}\n{note}"),
+        }
+    };
+    match result {
+        Ok(r) if r.timed_out => bail!(with(
+            r.output,
+            format!(
+                "[stopped after {timeout} seconds. Set `timeout` higher if it needs longer, and do not start servers \
+                 or anything that waits for input.]"
+            )
+        )),
+        Ok(r) => match r.code {
+            Some(0) if r.output.trim().is_empty() => Ok("(no output)".into()),
+            Some(0) => Ok(with(r.output, "[exit code 0]".into())),
+            Some(code) => bail!(with(r.output, format!("[exit code {code}]"))),
+            None if cx.cancel.is_cancelled() => bail!(with(r.output, format!("[{CANCELLED}]"))),
+            None => bail!(with(r.output, "[killed]".into())),
+        },
+        Err(_) if cx.cancel.is_cancelled() => bail!(with(seen, format!("[{CANCELLED}]"))),
+        Err(e) => bail!(with(seen, format!("[the command could not run: {e:#}]"))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn check(name: &str, args: Value) -> Result<Tool, String> {
+        let call = ToolCall {
+            id: "1".into(),
+            name: name.into(),
+            args,
+        };
+        parse(&call, false, Path::new("/home/me/app")).map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn arguments_are_checked() {
+        let bad = |n, a, want: &str| {
+            let e = check(n, a).unwrap_err();
+            assert!(e.contains(want), "{e}");
+        };
+        bad("read", json!({}), "missing field `path`");
+        bad("read", json!({"path": "../x"}), "outside the project");
+        bad(
+            "read",
+            json!({"path": "/etc/passwd"}),
+            "outside the project",
+        );
+        bad("bash", json!({"command": " "}), "empty");
+        bad("bash", json!("{\"command\": \"ls"), "not valid JSON");
+        bad("fly", json!({}), "no tool `fly`");
+        bad("glob", json!({"pattern": "../*"}), "relative");
+        assert!(matches!(
+            check("read", json!({"file_path": "/home/me/app/src/./a/../b.rs"})),
+            Ok(Tool::Read(r)) if r.path == "src/b.rs"
+        ));
+        assert!(
+            matches!(check("ls", json!("")), Ok(Tool::Ls(l)) if l.path.as_deref() == Some("."))
+        );
+    }
+
+    #[test]
+    fn read_in_parts() {
+        let text: String = (1..=10).map(|i| format!("l{i}\n")).collect();
+        let part = |offset, limit| {
+            let path = "f".into();
+            read(
+                &text,
+                &Read {
+                    path,
+                    offset,
+                    limit,
+                },
+            )
+        };
+        let out = part(Some(3), Some(2)).unwrap();
+        assert!(out.starts_with("    3\tl3\n    4\tl4\n[lines 3 to 4 of 10"));
+        assert!(part(Some(11), None).is_err());
+        assert!(!part(None, None).unwrap().contains("Continue"));
+    }
+}

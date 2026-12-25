@@ -1,0 +1,1 @@
+{"title": "Prune old backups", "language": "shell", "kind": "path handling", "needs": ["bash", "python3"], "check": ["python3", "check_script.py"]}

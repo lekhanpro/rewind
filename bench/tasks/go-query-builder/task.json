@@ -1,0 +1,1 @@
+{"title": "Queries that share a base", "language": "go", "kind": "slice aliasing", "needs": ["go"], "check": ["go", "test", "-count=1", "-timeout=20s", "."]}

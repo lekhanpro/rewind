@@ -1,0 +1,1 @@
+{"title": "One place for carrier rules", "language": "python", "kind": "refactor", "needs": ["python3"], "check": ["python3", "check_shipping.py"]}

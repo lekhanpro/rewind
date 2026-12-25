@@ -1,0 +1,1 @@
+{"title": "Static files stay in their folder", "language": "javascript", "kind": "path handling", "needs": ["node"], "check": ["node", "check.mjs"]}

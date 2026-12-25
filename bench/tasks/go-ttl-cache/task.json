@@ -1,0 +1,1 @@
+{"title": "TTL cache under load", "language": "go", "kind": "race", "needs": ["go", "gcc"], "check": ["go", "test", "-race", "-count=1", "-timeout=20s", "."]}

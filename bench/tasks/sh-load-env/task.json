@@ -1,0 +1,1 @@
+{"title": "Load a .env file", "language": "shell", "kind": "quoting", "needs": ["bash", "python3"], "check": ["python3", "check_script.py"]}

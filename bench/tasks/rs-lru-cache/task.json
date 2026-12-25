@@ -1,0 +1,1 @@
+{"title": "Least recently used cache", "language": "rust", "kind": "logic", "needs": ["rustc"], "check": ["sh", "check.sh"]}

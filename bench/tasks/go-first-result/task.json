@@ -1,0 +1,1 @@
+{"title": "First answer wins", "language": "go", "kind": "goroutine leak", "needs": ["go"], "check": ["go", "test", "-count=1", "-timeout=20s", "."]}

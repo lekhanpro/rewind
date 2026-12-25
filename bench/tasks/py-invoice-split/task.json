@@ -1,0 +1,1 @@
+{"title": "Invoice totals to the cent", "language": "python", "kind": "float money", "needs": ["python3"], "check": ["python3", "check_invoice.py"]}

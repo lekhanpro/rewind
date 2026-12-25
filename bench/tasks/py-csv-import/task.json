@@ -1,0 +1,1 @@
+{"title": "Customer CSV import", "language": "python", "kind": "encoding", "needs": ["python3"], "check": ["python3", "check_import.py"]}

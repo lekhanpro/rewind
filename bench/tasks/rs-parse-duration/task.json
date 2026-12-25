@@ -1,0 +1,1 @@
+{"title": "Durations like 1h30m", "language": "rust", "kind": "integer overflow", "needs": ["rustc"], "check": ["sh", "check.sh"]}

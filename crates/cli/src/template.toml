@@ -1,0 +1,38 @@
+# Settings for Rewind. Everything here is optional; lines that start with # are off.
+# A project can have its own rewind.toml, but only with: instructions, check, max_turns.
+
+# Which model to use, as provider/name. Keys come from the environment, such as ANTHROPIC_API_KEY.
+#model = "anthropic/claude-opus-5-6"
+
+# Added to what the model is told at the start.
+#instructions = "Keep changes small. Run the tests before you say you are done."
+
+# The most model replies in one run.
+#max_turns = 100
+
+# Decides whether an attempt in a race passed, by exit code 0.
+#check = "make test"
+#check_timeout_secs = 600
+
+# Let commands use the network without asking first.
+#allow_network = false
+
+# Folders commands can read besides the project. Everything else in your home folder is hidden from them.
+#expose = ["~/Projects/shared"]
+
+# auto, dark or light
+#theme = "auto"
+#reduced_motion = false
+
+# Above roughly this many tokens, old command output is shortened before it is sent again.
+#context_tokens = 150000
+
+# Your own server or a gateway. All requests go there, whatever provider the model name mentions.
+#[provider]
+# openai (chat completions, which most servers speak) or anthropic
+#kind = "openai"
+#base_url = "http://localhost:8000/v1"
+# The name of the variable that holds the key, not the key.
+#api_key_env = "MY_GATEWAY_KEY"
+#max_output = 32000
+#headers = { "x-team" = "tools" }

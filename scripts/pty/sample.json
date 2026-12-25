@@ -1,0 +1,23 @@
+{
+  "command": ["{python}", "{here}/sample.py"],
+  "size": [100, 30],
+  "ready": "ready",
+  "paints": true,
+  "stream": [{"type": "go"}, {"wait": "working"}],
+  "finished": [{"wait": "done"}],
+  "quit": [{"key": "ctrl+c"}],
+  "panic": {"steps": [{"key": "!"}], "says": "sample panicked"},
+  "idle_seconds": 4,
+  "steps": [
+    {"wait": "ready"},
+    {"click": "clicks"},
+    {"wait": "clicks 1"},
+    {"type": "go"},
+    {"sleep": 2, "shot": "sample"},
+    {"resize": [70, 20]},
+    {"sleep": 1},
+    {"key": "ctrl+c"},
+    {"exit": 0},
+    {"restored": true}
+  ]
+}

@@ -1,0 +1,1 @@
+{"title": "Set of ranges", "language": "rust", "kind": "off-by-one", "needs": ["rustc"], "check": ["sh", "check.sh"]}

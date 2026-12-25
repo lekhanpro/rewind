@@ -1,0 +1,1 @@
+{"title": "Build and publish", "language": "shell", "kind": "exit status", "needs": ["bash", "python3"], "check": ["python3", "check_script.py"]}

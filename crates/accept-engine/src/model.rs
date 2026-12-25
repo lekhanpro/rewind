@@ -4,11 +4,11 @@ use crate::{Violations, check_conversation};
 use anyhow::bail;
 use async_trait::async_trait;
 use rw_core::*;
-use tokio::sync::mpsc;
 use serde_json::Value;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
+use tokio::sync::mpsc;
 
 /// Shared by all models, since a second one may continue the session of the first.
 static IDS: AtomicU32 = AtomicU32::new(0);
@@ -52,14 +52,40 @@ pub struct Seen {
 impl Seen {
     /// Model replies since the last thing the user said.
     pub fn turn(&self) -> usize {
-        self.messages.iter().rev().take_while(|m| !matches!(m, Message::User { .. })).filter(|m| matches!(m, Message::Assistant { .. })).count()
+        self.messages
+            .iter()
+            .rev()
+            .take_while(|m| !matches!(m, Message::User { .. }))
+            .filter(|m| matches!(m, Message::Assistant { .. }))
+            .count()
     }
     pub fn said(&self) -> &str {
-        self.messages.iter().rev().find_map(|m| if let Message::User { text } = m { Some(text.as_str()) } else { None }).unwrap_or("")
+        self.messages
+            .iter()
+            .rev()
+            .find_map(|m| {
+                if let Message::User { text } = m {
+                    Some(text.as_str())
+                } else {
+                    None
+                }
+            })
+            .unwrap_or("")
     }
     /// Results that came back last, in order.
     pub fn results(&self) -> Vec<(bool, String)> {
-        let mut out: Vec<_> = self.messages.iter().rev().map_while(|m| if let Message::Tool { ok, output, .. } = m { Some((*ok, output.clone())) } else { None }).collect();
+        let mut out: Vec<_> = self
+            .messages
+            .iter()
+            .rev()
+            .map_while(|m| {
+                if let Message::Tool { ok, output, .. } = m {
+                    Some((*ok, output.clone()))
+                } else {
+                    None
+                }
+            })
+            .collect();
         out.reverse();
         out
     }
@@ -75,7 +101,11 @@ pub struct Model {
 
 impl Model {
     pub fn new(script: impl Fn(&Seen) -> Vec<Act> + Send + Sync + 'static) -> Self {
-        Self { script: Box::new(script), seen: Mutex::default(), violations: Violations::default() }
+        Self {
+            script: Box::new(script),
+            seen: Mutex::default(),
+            violations: Violations::default(),
+        }
     }
     pub fn seen(&self) -> Vec<Seen> {
         self.seen.lock().unwrap().clone()
@@ -87,14 +117,28 @@ impl Provider for Model {
     fn name(&self) -> String {
         "fake-model".into()
     }
-    async fn reply(&self, req: Request, out: mpsc::Sender<Delta>, cancel: CancellationToken) -> anyhow::Result<Reply> {
+    async fn reply(
+        &self,
+        req: Request,
+        out: mpsc::Sender<Delta>,
+        cancel: CancellationToken,
+    ) -> anyhow::Result<Reply> {
         if let Err(e) = check_conversation(&req.messages, true) {
-            self.violations.add(format!("a real API would refuse this request: {e}\n{:#?}", req.messages));
+            self.violations.add(format!(
+                "a real API would refuse this request: {e}\n{:#?}",
+                req.messages
+            ));
         }
         let seen = {
             let mut all = self.seen.lock().unwrap();
             let n = all.len();
-            all.push(Seen { n, system: req.system, messages: req.messages, tools: req.tools, lane: req.lane });
+            all.push(Seen {
+                n,
+                system: req.system,
+                messages: req.messages,
+                tools: req.tools,
+                lane: req.lane,
+            });
             all[n].clone()
         };
         let mut r = Reply::default();
@@ -110,11 +154,19 @@ impl Provider for Model {
                 Act::Think(t) => Delta::Thinking(t),
                 Act::Call(name, args) => {
                     let id = format!("call-{}", IDS.fetch_add(1, Ordering::Relaxed));
-                    r.calls.push(ToolCall { id, name: name.into(), args });
+                    r.calls.push(ToolCall {
+                        id,
+                        name: name.into(),
+                        args,
+                    });
                     continue;
                 }
                 Act::CallId(id, name, args) => {
-                    r.calls.push(ToolCall { id, name: name.into(), args });
+                    r.calls.push(ToolCall {
+                        id,
+                        name: name.into(),
+                        args,
+                    });
                     continue;
                 }
                 Act::Sleep(ms) => {

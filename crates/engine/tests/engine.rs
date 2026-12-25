@@ -164,7 +164,9 @@ async fn cancel_during_a_reply_is_quick_even_if_the_provider_is_not() {
     ui.send(Command::Cancel { run }).await;
     assert_eq!(ui.ended().await, RunState::Cancelled);
     assert!(started.elapsed() < Duration::from_secs(1));
-    assert_eq!(ui.tree.steps.len(), 2);
+    let kept = ui.tree.steps.last().unwrap();
+    assert_eq!((kept.id, kept.title.as_str()), (2, "Cut off: hm"));
+    assert!(matches!(&kept.messages[..], [Message::Assistant { text, .. }] if text == "hm"));
     assert_eq!(files.open_layers(), 0);
 }
 

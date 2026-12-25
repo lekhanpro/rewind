@@ -54,29 +54,40 @@ impl Editor {
     }
     fn after(&self, from: usize) -> usize {
         let mut chars = self.text[from..].char_indices().skip(1);
-        chars.find(|(_, c)| char_width(*c) > 0 || *c == '\n').map_or(self.text.len(), |(i, _)| from + i)
+        chars
+            .find(|(_, c)| char_width(*c) > 0 || *c == '\n')
+            .map_or(self.text.len(), |(i, _)| from + i)
     }
     fn word_before(&self) -> usize {
         let s = self.text[..self.at].trim_end();
-        s.rfind(char::is_whitespace).map_or(0, |i| i + s[i..].chars().next().map_or(1, char::len_utf8))
+        s.rfind(char::is_whitespace)
+            .map_or(0, |i| i + s[i..].chars().next().map_or(1, char::len_utf8))
     }
     fn word_after(&self) -> usize {
         let rest = &self.text[self.at..];
         let lead = rest.len() - rest.trim_start().len();
-        rest[lead..].find(char::is_whitespace).map_or(self.text.len(), |i| self.at + lead + i)
+        rest[lead..]
+            .find(char::is_whitespace)
+            .map_or(self.text.len(), |i| self.at + lead + i)
     }
     fn line_start(&self) -> usize {
         self.text[..self.at].rfind('\n').map_or(0, |i| i + 1)
     }
     fn line_end(&self) -> usize {
-        self.text[self.at..].find('\n').map_or(self.text.len(), |i| self.at + i)
+        self.text[self.at..]
+            .find('\n')
+            .map_or(self.text.len(), |i| self.at + i)
     }
 
     pub fn left(&mut self) {
         self.at = self.before(self.at);
     }
     pub fn right(&mut self) {
-        self.at = if self.at < self.text.len() { self.after(self.at) } else { self.at };
+        self.at = if self.at < self.text.len() {
+            self.after(self.at)
+        } else {
+            self.at
+        };
     }
     pub fn word_left(&mut self) {
         self.at = self.word_before();
@@ -124,7 +135,7 @@ impl Editor {
         }
         let col = self.text[start..self.at].chars().count();
         self.at = start - 1;
-        self.to_column(col);
+        self.move_to_column(col);
     }
     pub fn down(&mut self) {
         let end = self.line_end();
@@ -133,11 +144,14 @@ impl Editor {
         }
         let col = self.text[self.line_start()..self.at].chars().count();
         self.at = end + 1;
-        self.to_column(col);
+        self.move_to_column(col);
     }
-    fn to_column(&mut self, col: usize) {
+    fn move_to_column(&mut self, col: usize) {
         let (a, b) = (self.line_start(), self.line_end());
-        self.at = self.text[a..b].char_indices().nth(col).map_or(b, |(i, _)| a + i);
+        self.at = self.text[a..b]
+            .char_indices()
+            .nth(col)
+            .map_or(b, |(i, _)| a + i);
     }
 
     pub fn older(&mut self) {

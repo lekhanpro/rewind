@@ -33,7 +33,10 @@ fn most_rows(height: u16) -> u16 {
 }
 
 fn lane_height(lanes: usize, most: u16) -> u16 {
-    (1..=3).rev().find(|h| lanes as u16 * h <= most).unwrap_or(1)
+    (1..=3)
+        .rev()
+        .find(|h| lanes as u16 * h <= most)
+        .unwrap_or(1)
 }
 
 /// Rows for the whole tape: a ruler and the tracks.
@@ -52,7 +55,13 @@ pub fn rows(app: &mut App, height: u16) -> u16 {
 
 /// 0 to 1, on a log scale: a one line fix must show and a rewrite must not drown everything else.
 fn level(lines: u32) -> f32 {
-    if lines == 0 { 0.0 } else { ((lines as f32).ln_1p() / 600f32.ln()).powf(1.5).clamp(0.02, 1.0) }
+    if lines == 0 {
+        0.0
+    } else {
+        ((lines as f32).ln_1p() / 600f32.ln())
+            .powf(1.5)
+            .clamp(0.02, 1.0)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -65,14 +74,29 @@ struct Bar {
 /// The step's files spread over `cols` columns: a small skyline.
 fn skyline(changes: &[Change], cols: usize) -> Vec<Bar> {
     if changes.is_empty() {
-        return vec![Bar { level: 0.0, shell: false, gone: false }; cols];
+        return vec![
+            Bar {
+                level: 0.0,
+                shell: false,
+                gone: false
+            };
+            cols
+        ];
     }
     let n = changes.len();
     (0..cols)
         .map(|i| {
-            let (a, b) = (i * n / cols, ((i + 1) * n).div_ceil(cols).max(i * n / cols + 1));
+            let (a, b) = (
+                i * n / cols,
+                ((i + 1) * n).div_ceil(cols).max(i * n / cols + 1),
+            );
             let part = &changes[a..b.min(n)];
-            let lines = part.iter().map(|c| c.added.saturating_add(c.removed)).max().unwrap_or(0).max(1);
+            let lines = part
+                .iter()
+                .map(|c| c.added.saturating_add(c.removed))
+                .max()
+                .unwrap_or(0)
+                .max(1);
             Bar {
                 level: level(lines),
                 shell: part.iter().all(|c| c.by_shell),
@@ -99,7 +123,11 @@ fn column(buf: &mut Buffer, area: Rect, x: i32, bottom: i32, h: u16, bar: Bar, c
             break;
         }
         let part = eighths.clamp(0, 8) as usize;
-        let s = if bar.shell { DOTS[part.div_ceil(2)] } else { EIGHTHS[part] };
+        let s = if bar.shell {
+            DOTS[part.div_ceil(2)]
+        } else {
+            EIGHTHS[part]
+        };
         if part > 0 {
             put(buf, area, x as u16, y as u16, s, color);
         }
@@ -114,7 +142,11 @@ pub fn draw(app: &mut App, buf: &mut Buffer, area: Rect) {
     }
     let t = app.theme;
     let wide = area.width >= 96;
-    let track = if wide { rect(area.x + COUNTER, area.y, area.width - COUNTER, area.height) } else { area };
+    let track = if wide {
+        rect(area.x + COUNTER, area.y, area.width - COUNTER, area.height)
+    } else {
+        area
+    };
     if wide {
         side_counter(app, buf, area);
     }
@@ -131,7 +163,9 @@ pub fn draw(app: &mut App, buf: &mut Buffer, area: Rect) {
     let here = app.index(app.at).unwrap_or(0);
     let my_lane = app.lanes.lane.get(here).copied().unwrap_or(0);
     let first_lane = (my_lane + 1).saturating_sub(most / h as usize) as f32;
-    let row_of = |lane: f32| tracks.y as i32 + ((lane - first_lane) * h as f32).round() as i32 + h as i32 - 1;
+    let row_of = |lane: f32| {
+        tracks.y as i32 + ((lane - first_lane) * h as f32).round() as i32 + h as i32 - 1
+    };
 
     let steps = app.tree.steps.len();
     let total = app.lanes.lane.len();
@@ -147,23 +181,38 @@ pub fn draw(app: &mut App, buf: &mut Buffer, area: Rect) {
     let mut joints: HashMap<(i32, i32), (u8, f32)> = HashMap::new();
     if zoom >= 1.6 {
         for i in 0..total {
-            let Some(p) = parent_of(app, i).filter(|&p| p < total) else { continue };
-            let (from, to) = (row_of(cells[p].lane.get(now)), row_of(cells[i].lane.get(now)));
-            if app.lanes.lane[p] == app.lanes.lane[i] || to <= from {
+            let Some(p) = parent_of(app, i).filter(|&p| p < total) else {
+                continue;
+            };
+            let (from, to) = (
+                row_of(cells[p].lane.get(now)),
+                row_of(cells[i].lane.get(now)),
+            );
+            if to <= from {
                 continue;
             }
             let x = x_of(app.lanes.depth[i] as f32).round() as i32 - 1;
             let lit = cells[i].lit.get(now);
             for y in from..=to {
                 // Which arms the piece has: left, down, right, up.
-                let bits = if y == from { 0b1110 } else if y == to { 0b0011 } else { 0b0101 };
+                let bits = if y == from {
+                    0b1110
+                } else if y == to {
+                    0b0011
+                } else {
+                    0b0101
+                };
                 let j = joints.entry((x, y)).or_insert((0, 0.0));
                 *j = (j.0 | bits, j.1.max(lit));
             }
         }
     }
 
-    let pulse_of = |c: &Cell| c.pulse.map_or(0.0, |p| 1.0 - app.since(Some(p), PULSE)).max(0.0);
+    let pulse_of = |c: &Cell| {
+        c.pulse
+            .map_or(0.0, |p| 1.0 - app.since(Some(p), PULSE))
+            .max(0.0)
+    };
     let mut order: Vec<usize> = (0..total).collect();
     order.sort_by(|&a, &b| cells[a].lit.to.total_cmp(&cells[b].lit.to));
     let mut tallest: HashMap<(i32, i32), f32> = HashMap::new();
@@ -174,7 +223,10 @@ pub fn draw(app: &mut App, buf: &mut Buffer, area: Rect) {
         // A new step slides in from the right and stands up as it arrives.
         let slide = (1.0 - born) * 7.0;
         let d = app.lanes.depth[i] as f32;
-        let (x0, x1) = ((x_of(d) + slide).round() as i32, (x_of(d + 1.0) + slide).round() as i32);
+        let (x0, x1) = (
+            (x_of(d) + slide).round() as i32,
+            (x_of(d + 1.0) + slide).round() as i32,
+        );
         if x1 < track.x as i32 || x0 >= track.right() as i32 {
             continue;
         }
@@ -188,8 +240,15 @@ pub fn draw(app: &mut App, buf: &mut Buffer, area: Rect) {
         let shade = |c: Color| mix(bed, c, 0.14 + 0.86 * lit);
         let base = shade(mix(t.rule, t.faint, 0.8));
         for x in x0..x1.max(x0 + 1) {
-            if x >= tracks.x as i32 && bottom < tracks.bottom() as i32 && !tallest.contains_key(&(x, bottom)) {
-                let (rail, color) = if chosen { ("━", t.hot) } else { ("─", base) };
+            if x >= tracks.x as i32
+                && bottom < tracks.bottom() as i32
+                && !tallest.contains_key(&(x, bottom))
+            {
+                let (rail, color) = if chosen {
+                    ("━", t.hot)
+                } else {
+                    ("─", base)
+                };
                 put(buf, tracks, x as u16, bottom as u16, rail, color);
             }
         }
@@ -202,15 +261,29 @@ pub fn draw(app: &mut App, buf: &mut Buffer, area: Rect) {
         let bars: Vec<Bar> = match (kind, app.item(i)) {
             (Some(s), _) => skyline(&s.changes, cols),
             (None, At::Live(r)) => {
-                let heights = app.runs.get(&r).map(|r| talk::level_bars(app, r, cols)).unwrap_or_default();
-                heights.iter().map(|&b| Bar { level: b as f32 / 8.0, shell: false, gone: false }).collect()
+                let heights = app
+                    .runs
+                    .get(&r)
+                    .map(|r| talk::level_bars(app, r, cols))
+                    .unwrap_or_default();
+                heights
+                    .iter()
+                    .map(|&b| Bar {
+                        level: b as f32 / 8.0,
+                        shell: false,
+                        gone: false,
+                    })
+                    .collect()
             }
             _ => vec![],
         };
         let flash = pulse_of(c);
         for (k, mut bar) in bars.into_iter().enumerate() {
             let x = x0 + k as i32;
-            if tallest.get(&(x, bottom)).is_some_and(|&l| l > bar.level && !chosen) {
+            if tallest
+                .get(&(x, bottom))
+                .is_some_and(|&l| l > bar.level && !chosen)
+            {
                 continue;
             }
             tallest.insert((x, bottom), bar.level);
@@ -234,12 +307,24 @@ pub fn draw(app: &mut App, buf: &mut Buffer, area: Rect) {
             }
         }
         if let At::Step(s) = app.item(i)
-            && let Some(passed) = app.runs.get(&app.tree.steps[s as usize].run).filter(|r| r.last == s).and_then(|r| r.passed())
+            && let Some(passed) = app
+                .runs
+                .get(&app.tree.steps[s as usize].run)
+                .filter(|r| r.last == s)
+                .and_then(|r| r.passed())
             && (app.lanes.count > 1 || !passed)
             && x1 >= tracks.x as i32
         {
-            let (mark, color) = if passed { ("✓", t.pass) } else { ("✕", t.gone) };
-            let color = if passed { mix(color, t.bone, flash) } else { shade(color) };
+            let (mark, color) = if passed {
+                ("✓", t.pass)
+            } else {
+                ("✕", t.gone)
+            };
+            let color = if passed {
+                mix(color, t.bone, flash)
+            } else {
+                shade(color)
+            };
             put(buf, tracks, x1 as u16 + 1, bottom as u16, mark, color);
         }
         let top = (bottom - h as i32 + 1).max(tracks.y as i32) as u16;
@@ -257,12 +342,25 @@ pub fn draw(app: &mut App, buf: &mut Buffer, area: Rect) {
                 0b0111 => "├",
                 _ => "┼",
             };
-            put(buf, tracks, x as u16, y as u16, s, mix(bed, t.soft, 0.25 + 0.6 * lit));
+            put(
+                buf,
+                tracks,
+                x as u16,
+                y as u16,
+                s,
+                mix(bed, t.soft, 0.25 + 0.6 * lit),
+            );
         }
     }
 
     ruler(app, buf, track, zoom, &x_of, steps);
-    playhead(app, buf, track, x_of(app.head.get(now)) - 1.0, x_of(app.tail.get(now)) - 1.0);
+    playhead(
+        app,
+        buf,
+        track,
+        x_of(app.head.get(now)) - 1.0,
+        x_of(app.tail.get(now)) - 1.0,
+    );
 }
 
 fn parent_of(app: &App, i: usize) -> Option<usize> {
@@ -279,16 +377,24 @@ fn frame_view(app: &mut App, w: u16) {
     let fit = (room / length).min(ZOOMS[0]);
     let level = app.tape.manual.unwrap_or_else(|| {
         // Never bigger than 6 by itself, never too small to tell steps apart.
-        (1..ZOOMS.len() - 1).find(|&i| ZOOMS[i] <= fit).unwrap_or(ZOOMS.len() - 2)
+        (1..ZOOMS.len() - 1)
+            .find(|&i| ZOOMS[i] <= fit)
+            .unwrap_or(ZOOMS.len() - 2)
     });
     app.hits.zoom = level;
     let zoom = ZOOMS.get(level).copied().unwrap_or(fit.min(1.0));
     let view = room / zoom;
-    let depth = app.index(app.at).and_then(|i| app.lanes.depth.get(i)).copied().unwrap_or(0) as f32;
+    let depth = app
+        .index(app.at)
+        .and_then(|i| app.lanes.depth.get(i))
+        .copied()
+        .unwrap_or(0) as f32;
     let now = app.now;
     let old = app.tape.scroll.to;
     let (low, high) = (depth + 2.0 - view * 0.8, depth - view * 0.2);
-    let scroll = old.clamp(low.min(high), high.max(low)).clamp(0.0, (length - view).max(0.0));
+    let scroll = old
+        .clamp(low.min(high), high.max(low))
+        .clamp(0.0, (length - view).max(0.0));
     if !app.tape.settled {
         app.tape.zoom = crate::anim::Ease::at(zoom);
         app.tape.scroll = crate::anim::Ease::at(scroll);
@@ -302,25 +408,54 @@ fn frame_view(app: &mut App, w: u16) {
     }
 }
 
-fn ruler(app: &App, buf: &mut Buffer, track: Rect, zoom: f32, x_of: &impl Fn(f32) -> f32, steps: usize) {
+fn ruler(
+    app: &App,
+    buf: &mut Buffer,
+    track: Rect,
+    zoom: f32,
+    x_of: &impl Fn(f32) -> f32,
+    steps: usize,
+) {
     let t = &app.theme;
-    let gap = [1usize, 2, 5, 10, 20, 50, 100].into_iter().find(|&n| n as f32 * zoom >= 4.0).unwrap_or(200);
+    let gap = [1usize, 2, 5, 10, 20, 50, 100]
+        .into_iter()
+        .find(|&n| n as f32 * zoom >= 4.0)
+        .unwrap_or(200);
     for d in (0..).step_by(gap) {
         let x = x_of(d as f32).round() as i32;
         if x >= track.right() as i32 {
             break;
         }
         if x >= track.x as i32 {
-            put(buf, track, x as u16, track.y, "╷", mix(t.rule, t.ground, 0.15));
+            put(
+                buf,
+                track,
+                x as u16,
+                track.y,
+                "╷",
+                mix(t.rule, t.ground, 0.15),
+            );
         }
     }
     // Numbers belong to the top track, at round distances.
-    let every = [1usize, 2, 5, 10, 20, 50, 100, 200].into_iter().find(|&n| n as f32 * zoom >= 12.0).unwrap_or(500);
-    for i in (0..steps).filter(|&i| app.lanes.lane[i] == 0 && app.lanes.depth[i].is_multiple_of(every)) {
+    let every = [1usize, 2, 5, 10, 20, 50, 100, 200]
+        .into_iter()
+        .find(|&n| n as f32 * zoom >= 12.0)
+        .unwrap_or(500);
+    for i in
+        (0..steps).filter(|&i| app.lanes.lane[i] == 0 && app.lanes.depth[i].is_multiple_of(every))
+    {
         let x = x_of(app.lanes.depth[i] as f32).round() as i32;
         let label = i.to_string();
         if x >= track.x as i32 && x + (label.len() as i32) < track.right() as i32 {
-            put(buf, track, x as u16, track.y, &label, mix(t.faint, t.ground, 0.15));
+            put(
+                buf,
+                track,
+                x as u16,
+                track.y,
+                &label,
+                mix(t.faint, t.ground, 0.15),
+            );
         }
     }
     if let Some((s, ..)) = &app.applied
@@ -343,7 +478,11 @@ fn playhead(app: &App, buf: &mut Buffer, track: Rect, x: f32, tail: f32) {
         let mut glow = (-(d / 3.2).powi(2)).exp() * 0.26;
         // Moving fast smears the tape on the side it came from.
         let along = if speed > 0.5 { d / (tail - x) } else { -1.0 };
-        let smear = if (0.0..=1.0).contains(&along) { (1.0 - along).powi(2) * (speed / 10.0).min(1.0) } else { 0.0 };
+        let smear = if (0.0..=1.0).contains(&along) {
+            (1.0 - along).powi(2) * (speed / 10.0).min(1.0)
+        } else {
+            0.0
+        };
         glow = glow.max(smear * 0.42);
         if glow < 0.01 {
             continue;
@@ -366,17 +505,38 @@ fn playhead(app: &App, buf: &mut Buffer, track: Rect, x: f32, tail: f32) {
     let title = match app.at {
         At::Live(_) => "now".to_string(),
         At::Step(_) if id == ROOT => "start".to_string(),
-        At::Step(_) => app.tree.get(id).map(|s| s.title.clone()).unwrap_or_default(),
+        At::Step(_) => app
+            .tree
+            .get(id)
+            .map(|s| s.title.clone())
+            .unwrap_or_default(),
     };
-    let number = if matches!(app.at, At::Live(_)) { String::new() } else { format!(" {id}") };
-    let room = (track.width as usize).saturating_sub(number.len() + 4).min(44);
+    let number = if matches!(app.at, At::Live(_)) {
+        String::new()
+    } else {
+        format!(" {id}")
+    };
+    let room = (track.width as usize)
+        .saturating_sub(number.len() + 4)
+        .min(44);
     let title = fit(&title, room);
     let need = (1 + number.len() + 2 + width(&title) + 1) as u16;
     // The flag flies to the right, or to the left near the end of the tape.
-    let from = if px + need <= track.right() { px } else { px.saturating_sub(need - 3).max(track.x) };
+    let from = if px + need <= track.right() {
+        px
+    } else {
+        px.saturating_sub(need - 3).max(track.x)
+    };
     // Take whole numbers off the ruler, not half of one.
-    let digit = |buf: &Buffer, x: u16| buf[(x, track.y)].symbol().starts_with(|c: char| c.is_ascii_digit());
-    let (mut a, mut b) = (from.saturating_sub(1).max(track.x), (from + need).min(track.right()));
+    let digit = |buf: &Buffer, x: u16| {
+        buf[(x, track.y)]
+            .symbol()
+            .starts_with(|c: char| c.is_ascii_digit())
+    };
+    let (mut a, mut b) = (
+        from.saturating_sub(1).max(track.x),
+        (from + need).min(track.right()),
+    );
     while a > track.x && digit(buf, a) && digit(buf, a - 1) {
         a -= 1;
     }
@@ -393,7 +553,14 @@ fn playhead(app: &App, buf: &mut Buffer, track: Rect, x: f32, tail: f32) {
         put(buf, track, at + 1, track.y, &title, t.soft);
     } else {
         at = put(buf, track, at, track.y, &title, t.soft);
-        put(buf, track, at + 1, track.y, number.trim_start(), super::bold(t.hot));
+        put(
+            buf,
+            track,
+            at + 1,
+            track.y,
+            number.trim_start(),
+            super::bold(t.hot),
+        );
         put(buf, track, px, track.y, "▼", t.hot);
     }
 }
@@ -402,10 +569,32 @@ fn side_counter(app: &App, buf: &mut Buffer, area: Rect) {
     let t = &app.theme;
     let y = area.y + 1;
     let digits = rect(area.x, y, COUNTER - 2, 3);
-    pixels::counter(buf, digits, app.count.get(app.now), mix(t.rule, t.ground, 0.2), t.bone);
-    let first = app.tree.steps.iter().map(|s| s.at).find(|&a| a > 0).unwrap_or(0);
-    let time = app.tree.get(app.anchor()).map_or(0, |s| s.at.saturating_sub(first) / 1000);
+    pixels::counter(
+        buf,
+        digits,
+        app.count.get(app.now),
+        mix(t.rule, t.ground, 0.2),
+        t.bone,
+    );
+    let first = app
+        .tree
+        .steps
+        .iter()
+        .map(|s| s.at)
+        .find(|&a| a > 0)
+        .unwrap_or(0);
+    let time = app
+        .tree
+        .get(app.anchor())
+        .map_or(0, |s| s.at.saturating_sub(first) / 1000);
     let of = format!("of {}  {}", app.tree.steps.len() - 1, clock(time));
-    put(buf, rect(area.x, area.y, COUNTER - 2, area.height), area.x, y + 4, &of, t.faint);
+    put(
+        buf,
+        rect(area.x, area.y, COUNTER - 2, area.height),
+        area.x,
+        y + 4,
+        &of,
+        t.faint,
+    );
     put(buf, area, area.x, area.y, "step", t.faint);
 }

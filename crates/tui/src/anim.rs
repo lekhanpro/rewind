@@ -29,7 +29,11 @@ pub struct Ease {
 
 impl Ease {
     pub fn at(v: f32) -> Self {
-        Ease { from: v, to: v, ..Default::default() }
+        Ease {
+            from: v,
+            to: v,
+            ..Default::default()
+        }
     }
     pub fn get(&self, now: Duration) -> f32 {
         self.from + (self.to - self.from) * out_cubic(progress(now, self.start, self.dur))
@@ -39,7 +43,12 @@ impl Ease {
         if (to - self.to).abs() < 1e-4 {
             return false;
         }
-        *self = Ease { from: self.get(now), to, start: now, dur };
+        *self = Ease {
+            from: self.get(now),
+            to,
+            start: now,
+            dur,
+        };
         true
     }
 }

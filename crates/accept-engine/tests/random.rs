@@ -36,8 +36,14 @@ fn call(rng: &mut Rng) -> Act {
     let p = *rng.pick(PATHS);
     let tag = rng.below(1000);
     match rng.below(26) {
-        0..5 => Act::Call("write", json!({"path": p, "content": format!("one\n{tag}\n")})),
-        5..8 => Act::Call("edit", json!({"path": p, "old": "one", "new": format!("one {tag}"), "replace_all": rng.percent(30)})),
+        0..5 => Act::Call(
+            "write",
+            json!({"path": p, "content": format!("one\n{tag}\n")}),
+        ),
+        5..8 => Act::Call(
+            "edit",
+            json!({"path": p, "old": "one", "new": format!("one {tag}"), "replace_all": rng.percent(30)}),
+        ),
         8..15 => Act::Call("bash", json!({"command": command(rng)})),
         15 => Act::Call("bash", json!({"command": command(rng), "network": true})),
         16..18 => Act::Call("read", json!({"path": p})),
@@ -45,9 +51,24 @@ fn call(rng: &mut Rng) -> Act {
         19 => Act::Call("glob", json!({"pattern": "*.txt"})),
         20 => Act::Call("ls", json!({})),
         21 => Act::Call("make_coffee", json!({"sugar": tag})),
-        22 => Act::Call("write", Value::String(format!("{{\"path\": \"{p}\", \"conte"))),
-        23 => Act::Call(rng.pick(&["read", "write", "edit", "bash"]), rng.pick(&[Value::Null, json!([]), json!({}), json!({"path": 5, "command": {}})]).clone()),
-        24 => Act::Call("write", json!({"path": *rng.pick(&["../evil", "/evil", "dir/../../evil", ""]), "content": "x"})),
+        22 => Act::Call(
+            "write",
+            Value::String(format!("{{\"path\": \"{p}\", \"conte")),
+        ),
+        23 => Act::Call(
+            rng.pick(&["read", "write", "edit", "bash"]),
+            rng.pick(&[
+                Value::Null,
+                json!([]),
+                json!({}),
+                json!({"path": 5, "command": {}}),
+            ])
+            .clone(),
+        ),
+        24 => Act::Call(
+            "write",
+            json!({"path": *rng.pick(&["../evil", "/evil", "dir/../../evil", ""]), "content": "x"}),
+        ),
         _ => Act::Call("edit", json!({"path": p, "old": "nowhere", "new": "x"})),
     }
 }
@@ -62,7 +83,15 @@ fn reply(seed: u64, s: &Seen) -> Vec<Act> {
         acts.push(Act::Think("hmm".into()));
     }
     for _ in 0..rng.below(4) {
-        acts.push(Act::text(*rng.pick(&["Sure. ", "é", "🦀", "\n", " ", "", "let me see "])));
+        acts.push(Act::text(*rng.pick(&[
+            "Sure. ",
+            "é",
+            "🦀",
+            "\n",
+            " ",
+            "",
+            "let me see ",
+        ])));
     }
     match rng.below(100) {
         0..6 => return [acts, vec![Act::Fail("the stream broke")]].concat(),
@@ -93,36 +122,85 @@ fn random_command(rng: &mut Rng, r: &Rig, sent: &mut Sent) -> Command {
     let valid = !rng.percent(12);
     let step = if valid {
         // Prefer recent steps, or the tree stays flat.
-        (if rng.percent(60) { n - 1 - rng.below(n.min(4)) } else { rng.below(n) }) as u32
+        (if rng.percent(60) {
+            n - 1 - rng.below(n.min(4))
+        } else {
+            rng.below(n)
+        }) as u32
     } else {
         *rng.pick(&[n as u32 + 1000, u32::MAX])
     };
-    let run = if valid { rng.below(r.check.runs.len() as u64 + 1) as u32 + 1 } else { 9999 };
+    let run = if valid {
+        rng.below(r.check.runs.len() as u64 + 1) as u32 + 1
+    } else {
+        9999
+    };
     let ask = r.check.asks.last().map_or(rng.below(5) as u32, |a| a.id);
     let text = format!("do {}", rng.below(1 << 40));
     match rng.below(100) {
         0..34 => {
             // Without words it carries on from a step that waits for the model, and is an error elsewhere.
             let blank = rng.percent(10);
-            let open = r.check.tree.get(step).is_some_and(|s| matches!(s.messages.last(), Some(Message::User { .. } | Message::Tool { .. })));
-            if valid && (!blank || open) { sent.prompts += 1 } else { sent.questions += 1 }
-            Command::Prompt { at: step, text: if blank { " ".into() } else { text } }
+            let open = r.check.tree.get(step).is_some_and(|s| {
+                matches!(
+                    s.messages.last(),
+                    Some(Message::User { .. } | Message::Tool { .. })
+                )
+            });
+            if valid && (!blank || open) {
+                sent.prompts += 1
+            } else {
+                sent.questions += 1
+            }
+            Command::Prompt {
+                at: step,
+                text: if blank { " ".into() } else { text },
+            }
         }
         34..46 => {
             let lanes = 1 + rng.below(4) as u32;
-            if valid { sent.lanes += lanes as usize } else { sent.questions += 1 }
-            let check = rng.percent(75).then(|| rng.pick(&["true", "exit 1", "test -f b.txt", "grep -q one a.txt", "echo junk > b.txt", "hang", "broken", "timeout"]).to_string());
-            Command::Race { at: step, text, lanes, check }
+            if valid {
+                sent.lanes += lanes as usize
+            } else {
+                sent.questions += 1
+            }
+            let check = rng.percent(75).then(|| {
+                rng.pick(&[
+                    "true",
+                    "exit 1",
+                    "test -f b.txt",
+                    "grep -q one a.txt",
+                    "echo junk > b.txt",
+                    "hang",
+                    "broken",
+                    "timeout",
+                ])
+                .to_string()
+            });
+            Command::Race {
+                at: step,
+                text,
+                lanes,
+                check,
+            }
         }
         46..58 => Command::Cancel { run },
-        58..74 => Command::Answer { id: ask, yes: rng.percent(50) },
+        58..74 => Command::Answer {
+            id: ask,
+            yes: rng.percent(50),
+        },
         74..100 => {
             sent.questions += 1;
             match rng.below(4) {
-                0 => Command::Diff { step, whole: rng.percent(50) },
+                0 => Command::Diff {
+                    step,
+                    whole: rng.percent(50),
+                },
                 1 => Command::PlanApply { step },
                 2 => Command::Apply { step },
-                _ => Command::Unapply { id: format!("backup-{}", rng.below(4)) },
+                _ => Command::Unapply {
+                    id: format!("backup-{}", rng.below(4)),
+                },
             }
         }
         _ => unreachable!(),
@@ -146,23 +224,43 @@ async fn act(rng: &mut Rng, r: &mut Rig, moves: u64) {
     let started = runs + sent.prompts + sent.lanes;
     for round in 0.. {
         r.for_ms(20).await;
-        if r.check.idle() && r.check.runs.len() >= started && r.check.replies - replies >= sent.questions {
+        if r.check.idle()
+            && r.check.runs.len() >= started
+            && r.check.replies - replies >= sent.questions
+        {
             break;
         }
         if round > 1500 {
-            r.check.fail(&format!("not idle: {} of {started} runs started, {} of {} answers", r.check.runs.len(), r.check.replies - replies, sent.questions));
+            r.check.fail(&format!(
+                "not idle: {} of {started} runs started, {} of {} answers",
+                r.check.runs.len(),
+                r.check.replies - replies,
+                sent.questions
+            ));
         }
         for a in r.check.asks.clone() {
-            r.send(Command::Answer { id: a.id, yes: round % 2 == 0 }).await;
+            r.send(Command::Answer {
+                id: a.id,
+                yes: round % 2 == 0,
+            })
+            .await;
         }
         if round > 3 {
-            for run in r.check.runs.iter().filter(|r| !checker::is_final(r.1.state)).map(|r| *r.0).collect::<Vec<_>>() {
+            for run in r
+                .check
+                .runs
+                .iter()
+                .filter(|r| !checker::is_final(r.1.state))
+                .map(|r| *r.0)
+                .collect::<Vec<_>>()
+            {
                 r.send(Command::Cancel { run }).await;
             }
         }
     }
     if r.check.runs.len() != started {
-        r.check.fail(&format!("{} runs instead of {started}", r.check.runs.len()));
+        r.check
+            .fail(&format!("{} runs instead of {started}", r.check.runs.len()));
     }
 }
 
@@ -171,7 +269,17 @@ async fn session(seed: u64) -> (usize, usize) {
     let files = rig::base_files();
     let broken = rng.percent(35);
     if broken {
-        files.set_faults(seed, Faults { begin: 4, read: 5, write: 8, exec: 8, commit: 4, abandon: 10 });
+        files.set_faults(
+            seed,
+            Faults {
+                begin: 4,
+                read: 5,
+                write: 8,
+                exec: 8,
+                commit: 4,
+                abandon: 10,
+            },
+        );
     }
     let small = rng.percent(20);
     let max_turns = 2 + rng.below(8) as u32;
@@ -191,10 +299,19 @@ async fn session(seed: u64) -> (usize, usize) {
         let tree = r.check.tree.clone();
         let copy = r.dir.path().join("cut.jsonl");
         for n in 0..25 {
-            let cut = if n == 0 { bytes.len() } else { rng.below(bytes.len() as u64 + 1) as usize };
+            let cut = if n == 0 {
+                bytes.len()
+            } else {
+                rng.below(bytes.len() as u64 + 1) as usize
+            };
             std::fs::write(&copy, &bytes[..cut]).unwrap();
             if let Ok(t) = rw_engine::load_tree(&copy) {
-                rig::same_tree(&t, &Tree { steps: tree.steps[..t.steps.len()].to_vec() });
+                rig::same_tree(
+                    &t,
+                    &Tree {
+                        steps: tree.steps[..t.steps.len()].to_vec(),
+                    },
+                );
                 assert!(n > 0 || t.steps.len() == tree.steps.len());
             }
         }
@@ -209,11 +326,20 @@ async fn session(seed: u64) -> (usize, usize) {
                 r.for_ms(rng.below(6)).await;
             }
         }
-        let (files, model, opts, dir) = (r.files.clone(), r.model.clone(), r.opts.clone(), r.dir.clone());
+        let (files, model, opts, dir) = (
+            r.files.clone(),
+            r.model.clone(),
+            r.opts.clone(),
+            r.dir.clone(),
+        );
         let check = r.quit().await;
         events += check.events;
         if !broken {
-            assert_eq!(files.open_layers(), Vec::<u32>::new(), "layers left open after Quit");
+            assert_eq!(
+                files.open_layers(),
+                Vec::<u32>::new(),
+                "layers left open after Quit"
+            );
         }
         if rng.percent(60) {
             let bytes = std::fs::read(&opts.session_file).unwrap();
@@ -223,21 +349,31 @@ async fn session(seed: u64) -> (usize, usize) {
             std::fs::write(&opts.session_file, &bytes[..cut]).unwrap();
         }
         r = Rig::open(files, model, opts, dir).await;
-        rig::same_tree(&r.check.tree, &Tree { steps: check.tree.steps[..r.check.tree.steps.len()].to_vec() });
+        rig::same_tree(
+            &r.check.tree,
+            &Tree {
+                steps: check.tree.steps[..r.check.tree.steps.len()].to_vec(),
+            },
+        );
     }
     let steps = r.quit().await.tree.steps.len();
     (steps, events)
 }
 
 fn number(name: &str) -> Option<u64> {
-    std::env::var(name).ok().map(|s| s.parse().expect("a number"))
+    std::env::var(name)
+        .ok()
+        .map(|s| s.parse().expect("a number"))
 }
 
 #[test]
 fn random_sessions_keep_every_promise() {
     let (first, count) = match number("RW_SEED") {
         Some(s) => (s, 1),
-        None => (number("RW_FIRST").unwrap_or(0), number("RW_SEEDS").unwrap_or(120)),
+        None => (
+            number("RW_FIRST").unwrap_or(0),
+            number("RW_SEEDS").unwrap_or(120),
+        ),
     };
     let next = Arc::new(std::sync::atomic::AtomicU64::new(first));
     let threads: Vec<_> = (0..6.min(count))
@@ -250,16 +386,26 @@ fn random_sessions_keep_every_promise() {
                     if seed >= first + count {
                         return out;
                     }
-                    let mut rt = if seed % 2 == 0 { tokio::runtime::Builder::new_current_thread() } else { tokio::runtime::Builder::new_multi_thread() };
+                    let mut rt = if seed % 2 == 0 {
+                        tokio::runtime::Builder::new_current_thread()
+                    } else {
+                        tokio::runtime::Builder::new_multi_thread()
+                    };
                     let rt = rt.worker_threads(2).enable_all().build().unwrap();
-                    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rt.block_on(session(seed)))) {
+                    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        rt.block_on(session(seed))
+                    })) {
                         Ok((steps, events)) => {
                             out.1 += steps;
                             out.2 += events;
                         }
                         Err(e) => {
-                            let why = e.downcast_ref::<String>().cloned().unwrap_or_else(|| "?".into());
-                            out.0.push((seed, why.lines().next().unwrap_or_default().to_string()));
+                            let why = e
+                                .downcast_ref::<String>()
+                                .cloned()
+                                .unwrap_or_else(|| "?".into());
+                            out.0
+                                .push((seed, why.lines().next().unwrap_or_default().to_string()));
                         }
                     }
                 }
@@ -275,5 +421,13 @@ fn random_sessions_keep_every_promise() {
     }
     bad.sort();
     println!("{count} seeds, {steps} steps, {events} events");
-    assert!(bad.is_empty(), "{} of {count} seeds fail:\n{}", bad.len(), bad.iter().map(|(s, w)| format!("  seed {s}: {w}")).collect::<Vec<_>>().join("\n"));
+    assert!(
+        bad.is_empty(),
+        "{} of {count} seeds fail:\n{}",
+        bad.len(),
+        bad.iter()
+            .map(|(s, w)| format!("  seed {s}: {w}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
 }

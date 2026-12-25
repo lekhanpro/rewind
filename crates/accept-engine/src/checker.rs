@@ -13,15 +13,27 @@ pub fn check_conversation(messages: &[Message], request: bool) -> Result<(), Str
         match m {
             Message::Tool { call_id, .. } => match waiting.iter().position(|w| w == call_id) {
                 Some(at) => drop(waiting.remove(at)),
-                None => return Err(format!("message {i} is a result for {call_id}, which nothing waits for")),
+                None => {
+                    return Err(format!(
+                        "message {i} is a result for {call_id}, which nothing waits for"
+                    ));
+                }
             },
-            _ if !waiting.is_empty() => return Err(format!("message {i} comes before the results of {waiting:?}")),
+            _ if !waiting.is_empty() => {
+                return Err(format!(
+                    "message {i} comes before the results of {waiting:?}"
+                ));
+            }
             Message::User { text } => {
                 if request && text.trim().is_empty() {
                     return Err(format!("message {i} is an empty user message"));
                 }
             }
-            Message::Assistant { text, calls, opaque } => {
+            Message::Assistant {
+                text,
+                calls,
+                opaque,
+            } => {
                 if request && i == 0 {
                     return Err("starts with the assistant".into());
                 }
@@ -41,7 +53,12 @@ pub fn check_conversation(messages: &[Message], request: bool) -> Result<(), Str
     if !waiting.is_empty() {
         return Err(format!("ends without the results of {waiting:?}"));
     }
-    if request && !matches!(messages.last(), Some(Message::User { .. } | Message::Tool { .. })) {
+    if request
+        && !matches!(
+            messages.last(),
+            Some(Message::User { .. } | Message::Tool { .. })
+        )
+    {
         return Err("does not end with the user or a tool result".into());
     }
     Ok(())
@@ -63,7 +80,10 @@ pub struct Run {
 }
 
 pub fn is_final(s: RunState) -> bool {
-    matches!(s, RunState::Done { .. } | RunState::Failed | RunState::Cancelled)
+    matches!(
+        s,
+        RunState::Done { .. } | RunState::Failed | RunState::Cancelled
+    )
 }
 
 #[derive(Clone, Debug)]
@@ -137,14 +157,19 @@ impl Checker {
     #[track_caller]
     pub fn fail(&self, why: &str) -> ! {
         let log: Vec<_> = self.log.iter().map(String::as_str).collect();
-        panic!("{why}\n--- last commands and events ---\n{}\n--- {why}", log.join("\n"));
+        panic!(
+            "{why}\n--- last commands and events ---\n{}\n--- {why}",
+            log.join("\n")
+        );
     }
 
     /// The live run, or a failure when it is unknown or already over.
     fn live(&mut self, run: RunId, what: &str) -> &mut Run {
         match self.runs.get(&run).map(|r| r.state) {
             None => self.fail(&format!("{what} for unknown run {run}")),
-            Some(s) if is_final(s) => self.fail(&format!("{what} for run {run} after it was {s:?}")),
+            Some(s) if is_final(s) => {
+                self.fail(&format!("{what} for run {run} after it was {s:?}"))
+            }
             _ => self.runs.get_mut(&run).unwrap(),
         }
     }
@@ -152,7 +177,11 @@ impl Checker {
     pub fn on(&mut self, event: &Event) {
         self.events += 1;
         self.note(format!("<- {event:?}"));
-        check!(self, self.ready != matches!(event, Event::Ready { .. }), "Ready must come first, and once");
+        check!(
+            self,
+            self.ready != matches!(event, Event::Ready { .. }),
+            "Ready must come first, and once"
+        );
         match event {
             Event::Ready { tree, .. } => {
                 self.ready = true;
@@ -162,20 +191,58 @@ impl Checker {
                     self.resumed.insert(s.run);
                 }
             }
-            Event::RunStarted { run, from, race, lane } => {
-                check!(self, !self.runs.contains_key(run), "run {run} started twice");
-                check!(self, !self.resumed.contains(run), "run id {run} was already used in the resumed session");
+            Event::RunStarted {
+                run,
+                from,
+                race,
+                lane,
+            } => {
+                check!(
+                    self,
+                    !self.runs.contains_key(run),
+                    "run {run} started twice"
+                );
+                check!(
+                    self,
+                    !self.resumed.contains(run),
+                    "run id {run} was already used in the resumed session"
+                );
                 // An empty prompt starts a run on a step that still waits for the model, without a new user step.
                 let last = self.tree.get(*from).and_then(|s| s.messages.last());
-                check!(self, matches!(last, Some(Message::User { .. } | Message::Tool { .. })), "run {run} starts from step {from}, which needs no reply: {last:?}");
+                check!(
+                    self,
+                    matches!(last, Some(Message::User { .. } | Message::Tool { .. })),
+                    "run {run} starts from step {from}, which needs no reply: {last:?}"
+                );
                 if let Some(started) = self.prompts.get_mut(from) {
                     *started = true;
                 }
                 if let Some(r) = race {
-                    check!(self, !self.races.contains_key(r), "run {run} joins race {r} after its end");
-                    check!(self, !self.runs.values().any(|o| o.race == *race && o.lane == *lane), "lane {lane} of race {r} started twice");
+                    check!(
+                        self,
+                        !self.races.contains_key(r),
+                        "run {run} joins race {r} after its end"
+                    );
+                    check!(
+                        self,
+                        !self
+                            .runs
+                            .values()
+                            .any(|o| o.race == *race && o.lane == *lane),
+                        "lane {lane} of race {r} started twice"
+                    );
                 }
-                let new = Run { from: *from, race: *race, lane: *lane, state: RunState::Thinking, note: String::new(), last: *from, text: String::new(), calls: BTreeMap::new(), explained: false };
+                let new = Run {
+                    from: *from,
+                    race: *race,
+                    lane: *lane,
+                    state: RunState::Thinking,
+                    note: String::new(),
+                    last: *from,
+                    text: String::new(),
+                    calls: BTreeMap::new(),
+                    explained: false,
+                };
                 self.runs.insert(*run, new);
             }
             Event::RunChanged { run, state, note } => {
@@ -186,49 +253,120 @@ impl Checker {
                 match state {
                     RunState::Done { passed } => {
                         let last = self.tree.get(r.last);
-                        check!(self, last.is_some_and(|s| s.kind == StepKind::Model), "run {run} is done without a reply");
-                        check!(self, r.race.is_some() || passed.is_none(), "run {run} is no race but passed is {passed:?}");
+                        check!(
+                            self,
+                            last.is_some_and(|s| s.kind == StepKind::Model),
+                            "run {run} is done without a reply"
+                        );
+                        check!(
+                            self,
+                            r.race.is_some() || passed.is_none(),
+                            "run {run} is no race but passed is {passed:?}"
+                        );
                     }
-                    RunState::Failed => check!(self, r.explained || !note.is_empty(), "run {run} failed without saying why"),
+                    RunState::Failed => check!(
+                        self,
+                        r.explained || !note.is_empty(),
+                        "run {run} failed without saying why"
+                    ),
                     _ => {}
                 }
                 if is_final(*state) {
-                    let open: Vec<_> = r.calls.iter().filter(|c| c.1.is_none()).map(|c| c.0).collect();
-                    check!(self, open.is_empty(), "run {run} ended while tools {open:?} still look busy");
+                    let open: Vec<_> = r
+                        .calls
+                        .iter()
+                        .filter(|c| c.1.is_none())
+                        .map(|c| c.0)
+                        .collect();
+                    check!(
+                        self,
+                        open.is_empty(),
+                        "run {run} ended while tools {open:?} still look busy"
+                    );
                     self.asks.retain(|a| a.run != *run);
                 }
             }
             Event::Text { run, text } => self.live(*run, "Text").text.push_str(text),
             Event::Thinking { run, .. } => drop(self.live(*run, "Thinking")),
             Event::ToolStarted { run, call } => {
-                let old = self.live(*run, "ToolStarted").calls.insert(call.id.clone(), None);
+                let old = self
+                    .live(*run, "ToolStarted")
+                    .calls
+                    .insert(call.id.clone(), None);
                 check!(self, old.is_none(), "tool call {} started twice", call.id);
             }
             Event::ToolOutput { run, call_id, .. } => {
                 let state = self.live(*run, "ToolOutput").calls.get(call_id).cloned();
-                check!(self, state == Some(None), "output of tool call {call_id}, which is not running: {state:?}");
+                check!(
+                    self,
+                    state == Some(None),
+                    "output of tool call {call_id}, which is not running: {state:?}"
+                );
             }
-            Event::ToolEnded { run, call_id, ok, output } => {
-                let old = self.live(*run, "ToolEnded").calls.insert(call_id.clone(), Some((*ok, output.clone())));
-                check!(self, old == Some(None), "tool call {call_id} ended but was not running: {old:?}");
+            Event::ToolEnded {
+                run,
+                call_id,
+                ok,
+                output,
+            } => {
+                let old = self
+                    .live(*run, "ToolEnded")
+                    .calls
+                    .insert(call_id.clone(), Some((*ok, output.clone())));
+                check!(
+                    self,
+                    old == Some(None),
+                    "tool call {call_id} ended but was not running: {old:?}"
+                );
             }
             // The prompt's step comes first and its run then starts on top of it. A race shares one such step.
             Event::StepAdded { step } if step.kind == StepKind::User => {
-                check!(self, !self.runs.contains_key(&step.run) && !self.resumed.contains(&step.run), "step {} reuses run {}", step.id, step.run);
-                check!(self, self.prompts.insert(step.id, false).is_none(), "step {} came twice", step.id);
+                check!(
+                    self,
+                    !self.runs.contains_key(&step.run) && !self.resumed.contains(&step.run),
+                    "step {} reuses run {}",
+                    step.id,
+                    step.run
+                );
+                check!(
+                    self,
+                    self.prompts.insert(step.id, false).is_none(),
+                    "step {} came twice",
+                    step.id
+                );
                 self.step(step);
             }
             Event::StepAdded { step } => {
                 let r = self.live(step.run, "StepAdded").clone();
-                check!(self, step.parent == Some(r.last), "step {} should follow step {} of its run", step.id, r.last);
+                check!(
+                    self,
+                    step.parent == Some(r.last),
+                    "step {} should follow step {} of its run",
+                    step.id,
+                    r.last
+                );
                 self.step(step);
                 if let Some(Message::Assistant { text, calls, .. }) = step.messages.first() {
-                    check!(self, *text == r.text, "step {} says {text:?} but the live text was {:?}", step.id, r.text);
+                    check!(
+                        self,
+                        *text == r.text,
+                        "step {} says {text:?} but the live text was {:?}",
+                        step.id,
+                        r.text
+                    );
                     for (c, m) in calls.iter().zip(&step.messages[1..]) {
-                        let Message::Tool { ok, output, .. } = m else { unreachable!() };
+                        let Message::Tool { ok, output, .. } = m else {
+                            unreachable!()
+                        };
                         let live = r.calls.get(&c.id);
                         // A call skipped after a cancel never started.
-                        check!(self, (live.is_none() && !ok) || live == Some(&Some((*ok, output.clone()))), "call {} of step {} is {ok} {output:?} but the live one was {live:?}", c.id, step.id);
+                        check!(
+                            self,
+                            (live.is_none() && !ok) || live == Some(&Some((*ok, output.clone()))),
+                            "call {} of step {} is {ok} {output:?} but the live one was {live:?}",
+                            c.id,
+                            step.id
+                        );
                     }
                 }
                 let r = self.live(step.run, "StepAdded");
@@ -238,26 +376,67 @@ impl Checker {
             }
             Event::Ask { id, run, .. } => {
                 self.live(*run, "Ask");
-                check!(self, self.ask_ids.insert(*id), "question id {id} used twice");
+                check!(
+                    self,
+                    self.ask_ids.insert(*id),
+                    "question id {id} used twice"
+                );
                 self.asks.push(Ask { id: *id, run: *run });
             }
             Event::RaceEnded { race, winner } => {
-                check!(self, !self.races.contains_key(race), "race {race} ended twice");
-                let lanes: Vec<_> = self.runs.values().filter(|r| r.race == Some(*race)).cloned().collect();
+                check!(
+                    self,
+                    !self.races.contains_key(race),
+                    "race {race} ended twice"
+                );
+                let lanes: Vec<_> = self
+                    .runs
+                    .values()
+                    .filter(|r| r.race == Some(*race))
+                    .cloned()
+                    .collect();
                 check!(self, !lanes.is_empty(), "unknown race {race} ended");
-                check!(self, lanes.iter().all(|r| is_final(r.state)), "race {race} ended before all of its lanes");
-                let good: Vec<_> = lanes.iter().filter(|r| r.state == RunState::Done { passed: Some(true) }).map(|r| r.last).collect();
+                check!(
+                    self,
+                    lanes.iter().all(|r| is_final(r.state)),
+                    "race {race} ended before all of its lanes"
+                );
+                let good: Vec<_> = lanes
+                    .iter()
+                    .filter(|r| r.state == RunState::Done { passed: Some(true) })
+                    .map(|r| r.last)
+                    .collect();
                 match winner {
-                    Some(_) => check!(self, good.contains(&winner.unwrap()), "race {race} was won by {winner:?}, but the lanes that passed end at {good:?}"),
-                    None => check!(self, good.is_empty(), "race {race} has no winner although {good:?} passed"),
+                    Some(_) => check!(
+                        self,
+                        good.contains(&winner.unwrap()),
+                        "race {race} was won by {winner:?}, but the lanes that passed end at {good:?}"
+                    ),
+                    None => check!(
+                        self,
+                        good.is_empty(),
+                        "race {race} has no winner although {good:?} passed"
+                    ),
                 }
                 self.races.insert(*race, *winner);
             }
-            Event::Diff { step, .. } | Event::ApplyPlanned { step, .. } | Event::Applied { step, .. } => {
+            Event::Diff { step, .. }
+            | Event::ApplyPlanned { step, .. }
+            | Event::Applied { step, .. } => {
                 self.replies += 1;
-                check!(self, self.tree.get(*step).is_some(), "answer about unknown step {step}");
+                check!(
+                    self,
+                    self.tree.get(*step).is_some(),
+                    "answer about unknown step {step}"
+                );
             }
             Event::Unapplied { .. } => self.replies += 1,
+            Event::Todos { run, .. } => drop(self.live(*run, "Todos")),
+            Event::Context { run, .. } => drop(self.live(*run, "Context")),
+            Event::Compacted { run, before, after } => {
+                self.live(*run, "Compacted");
+                check!(self, after < before, "compacting run {run} went from {before} to {after} tokens");
+            }
             Event::Error { run, text } => {
                 check!(self, !text.trim().is_empty(), "an error without words");
                 self.errors.push((*run, text.clone()));
@@ -268,6 +447,8 @@ impl Checker {
                     },
                     None => self.replies += 1,
                 }
+            // Later parts of the contract, which this suite does not send commands for.
+            _ => {}
             }
         }
         self.fakes();
@@ -284,15 +465,30 @@ impl Checker {
     fn step(&mut self, s: &Step) {
         let id = s.id;
         self.tree.steps.push(s.clone());
-        check!(self, id as usize + 1 == self.tree.steps.len(), "step {id} is number {} in the tree", self.tree.steps.len() - 1);
+        check!(
+            self,
+            id as usize + 1 == self.tree.steps.len(),
+            "step {id} is number {} in the tree",
+            self.tree.steps.len() - 1
+        );
         match (s.kind, s.parent) {
             (StepKind::Root, None) if id == ROOT => {}
-            (StepKind::Root, _) | (_, None) => self.fail(&format!("step {id} is {:?} with parent {:?}", s.kind, s.parent)),
+            (StepKind::Root, _) | (_, None) => self.fail(&format!(
+                "step {id} is {:?} with parent {:?}",
+                s.kind, s.parent
+            )),
             (_, Some(p)) => check!(self, p < id, "step {id} has parent {p}"),
         }
-        check!(self, !s.title.contains('\n'), "the title of step {id} has several lines: {:?}", s.title);
+        check!(
+            self,
+            !s.title.contains('\n'),
+            "the title of step {id} has several lines: {:?}",
+            s.title
+        );
         match (s.kind, &s.messages[..]) {
-            (StepKind::Root, []) | (StepKind::User, [Message::User { .. }]) | (StepKind::Model, [Message::Assistant { .. }, ..]) => {}
+            (StepKind::Root, [])
+            | (StepKind::User, [Message::User { .. }])
+            | (StepKind::Model, [Message::Assistant { .. }, ..]) => {}
             (kind, m) => self.fail(&format!("step {id} is {kind:?} but holds {m:?}")),
         }
         // Valid alone, so valid on every path; the path also shows ids used twice.
@@ -301,45 +497,92 @@ impl Checker {
                 self.fail(&format!("the conversation at step {id} is broken: {e}"));
             }
         }
-        check!(self, s.kind == StepKind::Model || (s.layer.is_none() && s.changes.is_empty()), "step {id} is {:?} but has files", s.kind);
+        check!(
+            self,
+            s.kind == StepKind::Model || (s.layer.is_none() && s.changes.is_empty()),
+            "step {id} is {:?} but has files",
+            s.kind
+        );
         if let Some(l) = s.layer {
-            let again = self.tree.steps[..id as usize].iter().find(|o| o.layer == Some(l));
-            check!(self, again.is_none(), "step {id} shares layer {l} with step {}", again.unwrap().id);
+            let again = self.tree.steps[..id as usize]
+                .iter()
+                .find(|o| o.layer == Some(l));
+            check!(
+                self,
+                again.is_none(),
+                "step {id} shares layer {l} with step {}",
+                again.unwrap().id
+            );
         }
 
-        let before = s.parent.map_or_else(|| self.files.base(), |p| self.replay[p as usize].clone());
+        let before = s
+            .parent
+            .map_or_else(|| self.files.base(), |p| self.replay[p as usize].clone());
         let actual = match self.tree.layers(id).last() {
             Some(l) => match self.files.committed_view(*l) {
                 Some(v) => v,
-                None => self.fail(&format!("step {id} points at layer {l}, which is not committed")),
+                None => self.fail(&format!(
+                    "step {id} points at layer {l}, which is not committed"
+                )),
             },
             None => self.files.base(),
         };
         let possible = outcomes(&before, &s.messages);
-        check!(self, possible.contains(&actual), "the files at step {id} are\n{}\nbut its tool calls make\n{}", show(&actual), show(&possible[possible.len() - 1]));
-        let changed: HashSet<_> = before.keys().chain(actual.keys()).filter(|p| before.get(*p) != actual.get(*p)).cloned().collect();
-        let listed: HashSet<_> = s.changes.iter().map(|c| c.path.to_string_lossy().into_owned()).collect();
-        check!(self, changed == listed, "step {id} lists changes {listed:?} but changed {changed:?}");
+        check!(
+            self,
+            possible.contains(&actual),
+            "the files at step {id} are\n{}\nbut its tool calls make\n{}",
+            show(&actual),
+            show(&possible[possible.len() - 1])
+        );
+        let changed: HashSet<_> = before
+            .keys()
+            .chain(actual.keys())
+            .filter(|p| before.get(*p) != actual.get(*p))
+            .cloned()
+            .collect();
+        let listed: HashSet<_> = s
+            .changes
+            .iter()
+            .map(|c| c.path.to_string_lossy().into_owned())
+            .collect();
+        check!(
+            self,
+            changed == listed,
+            "step {id} lists changes {listed:?} but changed {changed:?}"
+        );
         self.replay.push(actual);
     }
 
     /// Everything that started has ended.
     pub fn idle(&self) -> bool {
-        self.ready && self.runs.values().all(|r| is_final(r.state) && r.race.is_none_or(|n| self.races.contains_key(&n)))
+        self.ready
+            && self
+                .runs
+                .values()
+                .all(|r| is_final(r.state) && r.race.is_none_or(|n| self.races.contains_key(&n)))
     }
 }
 
 fn show(files: &FileMap) -> String {
-    files.iter().map(|(p, d)| format!("  {p}: {:?}", String::from_utf8_lossy(d))).collect::<Vec<_>>().join("\n")
+    files
+        .iter()
+        .map(|(p, d)| format!("  {p}: {:?}", String::from_utf8_lossy(d)))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Every state the files may be in after a reply and its tools. A call that worked did all it says; one that failed
 /// may have stopped anywhere, since a command can be cancelled halfway.
 fn outcomes(before: &FileMap, messages: &[Message]) -> Vec<FileMap> {
-    let Some(Message::Assistant { calls, .. }) = messages.first() else { return vec![before.clone()] };
+    let Some(Message::Assistant { calls, .. }) = messages.first() else {
+        return vec![before.clone()];
+    };
     let mut now = vec![before.clone()];
     for c in calls {
-        let ok = messages.iter().any(|m| matches!(m, Message::Tool { call_id, ok: true, .. } if *call_id == c.id));
+        let ok = messages
+            .iter()
+            .any(|m| matches!(m, Message::Tool { call_id, ok: true, .. } if *call_id == c.id));
         now = now
             .iter()
             .flat_map(|f| {
@@ -361,10 +604,21 @@ fn states(files: &FileMap, call: &ToolCall) -> Vec<FileMap> {
         "write" => drop(after.insert(path, arg("content").into_bytes())),
         "edit" => {
             let (old, new) = (arg("old"), arg("new"));
-            let text = files.get(&path).map(|d| String::from_utf8_lossy(d).into_owned()).unwrap_or_default();
+            let text = files
+                .get(&path)
+                .map(|d| String::from_utf8_lossy(d).into_owned())
+                .unwrap_or_default();
             if !old.is_empty() && text.contains(&old) {
                 let all = call.args["replace_all"] == true;
-                after.insert(path, if all { text.replace(&old, &new) } else { text.replacen(&old, &new, 1) }.into_bytes());
+                after.insert(
+                    path,
+                    if all {
+                        text.replace(&old, &new)
+                    } else {
+                        text.replacen(&old, &new, 1)
+                    }
+                    .into_bytes(),
+                );
             }
         }
         _ => {}

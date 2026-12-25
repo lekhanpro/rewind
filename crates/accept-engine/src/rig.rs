@@ -2,11 +2,11 @@
 
 use crate::{Checker, MemFiles, Model};
 use rw_core::*;
-use tokio::sync::mpsc;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use tempfile::TempDir;
+use tokio::sync::mpsc;
 use tokio::time::{Instant, timeout, timeout_at};
 
 /// Far more than anything here needs, so reaching it means stuck even on a loaded machine.
@@ -31,7 +31,11 @@ impl Rig {
         Self::with(base_files(), model, |_| {}).await
     }
 
-    pub async fn with(files: MemFiles, model: Model, tweak: impl FnOnce(&mut rw_engine::Options)) -> Self {
+    pub async fn with(
+        files: MemFiles,
+        model: Model,
+        tweak: impl FnOnce(&mut rw_engine::Options),
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let project = dir.path().join("project");
         std::fs::create_dir(&project).unwrap();
@@ -41,9 +45,23 @@ impl Rig {
     }
 
     /// Starts an engine, perhaps on a session that exists, and waits for Ready.
-    pub async fn open(files: Arc<MemFiles>, model: Arc<Model>, opts: rw_engine::Options, dir: Arc<TempDir>) -> Self {
-        let (cmds, events) = rw_engine::start(files.clone(), model.clone(), opts.clone()).expect("the engine starts");
-        let mut me = Self { check: Checker::new(files.clone()), files, model, cmds, events, opts, dir };
+    pub async fn open(
+        files: Arc<MemFiles>,
+        model: Arc<Model>,
+        opts: rw_engine::Options,
+        dir: Arc<TempDir>,
+    ) -> Self {
+        let (cmds, events) = rw_engine::start(files.clone(), model.clone(), opts.clone())
+            .expect("the engine starts");
+        let mut me = Self {
+            check: Checker::new(files.clone()),
+            files,
+            model,
+            cmds,
+            events,
+            opts,
+            dir,
+        };
         me.next().await;
         me
     }
@@ -65,12 +83,16 @@ impl Rig {
         match timeout(PATIENCE, self.cmds.send(c)).await {
             Ok(Ok(())) => {}
             Ok(Err(_)) => self.check.fail("the engine stopped listening"),
-            Err(_) => self.check.fail("the engine does not take commands while nobody reads events"),
+            Err(_) => self
+                .check
+                .fail("the engine does not take commands while nobody reads events"),
         }
     }
 
     pub fn take(&mut self, e: Option<Event>) -> Event {
-        let Some(e) = e else { self.check.fail("the engine stopped by itself") };
+        let Some(e) = e else {
+            self.check.fail("the engine stopped by itself")
+        };
         self.check.on(&e);
         self.violations();
         e
@@ -110,7 +132,11 @@ impl Rig {
     }
 
     pub async fn start(&mut self, at: StepId, text: &str) -> RunId {
-        self.send(Command::Prompt { at, text: text.into() }).await;
+        self.send(Command::Prompt {
+            at,
+            text: text.into(),
+        })
+        .await;
         match self.until(|e, c| matches!(e, Event::RunStarted { from, race: None, .. } if c.tree.steps[*from as usize].parent == Some(at))).await {
             Event::RunStarted { run, .. } => run,
             _ => unreachable!(),
@@ -129,15 +155,31 @@ impl Rig {
         let run = self.start(at, text).await;
         let state = self.finish(run).await;
         if state != (RunState::Done { passed: None }) {
-            self.check.fail(&format!("run {run} should be done, but is {state:?}"));
+            self.check
+                .fail(&format!("run {run} should be done, but is {state:?}"));
         }
         self.check.runs[&run].last
     }
 
     /// Race and wait for the end. Returns the winner.
-    pub async fn race(&mut self, at: StepId, text: &str, lanes: u32, check: Option<&str>) -> Option<StepId> {
-        self.send(Command::Race { at, text: text.into(), lanes, check: check.map(Into::into) }).await;
-        match self.until(|e, _| matches!(e, Event::RaceEnded { .. })).await {
+    pub async fn race(
+        &mut self,
+        at: StepId,
+        text: &str,
+        lanes: u32,
+        check: Option<&str>,
+    ) -> Option<StepId> {
+        self.send(Command::Race {
+            at,
+            text: text.into(),
+            lanes,
+            check: check.map(Into::into),
+        })
+        .await;
+        match self
+            .until(|e, _| matches!(e, Event::RaceEnded { .. }))
+            .await
+        {
             Event::RaceEnded { winner, .. } => winner,
             _ => unreachable!(),
         }
@@ -170,14 +212,28 @@ impl Rig {
         self.violations();
         for (id, r) in &self.check.runs {
             if !crate::checker::is_final(r.state) {
-                self.check.fail(&format!("the engine stopped but run {id} never ended: {:?}", r.state));
+                self.check.fail(&format!(
+                    "the engine stopped but run {id} never ended: {:?}",
+                    r.state
+                ));
             }
         }
-        if let Some(r) = self.check.runs.values().find(|r| r.race.is_some_and(|n| !self.check.races.contains_key(&n))) {
-            self.check.fail(&format!("the engine stopped but race {:?} never ended", r.race));
+        if let Some(r) = self
+            .check
+            .runs
+            .values()
+            .find(|r| r.race.is_some_and(|n| !self.check.races.contains_key(&n)))
+        {
+            self.check.fail(&format!(
+                "the engine stopped but race {:?} never ended",
+                r.race
+            ));
         }
         if let Some(p) = self.check.prompts.iter().find(|p| !p.1) {
-            self.check.fail(&format!("the engine stopped but the prompt at step {} never ran", p.0));
+            self.check.fail(&format!(
+                "the engine stopped but the prompt at step {} never ran",
+                p.0
+            ));
         }
         let saved = rw_engine::load_tree(&self.session()).expect("the session loads");
         same_tree(&saved, &self.check.tree);
@@ -187,6 +243,11 @@ impl Rig {
 
 #[track_caller]
 pub fn same_tree(a: &Tree, b: &Tree) {
-    let json = |t: &Tree| t.steps.iter().map(|s| serde_json::to_string(s).unwrap()).collect::<Vec<_>>();
+    let json = |t: &Tree| {
+        t.steps
+            .iter()
+            .map(|s| serde_json::to_string(s).unwrap())
+            .collect::<Vec<_>>()
+    };
     assert_eq!(json(a), json(b), "the trees differ");
 }

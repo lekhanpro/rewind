@@ -23,13 +23,21 @@ pub fn rows(app: &App, w: u16, height: u16) -> (u16, usize) {
 }
 
 pub fn ask_rows(app: &App, w: u16) -> u16 {
-    app.asks.front().map_or(0, |q| 2 + detail(&q.detail, w, app).len() as u16 + (w < 60) as u16)
+    app.asks.front().map_or(0, |q| {
+        2 + detail(&q.detail, w, app).len() as u16 + (w < 60) as u16
+    })
 }
 
 fn detail(text: &str, w: u16, app: &App) -> Vec<String> {
-    let lines = md::wrap_plain(text, (w as usize).saturating_sub(4), Style::new().fg(app.theme.soft));
-    let mut out: Vec<String> =
-        lines.iter().map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect()).collect();
+    let lines = md::wrap_plain(
+        text,
+        (w as usize).saturating_sub(4),
+        Style::new().fg(app.theme.soft),
+    );
+    let mut out: Vec<String> = lines
+        .iter()
+        .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
+        .collect();
     // What is being agreed to must not be cut off without a word.
     if out.len() > 4 {
         let more = out.len() - 3;
@@ -42,9 +50,16 @@ fn detail(text: &str, w: u16, app: &App) -> Vec<String> {
 /// What enter does, and whether that starts something new rather than carrying on.
 pub fn intent(app: &App) -> (String, bool) {
     let here = app.anchor();
-    let from = if here == ROOT { "the start".to_string() } else { format!("step {here}") };
+    let from = if here == ROOT {
+        "the start".to_string()
+    } else {
+        format!("step {here}")
+    };
     if let Some(a) = &app.armed {
-        let check = a.check.as_ref().map_or(String::new(), |c| format!(", check {c}"));
+        let check = a
+            .check
+            .as_ref()
+            .map_or(String::new(), |c| format!(", check {c}"));
         return (format!("race {} lanes from {from}{check}", a.lanes), true);
     }
     match app.at {
@@ -67,18 +82,44 @@ pub fn draw(app: &App, buf: &mut Buffer, area: Rect, ask: u16, first: usize) -> 
     let label = fit(&label, (area.width as usize).saturating_sub(8));
     let line = mix(t.rule, t.hot, if strong { 0.45 } else { 0.0 });
     put(buf, area, area.x, y, &"─".repeat(area.width as usize), line);
-    let style = if strong { bold(t.hot) } else { Style::new().fg(t.soft) };
+    let style = if strong {
+        bold(t.hot)
+    } else {
+        Style::new().fg(t.soft)
+    };
     put(buf, area, area.x + 2, y, &format!(" {label} "), style);
     if let Some((_, text)) = &app.queued {
         let room = (area.width as usize).saturating_sub(width(&label) + 18);
         if room > 6 {
-            put_right(buf, area, y, &format!(" queued: {} ", fit(&one_line(text), room)), Style::new().fg(t.faint));
+            put_right(
+                buf,
+                area,
+                y,
+                &format!(" queued: {} ", fit(&one_line(text), room)),
+                Style::new().fg(t.faint),
+            );
         }
     }
     y += 1;
 
-    let text = rect(area.x + 3, y, area.width - 3, area.bottom().saturating_sub(y));
-    put(buf, area, area.x, y, "›", if app.editor.is_empty() { t.faint } else { t.hot });
+    let text = rect(
+        area.x + 3,
+        y,
+        area.width - 3,
+        area.bottom().saturating_sub(y),
+    );
+    put(
+        buf,
+        area,
+        area.x,
+        y,
+        "›",
+        if app.editor.is_empty() {
+            t.faint
+        } else {
+            t.hot
+        },
+    );
     if app.editor.is_empty() {
         let hint = match (app.view, app.forks()) {
             _ if app.armed.is_some() => "Say what every lane should try",
@@ -91,13 +132,21 @@ pub fn draw(app: &App, buf: &mut Buffer, area: Rect, ask: u16, first: usize) -> 
         return Some(Position { x: text.x, y });
     }
     let (rows, (cx, cy)) = app.editor.layout(text.width as usize);
-    for (i, r) in rows.iter().skip(first).take(text.height as usize).enumerate() {
+    for (i, r) in rows
+        .iter()
+        .skip(first)
+        .take(text.height as usize)
+        .enumerate()
+    {
         put(buf, text, text.x, y + i as u16, r, t.bone);
     }
     if first > 0 {
         put(buf, area, area.x, y, "↑", t.faint);
     }
-    Some(Position { x: text.x + cx as u16, y: y + (cy - first) as u16 })
+    Some(Position {
+        x: text.x + cx as u16,
+        y: y + (cy - first) as u16,
+    })
 }
 
 /// A yes or no that cannot be missed: the only filled strip there is.
@@ -114,17 +163,47 @@ fn question(app: &App, buf: &mut Buffer, area: Rect) {
     let on = |c: Color| Style::new().fg(mix(t.ground, c, shown)).bg(back);
     let narrow = area.width < 60;
     let answers = if narrow { 0 } else { 18 };
-    let inner = rect(strip.x + 2, strip.y, strip.width.saturating_sub(3), strip.height);
-    let more = if app.asks.len() > 1 { format!("  1 of {}", app.asks.len()) } else { String::new() };
-    let text = fit(&format!("{}{more}", q.text), inner.width.saturating_sub(answers) as usize);
-    put(buf, inner, inner.x, inner.y, &text, bold(mix(t.ground, t.bone, shown)));
+    let inner = rect(
+        strip.x + 2,
+        strip.y,
+        strip.width.saturating_sub(3),
+        strip.height,
+    );
+    let more = if app.asks.len() > 1 {
+        format!("  1 of {}", app.asks.len())
+    } else {
+        String::new()
+    };
+    let text = fit(
+        &format!("{}{more}", q.text),
+        inner.width.saturating_sub(answers) as usize,
+    );
+    put(
+        buf,
+        inner,
+        inner.x,
+        inner.y,
+        &text,
+        bold(mix(t.ground, t.bone, shown)),
+    );
     for (i, l) in detail(&q.detail, area.width, app).iter().enumerate() {
         put(buf, inner, inner.x, inner.y + 1 + i as u16, l, on(t.soft));
     }
     let y = if narrow { strip.bottom() - 1 } else { inner.y };
-    let mut x = if narrow { inner.x } else { inner.right().saturating_sub(15) };
+    let mut x = if narrow {
+        inner.x
+    } else {
+        inner.right().saturating_sub(15)
+    };
     for (key, word) in [("y", "yes"), ("n", "no")] {
-        x = put(buf, inner, x, y, &format!(" {key} "), Style::new().fg(t.ground).bg(mix(t.ground, t.hot, shown)));
+        x = put(
+            buf,
+            inner,
+            x,
+            y,
+            &format!(" {key} "),
+            Style::new().fg(t.ground).bg(mix(t.ground, t.hot, shown)),
+        );
         x = put(buf, inner, x + 1, y, word, on(t.bone)) + 2;
     }
 }

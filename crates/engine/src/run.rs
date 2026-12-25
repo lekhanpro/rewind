@@ -1,15 +1,18 @@
 //! One run: the model and its tools taking turns until the model has nothing left to do. And races, which are
 //! several runs from the same step.
 
+use crate::compact::{self, Note, Part};
 use crate::session::NewStep;
-use crate::text::{cut_middle, one_line, tail};
-use crate::tools::{self, CANCELLED, Cx, Tool, pump};
-use crate::{Engine, context, lock, title};
+use crate::text::{cut_middle, last_lines, one_line};
+use crate::tools::{self, CANCEL_GRACE, CANCELLED, Cx, Tool, pump};
+use crate::{Engine, ExtraTools, context, lock, title};
 use anyhow::{Context, anyhow};
 use futures::FutureExt;
 use rw_core::*;
+use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::panic::AssertUnwindSafe;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::{mpsc, oneshot};
@@ -28,8 +31,25 @@ pub struct Run {
     tip: StepId,
     /// Built on the first turn and kept, so the provider's cache stays valid for the whole run.
     system: Option<String>,
+    /// Kept for the same reason.
+    tools: Vec<ToolSpec>,
+    /// Only look around and answer with a plan.
+    plan: bool,
+    /// Takes the place of the older steps in the request.
+    note: Option<Note>,
+    /// How many old tool outputs after the note are shortened.
     shortened: usize,
-    last_failure: Option<(String, serde_json::Value)>,
+    /// Used by summaries and not yet counted in a step.
+    spent: Usage,
+    /// Text of a reply that is not in the tree yet.
+    unsaved: String,
+    /// Files the tools of this step wrote.
+    written: Vec<String>,
+    /// Told to the model after the results of a step: files that will not reach the user.
+    skipped: Vec<(StepId, PathBuf, String)>,
+    /// Approvals the user did not give. Not asked again in this run.
+    refused: HashSet<String>,
+    last_failure: Option<(String, Value)>,
     failures: u32,
 }
 
@@ -37,6 +57,13 @@ enum End {
     /// With a note for the user, usually empty.
     Done(String),
     Cancelled,
+}
+
+struct Checked {
+    passed: bool,
+    /// For the user, when it failed.
+    note: String,
+    output: String,
 }
 
 /// The parts of a step before it is added to the tree.
@@ -91,7 +118,15 @@ impl Run {
             cancel,
             tip,
             system: None,
+            tools: vec![],
+            plan: false,
+            note: None,
             shortened: 0,
+            spent: Usage::default(),
+            unsaved: String::new(),
+            written: vec![],
+            skipped: vec![],
+            refused: HashSet::new(),
             last_failure: None,
             failures: 0,
         }
@@ -110,6 +145,9 @@ impl Run {
         // A panic in one run must still end it for the interface and for its race.
         let end = AssertUnwindSafe(self.turns()).catch_unwind().await;
         let end = end.unwrap_or_else(|_| Err(anyhow!("internal error: the run crashed")));
+        if !matches!(end, Ok(End::Done(_))) {
+            self.keep_unsaved();
+        }
         let mut lane = Lane {
             tip: self.tip,
             changed_lines: None,
@@ -120,31 +158,15 @@ impl Run {
             (Ok(End::Done(note)), None) => (RunState::Done { passed: None }, note),
             (Ok(End::Done(_)), Some(check)) => {
                 self.state(RunState::Checking, one_line(&check, 80));
-                let checked = AssertUnwindSafe(self.check(check)).catch_unwind().await;
-                match checked.unwrap_or_else(|_| Err(anyhow!("internal error: the check crashed")))
-                {
-                    _ if self.cancel.is_cancelled() => (RunState::Cancelled, String::new()),
-                    Ok((passed, note)) => {
-                        if passed {
-                            lane.changed_lines = Some(self.changed_lines().await);
-                        }
-                        (
-                            RunState::Done {
-                                passed: Some(passed),
-                            },
-                            note,
-                        )
+                let checked = self.show_check(check).await;
+                if self.cancel.is_cancelled() {
+                    (RunState::Cancelled, String::new())
+                } else {
+                    if checked.passed {
+                        lane.changed_lines = Some(self.changed_lines().await);
                     }
-                    Err(e) => {
-                        let note = format!("The check could not run: {e:#}");
-                        self.engine.error(Some(self.id), &note);
-                        (
-                            RunState::Done {
-                                passed: Some(false),
-                            },
-                            note,
-                        )
-                    }
+                    let passed = Some(checked.passed);
+                    (RunState::Done { passed }, checked.note)
                 }
             }
             (Ok(End::Cancelled), _) => (RunState::Cancelled, String::new()),
@@ -161,6 +183,36 @@ impl Run {
             let _ = tokio::task::spawn_blocking(move || file.sync_data()).await;
         }
         lane
+    }
+
+    /// Text the user has seen of a reply that broke off becomes a step of its own instead of getting lost.
+    fn keep_unsaved(&mut self) {
+        let text = std::mem::take(&mut self.unsaved);
+        if text.trim().is_empty() {
+            return;
+        }
+        let added = self.engine.add_step(NewStep {
+            parent: self.tip,
+            run: self.id,
+            kind: StepKind::Model,
+            title: format!("Cut off: {}", title::of_reply(&text, &[])),
+            messages: vec![Message::Assistant {
+                text,
+                calls: vec![],
+                opaque: Some(context::cut_off()),
+            }],
+            layer: None,
+            changes: vec![],
+            usage: std::mem::take(&mut self.spent),
+            took_ms: 0,
+        });
+        match added {
+            Ok(id) => self.tip = id,
+            Err(e) => {
+                let text = format!("cannot keep the unfinished reply: {e:#}");
+                self.engine.error(Some(self.id), text);
+            }
+        }
     }
 
     async fn turns(&mut self) -> anyhow::Result<End> {
@@ -184,18 +236,18 @@ impl Run {
     async fn turn(&mut self) -> anyhow::Result<Option<End>> {
         let started = Instant::now();
         let engine = self.engine.clone();
-        let (layer, parents, messages) = {
+        let (layer, parents, parts) = {
             let mut session = lock(&engine.session);
             let layer = session.take_layer()?;
             let tree = &session.tree;
-            (layer, tree.layers(self.tip), tree.conversation(self.tip))
+            (layer, tree.layers(self.tip), self.parts(tree))
         };
         engine
             .files
             .begin(layer, &parents)
             .await
             .context("cannot open a layer for this step")?;
-        let draft = match self.work(layer, messages).await {
+        let draft = match self.work(layer, parts).await {
             Ok(Some(draft)) => draft,
             other => {
                 self.abandon(layer).await;
@@ -214,6 +266,12 @@ impl Run {
             self.abandon(layer).await;
             (None, vec![])
         };
+        let skipped = match layer {
+            Some(layer) => self.skipped(layer, &changes).await,
+            None => vec![],
+        };
+        let mut usage = draft.usage;
+        usage += std::mem::take(&mut self.spent);
         self.tip = engine.add_step(NewStep {
             parent: self.tip,
             run: self.id,
@@ -222,10 +280,64 @@ impl Run {
             messages: draft.messages,
             layer,
             changes,
-            usage: draft.usage,
+            usage,
             took_ms: started.elapsed().as_millis() as u64,
         })?;
+        self.unsaved.clear();
+        let told = skipped.into_iter().map(|(path, why)| (self.tip, path, why));
+        self.skipped.extend(told);
         Ok(draft.end)
+    }
+
+    /// The conversation so far, step by step, in the words the model gets.
+    fn parts(&self, tree: &Tree) -> Vec<Part> {
+        let path = tree.path(self.tip);
+        let steps = path.into_iter().filter_map(|id| tree.get(id));
+        let mut parts: Vec<Part> = steps
+            .map(|s| Part {
+                step: s.id,
+                messages: s.messages.iter().cloned().map(context::for_model).collect(),
+                changed: s
+                    .changes
+                    .iter()
+                    .map(|c| c.path.display().to_string())
+                    .collect(),
+            })
+            .collect();
+        for (step, path, why) in &self.skipped {
+            let part = parts.iter_mut().find(|p| p.step == *step);
+            if let Some(Message::Tool { output, .. }) = part.and_then(|p| p.messages.last_mut()) {
+                output.push_str(&format!(
+                    "\n[Note: {} is {why}. You can use it here, but it is not listed as a change and will not be copied to \
+                     the user's folder. Tell the user if they need it.]",
+                    path.display()
+                ));
+            }
+        }
+        parts
+    }
+
+    /// Files written in this step that applying leaves out, each only once in a run. Looked up only when something
+    /// written is missing from the changes, which is rare.
+    async fn skipped(&self, layer: LayerId, changes: &[Change]) -> Vec<(PathBuf, String)> {
+        let mut missing: Vec<&Path> = self.written.iter().map(Path::new).collect();
+        missing.retain(|p| {
+            !changes.iter().any(|c| c.path == *p)
+                && !self.skipped.iter().any(|(_, old, _)| old == p)
+        });
+        missing.sort();
+        missing.dedup();
+        if missing.is_empty() {
+            return vec![];
+        }
+        let Ok(plan) = self.engine.files.plan_apply(layer).await else {
+            return vec![];
+        };
+        let why = |path: &Path| plan.skipped.iter().find(|(p, _)| path.starts_with(p));
+        let found = missing
+            .iter()
+            .filter_map(|p| Some((p.to_path_buf(), why(p)?.1.clone())));
+        found.collect()
     }
 
     async fn abandon(&self, layer: LayerId) {
@@ -236,12 +348,10 @@ impl Run {
     }
 
     /// None when cancelled before the reply was complete, so there is nothing worth keeping.
-    async fn work(
-        &mut self,
-        layer: LayerId,
-        messages: Vec<Message>,
-    ) -> anyhow::Result<Option<Draft>> {
-        let Some(mut reply) = self.ask_model(layer, messages).await? else {
+    async fn work(&mut self, layer: LayerId, parts: Vec<Part>) -> anyhow::Result<Option<Draft>> {
+        self.unsaved.clear();
+        self.written.clear();
+        let Some(mut reply) = self.ask_model(layer, parts).await? else {
             return Ok(None);
         };
         fix_ids(&mut reply.calls, layer);
@@ -289,42 +399,65 @@ impl Run {
         Ok(Some(draft))
     }
 
+    /// Settles what stays the same for the whole run.
+    async fn prepare(&mut self, layer: LayerId, parts: &[Part]) -> String {
+        let engine = self.engine.clone();
+        let agents = engine.files.read(layer, "AGENTS.md").await;
+        let agents = agents.unwrap_or_else(|e| {
+            engine.error(Some(self.id), format!("AGENTS.md was ignored: {e:#}"));
+            None
+        });
+        let agents = agents.map(|b| String::from_utf8_lossy(&b).into_owned());
+        let opts = &engine.opts;
+        let mut system =
+            context::system_prompt(&opts.project, agents.as_deref(), &opts.extra_instructions);
+        self.tools = tools::specs();
+        self.plan = {
+            // The latest thing the user said, as they typed it.
+            let session = lock(&engine.session);
+            let steps = parts.iter().rev().filter_map(|p| session.tree.get(p.step));
+            let mut said = steps.flat_map(|s| &s.messages).filter_map(|m| match m {
+                Message::User { text } => Some(context::wants_plan(text)),
+                _ => None,
+            });
+            said.next().unwrap_or(false)
+        };
+        if self.plan {
+            self.tools.retain(|t| tools::only_looks(&t.name));
+            system.push_str(context::PLAN_MODE);
+        } else if let Some(extra) = &opts.extra_tools {
+            let mut names: HashSet<_> = self.tools.iter().map(|t| t.name.clone()).collect();
+            let specs = extra.specs().into_iter();
+            self.tools
+                .extend(specs.filter(|t| names.insert(t.name.clone())));
+            let about = extra.about();
+            if !about.trim().is_empty() {
+                system.push_str(&format!("\n\n# Additional tools\n\n{}", about.trim()));
+            }
+        }
+        system
+    }
+
     async fn ask_model(
         &mut self,
         layer: LayerId,
-        messages: Vec<Message>,
+        parts: Vec<Part>,
     ) -> anyhow::Result<Option<Reply>> {
-        let opts = &self.engine.opts;
         let system = match &self.system {
             Some(s) => s.clone(),
             None => {
-                let agents = self.engine.files.read(layer, "AGENTS.md").await;
-                let agents = agents.unwrap_or_else(|e| {
-                    let text = format!("AGENTS.md was ignored: {e:#}");
-                    self.engine.error(Some(self.id), text);
-                    None
-                });
-                let agents = agents.map(|b| String::from_utf8_lossy(&b).into_owned());
-                let s = context::system_prompt(
-                    &opts.project,
-                    agents.as_deref(),
-                    &opts.extra_instructions,
-                );
+                let s = self.prepare(layer, &parts).await;
                 self.system.insert(s).clone()
             }
         };
-        let tools = tools::specs();
-        let schemas: usize = tools
+        let tools = self.tools.clone();
+        let schemas = tools
             .iter()
-            .map(|t| t.description.len() + t.schema.to_string().len())
-            .sum();
-        let mut messages = context::tidy(messages);
-        context::fit(
-            &mut messages,
-            context::estimate(system.len() + schemas),
-            opts.context_tokens,
-            &mut self.shortened,
-        );
+            .map(|t| t.description.len() + t.schema.to_string().len());
+        let fixed = context::estimate(system.len() + schemas.sum::<usize>());
+        let Some(messages) = self.fitting(&parts, fixed).await else {
+            return Ok(None);
+        };
         let request = Request {
             system,
             messages,
@@ -336,7 +469,10 @@ impl Run {
         let reply = self.engine.model.reply(request, tx, self.cancel.clone());
         let reply = pump(reply, rx, |delta| {
             self.engine.emit(match delta {
-                Delta::Text(text) => Event::Text { run, text },
+                Delta::Text(text) => {
+                    self.unsaved.push_str(&text);
+                    Event::Text { run, text }
+                }
                 Delta::Thinking(text) => Event::Thinking { run, text },
             })
         });
@@ -345,6 +481,91 @@ impl Run {
             _ = self.cancel.cancelled() => Ok(None),
             reply = reply => reply.map(Some),
         }
+    }
+
+    /// The conversation made to fit: first old outputs are shortened, then older steps give way to a summary. None
+    /// when cancelled.
+    async fn fitting(&mut self, parts: &[Part], fixed: usize) -> Option<Vec<Message>> {
+        let engine = self.engine.clone();
+        let limit = engine.opts.context_tokens;
+        let budget = limit.saturating_sub(fixed) / 4;
+        // Each round moves the note forward, so this ends.
+        loop {
+            let mut messages = context::build(parts, self.note.as_ref());
+            if !context::shorten(&mut messages, fixed, limit, &mut self.shortened) {
+                return Some(messages);
+            }
+            let from = compact::after(parts, self.note.as_ref());
+            let last = parts.len().saturating_sub(1);
+            let known = {
+                let notes = lock(&engine.notes);
+                let old = parts.get(from..last).unwrap_or_default().iter().rev();
+                let mut old = old.filter_map(|p| Some((p.step, notes.get(&p.step)?.get()?)));
+                old.next().map(|(step, text)| Note {
+                    step,
+                    text: text.clone(),
+                })
+            };
+            let note = match (known, compact::cut(parts, from, budget, limit)) {
+                (Some(note), _) => note,
+                (None, Some(cut)) => self.summarise(parts, from, cut).await?,
+                (None, None) => {
+                    context::squeeze(&mut messages, fixed, limit);
+                    return Some(messages);
+                }
+            };
+            (self.note, self.shortened) = (Some(note), 0);
+        }
+    }
+
+    /// Replaces `parts[from..=cut]` and the note before them. None when cancelled.
+    async fn summarise(&mut self, parts: &[Part], from: usize, cut: usize) -> Option<Note> {
+        self.state(RunState::Thinking, "Summarising older steps to make room");
+        let engine = self.engine.clone();
+        let (step, old) = (parts[cut].step, &parts[from..=cut]);
+        // At three bytes per token: the old steps fill most of one request, the note an eighth.
+        let limit = engine.opts.context_tokens;
+        let max = limit * 3 / 8;
+        let cell = lock(&engine.notes).entry(step).or_default().clone();
+        let mut spent = Usage::default();
+        let write = cell.get_or_try_init(async || {
+            let text = compact::transcript(self.note.as_ref(), old, limit * 2);
+            let request = Request {
+                system: compact::SYSTEM.into(),
+                messages: vec![Message::User {
+                    text: format!("{text}\n\nWrite the handover note for the conversation above."),
+                }],
+                tools: vec![],
+                lane: self.lane,
+            };
+            let (tx, rx) = mpsc::channel(64);
+            let reply = engine.model.reply(request, tx, self.cancel.clone());
+            let reply = pump(reply, rx, |_| {}).await?;
+            spent += reply.usage;
+            anyhow::ensure!(!reply.text.trim().is_empty(), "the summary was empty");
+            Ok(compact::note(&reply.text, &parts[..=cut], max))
+        });
+        // Lanes that need the same summary wait here for the first of them to write it.
+        let written = tokio::select! {
+            biased;
+            _ = self.cancel.cancelled() => return None,
+            written = write => written.cloned(),
+        };
+        self.spent += spent;
+        // An error because of a cancel is no reason to complain.
+        if self.cancel.is_cancelled() {
+            return None;
+        }
+        let text = written.unwrap_or_else(|e| {
+            let why = format!(
+                "Older steps could not be summarised, so the model only gets an outline of them: {e:#}"
+            );
+            engine.error(Some(self.id), why);
+            let outline = compact::outline(self.note.as_ref(), old, max);
+            compact::note(&outline, &parts[..=cut], max)
+        });
+        self.state(RunState::Thinking, "");
+        Some(Note { step, text })
     }
 
     /// Runs one call and reports it. `touched` is set once it may have changed files.
@@ -360,9 +581,18 @@ impl Run {
             run,
             call: call.clone(),
         });
-        let result = match tools::parse(call, truncated, &engine.opts.project) {
-            Ok(tool) => self.run_tool(layer, call, tool, touched).await,
+        let result = match self.source(&call.name) {
             Err(e) => Err(e),
+            Ok(Some(extra)) => self.run_extra(&*extra, call, truncated).await,
+            Ok(None) => match tools::parse(call, truncated, &engine.opts.project) {
+                Ok(tool) => {
+                    let writes = tool.writes().map(String::from);
+                    let result = self.run_tool(layer, call, tool, touched).await;
+                    self.written.extend(writes.filter(|_| result.is_ok()));
+                    result
+                }
+                Err(e) => Err(e),
+            },
         };
         let (ok, output) = match result {
             Ok(output) => (true, output),
@@ -393,6 +623,69 @@ impl Run {
         (ok, output)
     }
 
+    /// None for a built-in tool, an error when the model does not have it.
+    fn source(&self, name: &str) -> anyhow::Result<Option<Arc<dyn ExtraTools>>> {
+        let built_in = tools::specs().iter().any(|t| t.name == name);
+        if self.tools.iter().any(|t| t.name == name) {
+            let extra = self.engine.opts.extra_tools.clone();
+            return Ok(extra.filter(|_| !built_in));
+        }
+        let names: Vec<_> = self.tools.iter().map(|t| t.name.as_str()).collect();
+        let names = names.join(", ");
+        if self.plan {
+            anyhow::bail!(
+                "`{name}` is not available in plan mode, so nothing was done. The tools are: {names}. Finish with the plan."
+            );
+        }
+        anyhow::bail!("There is no tool `{name}`. The tools are: {names}.")
+    }
+
+    /// These work outside the layers, so the step does not count as touched.
+    async fn run_extra(
+        &mut self,
+        extra: &dyn ExtraTools,
+        call: &ToolCall,
+        truncated: bool,
+    ) -> anyhow::Result<String> {
+        let name = call.name.as_str();
+        let args = tools::args(call, truncated)?;
+        anyhow::ensure!(
+            args.is_object(),
+            "The arguments of `{name}` must be a JSON object."
+        );
+        if let Some(approval) = extra.approval(name) {
+            const NO: &str = "The user did not allow this tool, so nothing was done. Work without it, or explain why \
+                              it is needed.";
+            anyhow::ensure!(!self.refused.contains(&approval.key), NO);
+            let engine = self.engine.clone();
+            let mut approved = tokio::select! {
+                _ = self.cancel.cancelled() => anyhow::bail!(CANCELLED),
+                approved = engine.approved.lock() => approved,
+            };
+            if !approved.contains(&approval.key) {
+                let detail = format!("{name} {}", cut_middle(args.to_string(), 2000));
+                match self.ask(approval.question, detail).await {
+                    Some(true) => approved.insert(approval.key),
+                    Some(false) => {
+                        self.refused.insert(approval.key);
+                        anyhow::bail!(NO)
+                    }
+                    None => anyhow::bail!(CANCELLED),
+                };
+            }
+        }
+        let late = async {
+            self.cancel.cancelled().await;
+            tokio::time::sleep(CANCEL_GRACE).await;
+        };
+        let (text, ok) = tokio::select! {
+            r = extra.call(name, &args, self.cancel.clone()) => r?,
+            _ = late => anyhow::bail!(CANCELLED),
+        };
+        anyhow::ensure!(ok, text);
+        Ok(text)
+    }
+
     async fn run_tool(
         &self,
         layer: LayerId,
@@ -404,7 +697,8 @@ impl Run {
             && bash.network
             && !self.engine.opts.auto_network
         {
-            match self.allow_network(&bash.command).await {
+            const QUESTION: &str = "Allow network access for this command?";
+            match self.ask(QUESTION.into(), bash.command.clone()).await {
                 Some(true) => {}
                 Some(false) => anyhow::bail!(
                     "The user refused network access, so the command did not run. Work without the network, or explain why \
@@ -419,8 +713,13 @@ impl Run {
             layer,
             cancel: &self.cancel,
         };
+        tool.run(&cx, self.live(&call.id)).await
+    }
+
+    /// Passes output on to the interface as it comes, up to a limit.
+    fn live<'a>(&'a self, call_id: &'a str) -> impl FnMut(String) + Send + 'a {
         let mut live = 0;
-        tool.run(&cx, |text| {
+        move |text| {
             if live > MAX_LIVE {
                 return;
             }
@@ -432,15 +731,14 @@ impl Run {
             };
             self.engine.emit(Event::ToolOutput {
                 run: self.id,
-                call_id: call.id.clone(),
+                call_id: call_id.into(),
                 text,
             });
-        })
-        .await
+        }
     }
 
-    /// None when cancelled while waiting.
-    async fn allow_network(&self, command: &str) -> Option<bool> {
+    /// Puts a yes or no question to the user. None when cancelled while waiting.
+    async fn ask(&self, question: String, detail: String) -> Option<bool> {
         let id = self.engine.id();
         let (tx, rx) = oneshot::channel();
         lock(&self.engine.asks).insert(id, tx);
@@ -448,8 +746,8 @@ impl Run {
         self.engine.emit(Event::Ask {
             id,
             run: self.id,
-            question: "Allow network access for this command?".into(),
-            detail: command.into(),
+            question,
+            detail,
         });
         let answer = tokio::select! {
             _ = self.cancel.cancelled() => None,
@@ -462,8 +760,41 @@ impl Run {
         answer
     }
 
+    /// The check looks like a tool call to the interface, but is not part of the conversation.
+    async fn show_check(&self, command: String) -> Checked {
+        let run = self.id;
+        let call = ToolCall {
+            id: format!("check_{run}"),
+            name: "check".into(),
+            args: json!({"command": command}),
+        };
+        let call_id = call.id.clone();
+        self.engine.emit(Event::ToolStarted { run, call });
+        let checked = AssertUnwindSafe(self.check(command, &call_id)).catch_unwind();
+        let checked = checked.await;
+        let checked = checked.unwrap_or_else(|_| Err(anyhow!("internal error: the check crashed")));
+        let checked = checked.unwrap_or_else(|e| {
+            let note = format!("The check could not run: {e:#}");
+            if !self.cancel.is_cancelled() {
+                self.engine.error(Some(run), &note);
+            }
+            Checked {
+                passed: false,
+                output: note.clone(),
+                note,
+            }
+        });
+        self.engine.emit(Event::ToolEnded {
+            run,
+            call_id,
+            ok: checked.passed,
+            output: checked.output.clone(),
+        });
+        checked
+    }
+
     /// Runs the race's check on top of the last step, in a layer that is thrown away.
-    async fn check(&self, command: String) -> anyhow::Result<(bool, String)> {
+    async fn check(&self, command: String, call_id: &str) -> anyhow::Result<Checked> {
         let engine = &self.engine;
         let (layer, parents) = {
             let mut session = lock(&engine.session);
@@ -476,17 +807,29 @@ impl Run {
             cancel: &self.cancel,
         };
         let timeout = engine.opts.check_timeout_secs;
-        let result = cx.exec(command, timeout, false, |_| {}).await;
+        let mut live = self.live(call_id);
+        let result = cx.exec(command, timeout, false, |(_, text)| live(text));
+        let result = result.await;
         self.abandon(layer).await;
         let result = result?;
+        let passed = result.code == Some(0) && !result.timed_out;
         let how = match result.code {
-            Some(0) => return Ok((true, String::new())),
             _ if result.timed_out => format!("timed out after {timeout} seconds"),
             Some(code) => format!("exit code {code}"),
             None => "killed".into(),
         };
-        let end = one_line(tail(result.output.trim(), 300), 300);
-        Ok((false, format!("Check failed, {how}. {end}")))
+        let note = match last_lines(&result.output, 300) {
+            _ if passed => String::new(),
+            end if end.is_empty() => format!("Check failed, {how}."),
+            end => format!("Check failed, {how}. {end}"),
+        };
+        let output = cut_middle(result.output, MAX_RESULT);
+        let output = format!("{}\n[{how}]", output.trim_end());
+        Ok(Checked {
+            passed,
+            note,
+            output: output.trim_start_matches('\n').into(),
+        })
     }
 
     /// The size of the result compared with the real project. Work that was undone again does not count, which

@@ -131,5 +131,9 @@ pub fn fit_end(s: &str, max: usize) -> String {
         used += char_width(c);
         from = i;
     }
-    if max == 0 { String::new() } else { format!("…{}", &s[from..]) }
+    if max == 0 {
+        String::new()
+    } else {
+        format!("…{}", &s[from..])
+    }
 }

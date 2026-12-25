@@ -35,7 +35,12 @@ pub enum Stmt {
 }
 
 pub fn parse(command: &str) -> Option<Vec<Stmt>> {
-    command.split(';').map(str::trim).filter(|s| !s.is_empty()).map(stmt).collect()
+    command
+        .split(';')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(stmt)
+        .collect()
 }
 
 fn stmt(s: &str) -> Option<Stmt> {
@@ -84,7 +89,10 @@ impl Stmt {
     }
     /// Nothing after this runs.
     pub fn ends(&self) -> bool {
-        matches!(self, Stmt::Exit(_) | Stmt::Hang | Stmt::Stuck | Stmt::Broken | Stmt::TimeOut)
+        matches!(
+            self,
+            Stmt::Exit(_) | Stmt::Hang | Stmt::Stuck | Stmt::Broken | Stmt::TimeOut
+        )
     }
 }
 

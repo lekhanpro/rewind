@@ -111,7 +111,9 @@ impl Theme {
                     }
                     if c.bg == self.hot {
                         c.modifier.insert(Modifier::REVERSED);
-                    } else if luma(c.fg).abs_diff(luma(self.ground)) < luma(self.faint).abs_diff(luma(self.ground)) + 8 {
+                    } else if luma(c.fg).abs_diff(luma(self.ground))
+                        < luma(self.faint).abs_diff(luma(self.ground)) + 8
+                    {
                         c.modifier.insert(Modifier::DIM);
                     }
                     c.fg = Color::Reset;
@@ -129,7 +131,10 @@ fn detect_colors() -> Colors {
     }
     let (term, depth) = (var("TERM"), var("COLORTERM"));
     let known = ["kitty", "ghostty", "alacritty", "wezterm", "foot", "direct"];
-    if depth.contains("truecolor") || depth.contains("24bit") || known.iter().any(|k| term.contains(k)) {
+    if depth.contains("truecolor")
+        || depth.contains("24bit")
+        || known.iter().any(|k| term.contains(k))
+    {
         Colors::True
     } else {
         Colors::Indexed
@@ -161,7 +166,9 @@ pub fn luma(c: Color) -> u32 {
 
 /// `a` at 0, `b` at 1.
 pub fn mix(a: Color, b: Color, t: f32) -> Color {
-    let (Some(x), Some(y)) = (parts(a), parts(b)) else { return if t < 0.5 { a } else { b } };
+    let (Some(x), Some(y)) = (parts(a), parts(b)) else {
+        return if t < 0.5 { a } else { b };
+    };
     let t = t.clamp(0.0, 1.0);
     let f = |i: usize| (x[i] as f32 + (y[i] as f32 - x[i] as f32) * t).round() as u8;
     Color::Rgb(f(0), f(1), f(2))
@@ -169,7 +176,11 @@ pub fn mix(a: Color, b: Color, t: f32) -> Color {
 
 fn indexed(c: Color) -> Color {
     let Some(p) = parts(c) else { return c };
-    let far = |q: [u8; 3]| (0..3).map(|i| (p[i] as i32 - q[i] as i32).pow(2)).sum::<i32>();
+    let far = |q: [u8; 3]| {
+        (0..3)
+            .map(|i| (p[i] as i32 - q[i] as i32).pow(2))
+            .sum::<i32>()
+    };
     let step = |v: u8| if v < 48 { 0 } else if v < 115 { 1 } else { (v as u16 - 35) / 40 } as u8;
     let level = |s: u8| if s == 0 { 0 } else { 55 + s * 40 };
     let s = p.map(step);
@@ -177,5 +188,9 @@ fn indexed(c: Color) -> Color {
     let avg = p.iter().map(|&v| v as u16).sum::<u16>() / 3;
     let grey = ((avg.max(8) - 8) / 10).min(23) as u8;
     let (g, q) = (8 + grey * 10, s.map(level));
-    Color::Indexed(if far([g; 3]) < far(q) { 232 + grey } else { cube })
+    Color::Indexed(if far([g; 3]) < far(q) {
+        232 + grey
+    } else {
+        cube
+    })
 }

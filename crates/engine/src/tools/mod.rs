@@ -21,7 +21,7 @@ const MAX_COMMAND_OUT: usize = 30_000;
 const DEFAULT_TIMEOUT: u64 = 120;
 const MAX_TIMEOUT: u64 = 600;
 /// How long a cancelled command gets to hand over its output before it is dropped.
-const CANCEL_GRACE: Duration = Duration::from_secs(2);
+pub const CANCEL_GRACE: Duration = Duration::from_secs(2);
 
 pub const CANCELLED: &str = "cancelled by user";
 
@@ -175,9 +175,14 @@ pub fn specs() -> Vec<ToolSpec> {
     ]
 }
 
-/// Checks a call before anything runs.
-pub fn parse(call: &ToolCall, truncated: bool, project: &Path) -> anyhow::Result<Tool> {
-    let args = match &call.args {
+/// Whether plan mode has it.
+pub fn only_looks(name: &str) -> bool {
+    matches!(name, "read" | "ls" | "grep" | "glob")
+}
+
+/// The arguments as an object, also when they came as text.
+pub fn args(call: &ToolCall, truncated: bool) -> anyhow::Result<Value> {
+    Ok(match &call.args {
         Value::Null => json!({}),
         Value::String(s) if s.trim().is_empty() => json!({}),
         Value::String(raw) => match serde_json::from_str::<Value>(raw) {
@@ -196,7 +201,12 @@ pub fn parse(call: &ToolCall, truncated: bool, project: &Path) -> anyhow::Result
             ),
         },
         other => other.clone(),
-    };
+    })
+}
+
+/// Checks a call before anything runs.
+pub fn parse(call: &ToolCall, truncated: bool, project: &Path) -> anyhow::Result<Tool> {
+    let args = args(call, truncated)?;
     fn to<T: DeserializeOwned>(name: &str, args: Value) -> anyhow::Result<T> {
         serde_json::from_value(args).map_err(|e| {
             let schema = specs().into_iter().find(|s| s.name == name);
@@ -380,6 +390,14 @@ impl Tool {
     /// Whether it can change files, and so whether the step needs a layer.
     pub fn changes_files(&self) -> bool {
         matches!(self, Tool::Write(_) | Tool::Edit(_) | Tool::Bash(_))
+    }
+
+    /// The file it writes, when that is known beforehand.
+    pub fn writes(&self) -> Option<&str> {
+        match self {
+            Tool::Write(Write { path, .. }) | Tool::Edit(Edit { path, .. }) => Some(path),
+            _ => None,
+        }
     }
 
     /// Ok is a success, Err a failure the model should read.

@@ -8,6 +8,7 @@ use rw_engine::Options;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -27,6 +28,10 @@ pub struct FakeFiles {
     pub abandoned: Mutex<Vec<LayerId>>,
     pub conflicts: Mutex<Vec<String>>,
     pub networked: Mutex<Vec<String>>,
+    /// Paths that count as git-ignored.
+    pub ignored: Mutex<Vec<String>>,
+    /// Calls of plan_apply.
+    pub plans: AtomicUsize,
 }
 
 fn lines(b: Option<&Vec<u8>>) -> u32 {
@@ -109,7 +114,7 @@ impl Files for FakeFiles {
         Ok(())
     }
 
-    /// Understands: `put FILE TEXT`, `has FILE TEXT`, `hang [FILE]`, `say TEXT`, `flood N`, `panic`, `false`.
+    /// Understands: `put FILE TEXT`, `has FILE TEXT`, `hang [FILE]`, `say TEXT`, `shout TEXT` (fails), `flood N`, `panic`, `false`.
     async fn exec(
         &self,
         layer: LayerId,
@@ -156,6 +161,13 @@ impl Files for FakeFiles {
                 }
                 done(0, "flooded")
             }
+            ["shout", ..] => {
+                let text = &cmd.command[6..];
+                for line in text.split_inclusive('\n') {
+                    let _ = out.send((Stream::Err, line.into())).await;
+                }
+                done(3, text)
+            }
             ["say", ..] => done(0, &cmd.command[4..]),
             ["panic"] => panic!("on purpose"),
             _ => done(1, "failed"),
@@ -182,7 +194,12 @@ impl Files for FakeFiles {
             removed: 0,
             by_shell: l.shell.contains(p),
         };
-        Ok(l.files.iter().map(change).collect())
+        let ignored = self.ignored.lock().unwrap();
+        let listed = l
+            .files
+            .iter()
+            .filter(|(p, _)| !ignored.iter().any(|i| Path::new(p).starts_with(i)));
+        Ok(listed.map(change).collect())
     }
 
     async fn abandon(&self, layer: LayerId) -> anyhow::Result<()> {
@@ -200,6 +217,7 @@ impl Files for FakeFiles {
     }
 
     async fn plan_apply(&self, layer: LayerId) -> anyhow::Result<ApplyPlan> {
+        self.plans.fetch_add(1, Ordering::SeqCst);
         let real = self.real.lock().unwrap().clone();
         let view = self.view(layer)?;
         let changed = view.iter().filter(|(p, b)| real.get(*p) != Some(*b));
@@ -220,7 +238,13 @@ impl Files for FakeFiles {
                 .iter()
                 .map(Into::into)
                 .collect(),
-            skipped: vec![],
+            skipped: self
+                .ignored
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|p| (p.into(), "ignored by .gitignore".to_string()))
+                .collect(),
         })
     }
 
@@ -241,6 +265,8 @@ pub enum Act {
     Say(&'static str),
     Call(Vec<(&'static str, Value)>),
     Fail(&'static str),
+    /// Streams the first text, then fails with the second.
+    Break(&'static str, &'static str),
     /// Streams a word, then waits for ever and ignores being cancelled.
     Hang,
 }
@@ -300,6 +326,10 @@ impl Provider for FakeModel {
                 reply.calls = calls.into_iter().map(call).collect();
             }
             Act::Fail(text) => bail!(text),
+            Act::Break(text, why) => {
+                out.send(Delta::Text(text.into())).await?;
+                bail!(why)
+            }
             Act::Hang => {
                 out.send(Delta::Text("hm".into())).await?;
                 std::future::pending::<()>().await;

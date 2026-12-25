@@ -5,13 +5,14 @@ use anyhow::{Context, Result, bail};
 use crossterm::{
     cursor::Show,
     event::{
-        DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event as Input,
-        EventStream, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+        DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+        Event as Input, EventStream, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
+        PushKeyboardEnhancementFlags,
     },
     execute,
     terminal::{
-        BeginSynchronizedUpdate, Clear, ClearType, EndSynchronizedUpdate, EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode,
-        enable_raw_mode, supports_keyboard_enhancement,
+        BeginSynchronizedUpdate, Clear, ClearType, EndSynchronizedUpdate, EnterAlternateScreen,
+        LeaveAlternateScreen, disable_raw_mode, enable_raw_mode, supports_keyboard_enhancement,
     },
 };
 use futures::StreamExt;
@@ -61,7 +62,9 @@ impl Guard {
         HOOK.call_once(|| {
             let before = std::panic::take_hook();
             std::panic::set_hook(Box::new(move |info| {
-                if *DRAWS.lock().unwrap_or_else(PoisonError::into_inner) == Some(std::thread::current().id()) {
+                if *DRAWS.lock().unwrap_or_else(PoisonError::into_inner)
+                    == Some(std::thread::current().id())
+                {
                     restore();
                     BROKEN.notify_one();
                 }
@@ -74,7 +77,10 @@ impl Guard {
         let keys = supports_keyboard_enhancement().unwrap_or(false);
         execute!(stdout(), EnterAlternateScreen, EnableBracketedPaste)?;
         if keys {
-            execute!(stdout(), PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES))?;
+            execute!(
+                stdout(),
+                PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+            )?;
         }
         if mouse {
             execute!(stdout(), EnableMouseCapture)?;
@@ -90,7 +96,11 @@ impl Drop for Guard {
 }
 
 /// Runs until the user quits or the engine goes away.
-pub async fn run(cmds: mpsc::Sender<Command>, mut events: mpsc::Receiver<Event>, opts: UiOptions) -> Result<()> {
+pub async fn run(
+    cmds: mpsc::Sender<Command>,
+    mut events: mpsc::Receiver<Event>,
+    opts: UiOptions,
+) -> Result<()> {
     let mut app = opts.app();
     // Before the terminal changes, so that no signal can leave it changed.
     let mut hangup = signal(SignalKind::hangup())?;
@@ -126,7 +136,10 @@ pub async fn run(cmds: mpsc::Sender<Command>, mut events: mpsc::Receiver<Event>,
         }
         let next = if hold { Some(FRAME) } else { app.next_frame() };
         patient = false;
-        let sleep = tokio::time::sleep(next.unwrap_or(Duration::ZERO).saturating_sub(drawn.elapsed()));
+        let sleep = tokio::time::sleep(
+            next.unwrap_or(Duration::ZERO)
+                .saturating_sub(drawn.elapsed()),
+        );
         let mut now = || app_time(&mut last);
         tokio::select! {
             biased;

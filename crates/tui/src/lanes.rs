@@ -39,14 +39,20 @@ pub fn place(parents: &[Option<usize>], main: usize) -> Lanes {
             continue;
         }
         let mut line = vec![i];
-        while let Some(&k) = kids[line[line.len() - 1]].iter().find(|&&k| lane[k] == NONE) {
+        while let Some(&k) = kids[line[line.len() - 1]]
+            .iter()
+            .find(|&&k| lane[k] == NONE)
+        {
             line.push(k);
         }
         // One extra column each side leaves room for the bend and for the next step.
         let (a, b) = (depth[i].saturating_sub(1), depth[line[line.len() - 1]] + 1);
         let above = parents[i].filter(|&p| p < i).map_or(0, |p| lane[p]);
         let mut l = above + 1;
-        while taken.get(l).is_some_and(|t| t.iter().any(|&(x, y)| a <= y && x <= b)) {
+        while taken
+            .get(l)
+            .is_some_and(|t| t.iter().any(|&(x, y)| a <= y && x <= b))
+        {
             l += 1;
         }
         if taken.len() <= l {
@@ -72,13 +78,27 @@ mod tests {
     #[test]
     fn a_line_stays_on_one_track() {
         let l = place(&[None, Some(0), Some(1), Some(2)], 3);
-        assert_eq!((l.lane, l.depth, l.count), (vec![0; 4], vec![0, 1, 2, 3], 1));
+        assert_eq!(
+            (l.lane, l.depth, l.count),
+            (vec![0; 4], vec![0, 1, 2, 3], 1)
+        );
     }
 
     #[test]
     fn the_line_in_use_is_on_top_and_forks_reuse_free_tracks() {
         // 0-1-2-3-4-5-6-7, a fork at 1 (8) and one at 6 (9).
-        let p = [None, Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(1), Some(6)];
+        let p = [
+            None,
+            Some(0),
+            Some(1),
+            Some(2),
+            Some(3),
+            Some(4),
+            Some(5),
+            Some(6),
+            Some(1),
+            Some(6),
+        ];
         let l = place(&p, 7);
         assert_eq!((l.lane[7], l.lane[8], l.lane[9]), (0, 1, 1));
         let l = place(&p, 8);
@@ -87,11 +107,16 @@ mod tests {
 
     #[test]
     fn overlapping_lanes_never_share_a_track() {
-        let p: Vec<_> = std::iter::once(None).chain((1..200).map(|i| Some((i * 7 % 13).min(i - 1)))).collect();
+        let p: Vec<_> = std::iter::once(None)
+            .chain((1..200).map(|i| Some((i * 7 % 13).min(i - 1))))
+            .collect();
         let l = place(&p, 50);
         for a in 0..p.len() {
             for b in 0..a {
-                assert!(l.lane[a] != l.lane[b] || l.depth[a] != l.depth[b], "{a} and {b}");
+                assert!(
+                    l.lane[a] != l.lane[b] || l.depth[a] != l.depth[b],
+                    "{a} and {b}"
+                );
             }
         }
     }

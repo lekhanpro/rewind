@@ -1,11 +1,14 @@
 //! What the model is sent: the system prompt, and the conversation made to fit.
 
+use crate::compact::{Note, Part, after};
 use crate::text::{cut_middle, head};
 use rw_core::Message;
+use serde_json::{Value, json};
 use std::path::Path;
 
 const MAX_PROJECT_INSTRUCTIONS: usize = 32_000;
-/// The newest tool outputs are what the model is working from, so they are the last to go.
+/// The newest tool outputs are what the model is working from, so they are the last to go. Fewer are kept when they
+/// would take more than half of the room.
 const KEEP_RECENT: usize = 4;
 const SHORT: usize = 300;
 const LAST_RESORT: usize = 8_000;
@@ -41,9 +44,85 @@ Be concise. When finished, say in a few sentences what you changed and how you c
     out
 }
 
+pub const PLAN_MODE: &str = "
+
+# Plan mode
+
+The user wants a plan, not changes. You only have tools to look around, whatever is said above about editing and \
+running. Read what you need, then answer with the plan: the goal in a sentence, the steps in order with the files they \
+touch, how to verify the result, and the risks or open questions. Do not say that anything was changed.";
+
+const INIT: &str = "Write AGENTS.md in the project folder: the notes a coding agent needs to work here. Look through the \
+project first: its README, manifests, scripts, CI and the main source folders. Then cover, briefly and only as far as \
+it is true for this project: what it is, how it is laid out, the commands to build, test, lint and run a single test, \
+the conventions that the code follows, and traps that are not obvious. Check the commands you list where you can. No \
+general advice. If AGENTS.md exists, improve it and keep what is still right.";
+
+/// A prompt that begins with one of the commands of the engine: its name, and the rest.
+fn command(text: &str) -> Option<(&str, &str)> {
+    let text = text.trim();
+    let (name, rest) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
+    ["/plan", "/init"]
+        .contains(&name)
+        .then_some((name, rest.trim()))
+}
+
+pub fn wants_plan(text: &str) -> bool {
+    command(text).is_some_and(|c| c.0 == "/plan")
+}
+
+/// Nothing to plan.
+pub fn bare_plan(text: &str) -> bool {
+    command(text) == Some(("/plan", ""))
+}
+
+/// What the model gets instead of a command. The tree keeps what the user typed.
+fn expand(text: String) -> String {
+    match command(&text) {
+        Some(("/plan", what)) => {
+            format!("Make a plan for the following, without changing anything yet:\n\n{what}")
+        }
+        Some((_, "")) => INIT.into(),
+        Some((_, more)) => format!("{INIT}\n\n{more}"),
+        None => text,
+    }
+}
+
+/// Kept with a reply that broke off, so that the model can be told.
+pub fn cut_off() -> Value {
+    json!({"kind": "rewind", "cut_off": true})
+}
+
+/// The message as the model gets it.
+pub fn for_model(message: Message) -> Message {
+    match message {
+        Message::User { text } => Message::User { text: expand(text) },
+        Message::Assistant {
+            text,
+            calls,
+            opaque: Some(o),
+        } if o == cut_off() => Message::Assistant {
+            text: format!("{text}\n\n[This reply was cut off before it was complete.]"),
+            calls,
+            opaque: None,
+        },
+        m => m,
+    }
+}
+
+/// The conversation, with the note in place of the steps it covers.
+pub fn build(parts: &[Part], note: Option<&Note>) -> Vec<Message> {
+    let rest = &parts[after(parts, note)..];
+    let note = note.map(|n| Message::User {
+        text: n.text.clone(),
+    });
+    let rest = rest.iter().flat_map(|p| p.messages.iter().cloned());
+    tidy(note.into_iter().chain(rest))
+}
+
 /// Providers want turns to alternate and never be empty; after a failed or empty reply the tree has neither.
-pub fn tidy(messages: Vec<Message>) -> Vec<Message> {
-    let mut out: Vec<Message> = Vec::with_capacity(messages.len());
+fn tidy(messages: impl Iterator<Item = Message>) -> Vec<Message> {
+    let mut out: Vec<Message> = vec![];
     for message in messages {
         match (out.last_mut(), message) {
             (Some(Message::User { text }), Message::User { text: more }) => {
@@ -64,40 +143,64 @@ pub fn tidy(messages: Vec<Message>) -> Vec<Message> {
     out
 }
 
-/// Shortens old tool outputs when the request is over `limit` tokens. `shortened` counts how many of the oldest are
-/// cut and is kept between turns: cutting well below the limit once, instead of a little every turn, leaves the
-/// start of the request unchanged for the provider's cache.
-pub fn fit(messages: &mut [Message], fixed: usize, limit: usize, shortened: &mut usize) {
-    let tools: Vec<usize> = (0..messages.len())
-        .filter(|i| matches!(messages[*i], Message::Tool { .. }))
-        .collect();
-    let old = tools.len().saturating_sub(KEEP_RECENT);
-    for i in &tools[..old.min(*shortened)] {
+/// Shortens old tool outputs when the request is over `limit` tokens. `cut` counts how many of the oldest are
+/// shortened and is kept between turns: cutting well below the limit once, instead of a little every turn, leaves the
+/// start of the request unchanged for the provider's cache. True when that was not enough to go on comfortably.
+pub fn shorten(messages: &mut [Message], fixed: usize, limit: usize, cut: &mut usize) -> bool {
+    let tools = tools(messages);
+    let mut room = limit.saturating_sub(fixed) / 2;
+    let recent = tools.iter().rev().take(KEEP_RECENT).enumerate();
+    let recent = recent.take_while(|(n, i)| {
+        let size = tokens(&messages[**i]);
+        let fits = size <= room;
+        room = room.saturating_sub(size);
+        *n == 0 || fits
+    });
+    let old = tools.len() - recent.count();
+    let shorten = |m: &mut Message| {
+        let empty = Message::User {
+            text: String::new(),
+        };
+        *m = shortened(std::mem::replace(m, empty));
+    };
+    for i in &tools[..old.min(*cut)] {
         shorten(&mut messages[*i]);
     }
-    let size = |m: &[Message]| fixed + m.iter().map(tokens).sum::<usize>();
-    let mut total = size(messages);
+    let mut total = fixed + messages.iter().map(tokens).sum::<usize>();
     if total <= limit {
-        return;
+        return false;
     }
-    while total > limit / 10 * 6 && *shortened < old {
-        let message = &mut messages[tools[*shortened]];
+    while total > limit / 10 * 6 && *cut < old {
+        let message = &mut messages[tools[*cut]];
         total -= tokens(message);
         shorten(message);
         total += tokens(message);
-        *shortened += 1;
+        *cut += 1;
     }
-    if total > limit {
-        for i in &tools[old..] {
-            if let Message::Tool { output, .. } = &mut messages[*i] {
-                *output = cut_middle(std::mem::take(output), LAST_RESORT);
-            }
+    total > limit / 10 * 8
+}
+
+/// The last resort when the request is still over the limit: cuts the newest outputs too.
+pub fn squeeze(messages: &mut [Message], fixed: usize, limit: usize) {
+    if fixed + messages.iter().map(tokens).sum::<usize>() <= limit {
+        return;
+    }
+    let tools = tools(messages);
+    for i in &tools[tools.len().saturating_sub(KEEP_RECENT)..] {
+        if let Message::Tool { output, .. } = &mut messages[*i] {
+            *output = cut_middle(std::mem::take(output), LAST_RESORT);
         }
     }
 }
 
-fn shorten(message: &mut Message) {
-    if let Message::Tool { output, .. } = message
+fn tools(messages: &[Message]) -> Vec<usize> {
+    (0..messages.len())
+        .filter(|i| matches!(messages[*i], Message::Tool { .. }))
+        .collect()
+}
+
+pub fn shortened(mut message: Message) -> Message {
+    if let Message::Tool { output, .. } = &mut message
         && output.len() > SHORT * 2
     {
         *output = format!(
@@ -106,9 +209,10 @@ fn shorten(message: &mut Message) {
             output.len()
         );
     }
+    message
 }
 
-fn tokens(message: &Message) -> usize {
+pub fn tokens(message: &Message) -> usize {
     let bytes = match message {
         Message::User { text } => text.len(),
         Message::Tool { output, .. } => output.len(),
@@ -159,15 +263,28 @@ mod tests {
     fn old_outputs_go_first_and_stay_cut() {
         let mut m: Vec<_> = (0..12).map(tool).collect();
         let mut cut = 0;
-        fit(&mut m, 0, 20_000, &mut cut);
+        assert!(!shorten(&mut m, 0, 20_000, &mut cut));
         assert_eq!((cut, lens(&m)[0]), (0, 3000));
-        fit(&mut m, 0, 10_000, &mut cut);
+        assert!(!shorten(&mut m, 0, 10_000, &mut cut));
         assert!(cut >= 6 && lens(&m)[0] < 600 && lens(&m)[11] == 3000);
         let mut next: Vec<_> = (0..13).map(tool).collect();
         let before = cut;
-        fit(&mut next, 0, 10_000, &mut cut);
+        shorten(&mut next, 0, 10_000, &mut cut);
         assert_eq!(cut, before);
         assert_eq!(lens(&next)[..cut], lens(&m)[..cut]);
+    }
+
+    #[test]
+    fn large_recent_outputs_go_before_anything_is_summarised() {
+        let mut m: Vec<_> = (0..12).map(tool).collect();
+        // Four of them would fill it.
+        assert!(!shorten(&mut m, 0, 4_500, &mut 0));
+        let long = lens(&m).iter().filter(|l| **l == 3000).count();
+        assert_eq!((long, lens(&m)[11]), (2, 3000));
+        // The newest one stays even if it is too large.
+        let mut m: Vec<_> = (0..3).map(tool).collect();
+        assert!(shorten(&mut m, 0, 1_000, &mut 0));
+        assert_eq!(lens(&m)[2], 3000);
     }
 
     #[test]
@@ -178,6 +295,23 @@ mod tests {
             calls: vec![],
             opaque: None,
         };
-        assert_eq!(tidy(vec![user("a"), empty, user("b")]), [user("a\n\nb")]);
+        let all = vec![user("a"), empty, user("b")];
+        assert_eq!(tidy(all.into_iter()), [user("a\n\nb")]);
+    }
+
+    #[test]
+    fn commands_are_spelled_out_for_the_model() {
+        let sent = |t: &str| match for_model(Message::User { text: t.into() }) {
+            Message::User { text } => text,
+            _ => unreachable!(),
+        };
+        assert!(
+            wants_plan(" /plan  a thing") && sent("/plan a thing").ends_with("yet:\n\na thing")
+        );
+        assert!(bare_plan("/plan ") && !bare_plan("/plan x"));
+        assert!(sent("/init in German").starts_with(INIT) && sent("/init x").ends_with("\n\nx"));
+        for other in ["/planet x", "/initial", "plan x", "do /plan x"] {
+            assert!(!wants_plan(other) && sent(other) == other);
+        }
     }
 }

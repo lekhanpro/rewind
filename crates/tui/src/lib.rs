@@ -31,13 +31,22 @@ pub struct UiOptions {
 
 impl Default for UiOptions {
     fn default() -> Self {
-        UiOptions { theme: Mode::Auto, colors: Colors::Auto, reduced_motion: false, mouse: true, intro: true }
+        UiOptions {
+            theme: Mode::Auto,
+            colors: Colors::Auto,
+            reduced_motion: false,
+            mouse: true,
+            intro: true,
+        }
     }
 }
 
 impl UiOptions {
     pub fn app(&self) -> App {
         let asked = std::env::var("REWIND_REDUCED_MOTION").is_ok_and(|v| !v.is_empty() && v != "0");
-        App::new(Theme::new(self.theme, self.colors), self.reduced_motion || asked)
+        App::new(
+            Theme::new(self.theme, self.colors),
+            self.reduced_motion || asked,
+        )
     }
 }

@@ -1,7 +1,9 @@
 //! The agent loop: owns the tree of steps, runs the model and its tools, and talks to the interface through
 //! commands and events only.
 
+mod compact;
 mod context;
+mod extra;
 mod outbox;
 mod run;
 mod session;
@@ -12,14 +14,15 @@ mod tools;
 use outbox::Outbox;
 use rw_core::*;
 use session::{NewStep, Session};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{OnceCell, mpsc, oneshot};
 use tokio::task::JoinSet;
 
+pub use extra::{Approval, ExtraTools};
 pub use tools::specs as tool_specs;
 
 const MAX_LANES: u32 = 16;
@@ -37,9 +40,12 @@ pub struct Options {
     pub extra_instructions: String,
     /// Give commands network access without asking.
     pub auto_network: bool,
-    /// Above this many (roughly estimated) tokens, old tool outputs are shortened in the request.
+    /// Above this many (roughly estimated) tokens, old tool outputs are shortened in the request. When that
+    /// is not enough, the model summarises the older steps. The tree keeps everything.
     pub context_tokens: usize,
     pub check_timeout_secs: u64,
+    /// More tools for the model, such as those of MCP servers.
+    pub extra_tools: Option<Arc<dyn ExtraTools>>,
 }
 
 impl Options {
@@ -52,6 +58,7 @@ impl Options {
             auto_network: false,
             context_tokens: 150_000,
             check_timeout_secs: 600,
+            extra_tools: None,
         }
     }
 }
@@ -86,6 +93,8 @@ pub fn start(
         next_run: AtomicU32::new(next_run),
         next_id: AtomicU32::new(1),
         applying: tokio::sync::Mutex::new(()),
+        approved: tokio::sync::Mutex::default(),
+        notes: Mutex::default(),
     });
     engine.emit(Event::Ready {
         project: engine.opts.project.clone(),
@@ -117,6 +126,10 @@ struct Engine {
     /// For races and questions.
     next_id: AtomicU32,
     applying: tokio::sync::Mutex<()>,
+    /// Keys of extra tools the user said yes to. Held while asking, so the lanes of a race ask once.
+    approved: tokio::sync::Mutex<HashSet<String>>,
+    /// Summaries of everything up to a step, shared by all runs that come after it.
+    notes: Mutex<HashMap<StepId, Arc<OnceCell<String>>>>,
 }
 
 impl Engine {
@@ -197,6 +210,7 @@ impl Engine {
                 Some(Command::Unapply { id }) => {
                     applies.spawn(async move { engine.report(engine.unapply(id).await) });
                 }
+                Some(_) => self.error(None, "Not available yet"),
             }
         }
         self.stop.cancel();
@@ -261,6 +275,10 @@ impl Engine {
                 anyhow::ensure!(open, "The prompt is empty.");
                 return Ok(at);
             }
+            anyhow::ensure!(
+                !context::bare_plan(&text),
+                "Say what to plan, such as: /plan add a dark theme"
+            );
         }
         self.add_step(NewStep {
             parent: at,
@@ -283,7 +301,12 @@ impl Engine {
     }
 
     async fn diff(&self, step: StepId, whole: bool) -> anyhow::Result<Event> {
-        let text = match self.layer_at(step)? {
+        let mut layer = self.layer_at(step)?;
+        if !whole {
+            // Only what the step did itself, and not the layer it stands on.
+            layer = lock(&self.session).tree.get(step).and_then(|s| s.layer);
+        }
+        let text = match layer {
             Some(layer) => self.files.diff(layer, whole).await?,
             None => String::new(),
         };

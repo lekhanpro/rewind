@@ -368,6 +368,67 @@ pub enum Event {
     Unapplied {
         id: String,
     },
+    /// What the user can type after a slash: built in, from files, and from skills. Sent after Ready and on change.
+    Actions {
+        list: Vec<Action>,
+    },
+    /// The model or its effort changed for new runs.
+    ModelChanged {
+        model: String,
+        effort: Option<String>,
+    },
+    /// The model's own task list for a run, complete each time.
+    Todos {
+        run: RunId,
+        items: Vec<Todo>,
+    },
+    /// A run started another one to do part of its work. Sent just before the child's RunStarted.
+    Delegated {
+        parent: RunId,
+        child: RunId,
+        title: String,
+    },
+    /// A prompt is waiting for `run` to finish, or has been passed into it when `steered`.
+    Queued {
+        run: RunId,
+        text: String,
+        steered: bool,
+    },
+    /// How full the model's context is, after each reply.
+    Context {
+        run: RunId,
+        used: u64,
+        limit: u64,
+    },
+    /// Older turns were summarised for the model. The tree still has the originals.
+    Compacted {
+        run: RunId,
+        before: u64,
+        after: u64,
+    },
+    /// A check ran against the files of a step, by hand, automatically or in a bisect.
+    Checked {
+        step: StepId,
+        command: String,
+        passed: bool,
+        note: String,
+    },
+    /// `step` is the first one where the check fails and its parent passes.
+    BisectEnded {
+        from: StepId,
+        step: Option<StepId>,
+        note: String,
+    },
+    /// Text to show the user that is not from the model, such as the answer to `Action`.
+    Notice {
+        title: String,
+        text: String,
+    },
+    /// An apply that a crash cut off; the user must restore it first.
+    Interrupted {
+        id: String,
+        files: u32,
+    },
     Error {
         run: Option<RunId>,
         text: String,
@@ -409,7 +470,79 @@ pub enum Command {
     Unapply {
         id: String,
     },
+    /// Pass a message into a run that is going, at its next turn.
+    Steer {
+        run: RunId,
+        text: String,
+    },
+    /// Send when `run` ends, on top of where it ends.
+    Queue {
+        run: RunId,
+        text: String,
+    },
+    /// The user's own shell command, kept as a step so it can be undone and the model sees it.
+    Shell {
+        at: StepId,
+        line: String,
+    },
+    /// Run a listed action, such as a skill or custom command, with the rest of the line as `args`.
+    Action {
+        at: StepId,
+        name: String,
+        args: String,
+    },
+    SetModel {
+        model: Option<String>,
+        effort: Option<String>,
+    },
+    Compact {
+        at: StepId,
+    },
+    /// Run a check on one step's files without changing anything.
+    Check {
+        step: StepId,
+        line: String,
+    },
+    /// Run this check after every step that changes files. None turns it off.
+    AutoCheck {
+        line: Option<String>,
+    },
+    /// Find the step on the way to `at` that broke the check.
+    Bisect {
+        at: StepId,
+        line: String,
+    },
+    /// Put back the files of an interrupted apply.
+    Restore {
+        id: String,
+    },
     Quit,
+}
+
+/// Something the user can start by typing a slash.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Action {
+    pub name: String,
+    pub about: String,
+    /// Shown after the name while typing, such as "<file>".
+    #[serde(default)]
+    pub args: String,
+    /// "skill", "command", "mcp" and so on, for grouping.
+    pub source: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TodoState {
+    Open,
+    Active,
+    Done,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Todo {
+    pub text: String,
+    pub state: TodoState,
 }
 
 pub fn now_ms() -> u64 {

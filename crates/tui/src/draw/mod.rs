@@ -41,11 +41,22 @@ pub struct Hits {
 impl Hits {
     pub(crate) fn step_near(&self, x: u16, y: u16) -> Option<At> {
         let away = |r: &Rect| {
-            let dx = if x < r.x { r.x - x } else { (x + 1).saturating_sub(r.right()) };
-            let dy = if y < r.y { r.y - y } else { (y + 1).saturating_sub(r.bottom()) };
+            let dx = if x < r.x {
+                r.x - x
+            } else {
+                (x + 1).saturating_sub(r.right())
+            };
+            let dy = if y < r.y {
+                r.y - y
+            } else {
+                (y + 1).saturating_sub(r.bottom())
+            };
             (dy, dx)
         };
-        self.steps.iter().min_by_key(|(r, _)| away(r)).map(|&(_, at)| at)
+        self.steps
+            .iter()
+            .min_by_key(|(r, _)| away(r))
+            .map(|&(_, at)| at)
     }
 }
 
@@ -54,15 +65,29 @@ pub(crate) fn contains(r: Rect, x: u16, y: u16) -> bool {
 }
 
 /// Write inside `area` only. Returns the column after the text.
-pub(crate) fn put(buf: &mut Buffer, area: Rect, x: u16, y: u16, text: &str, style: impl Into<Style>) -> u16 {
+pub(crate) fn put(
+    buf: &mut Buffer,
+    area: Rect,
+    x: u16,
+    y: u16,
+    text: &str,
+    style: impl Into<Style>,
+) -> u16 {
     let area = area.intersection(buf.area);
     if y < area.y || y >= area.bottom() || x < area.x || x >= area.right() {
         return x;
     }
-    buf.set_stringn(x, y, text, (area.right() - x) as usize, style.into()).0
+    buf.set_stringn(x, y, text, (area.right() - x) as usize, style.into())
+        .0
 }
 
-pub(crate) fn put_right(buf: &mut Buffer, area: Rect, y: u16, text: &str, style: impl Into<Style>) -> u16 {
+pub(crate) fn put_right(
+    buf: &mut Buffer,
+    area: Rect,
+    y: u16,
+    text: &str,
+    style: impl Into<Style>,
+) -> u16 {
     let x = area.right().saturating_sub(width(text) as u16).max(area.x);
     put(buf, area, x, y, text, style);
     x
@@ -80,7 +105,12 @@ pub(crate) fn bold(c: Color) -> Style {
 }
 
 fn rect(x: u16, y: u16, w: u16, h: u16) -> Rect {
-    Rect { x, y, width: w, height: h }
+    Rect {
+        x,
+        y,
+        width: w,
+        height: h,
+    }
 }
 
 /// Fade everything drawn in `area` toward the ground.
@@ -98,10 +128,19 @@ pub(crate) fn dim(buf: &mut Buffer, area: Rect, ground: Color, by: f32) {
     }
 }
 
-pub(crate) fn play(slot: &mut Option<Effect>, dt: std::time::Duration, buf: &mut Buffer, area: Rect) {
+pub(crate) fn play(
+    slot: &mut Option<Effect>,
+    dt: std::time::Duration,
+    buf: &mut Buffer,
+    area: Rect,
+) {
     if let Some(fx) = slot {
         let ms = dt.as_millis().min(1000) as u32;
-        fx.process(tachyonfx::Duration::from_millis(ms), buf, area.intersection(*buf.area()));
+        fx.process(
+            tachyonfx::Duration::from_millis(ms),
+            buf,
+            area.intersection(*buf.area()),
+        );
         if fx.done() {
             *slot = None;
         }
@@ -127,11 +166,26 @@ pub fn draw(app: &mut App, frame: &mut Frame) {
     let tape_rows = tape::rows(app, all.height);
     let (prompt_rows, cursor_row) = prompt::rows(app, page.width, all.height);
     let hint_y = all.bottom() - 1;
-    let tape = rect(page.x, hint_y - tape_rows - roomy as u16, page.width, tape_rows);
+    let tape = rect(
+        page.x,
+        hint_y - tape_rows - roomy as u16,
+        page.width,
+        tape_rows,
+    );
     let ask = prompt::ask_rows(app, page.width).min(all.height / 3);
-    let prompt = rect(page.x, tape.y.saturating_sub(prompt_rows + ask + roomy as u16), page.width, prompt_rows + ask);
+    let prompt = rect(
+        page.x,
+        tape.y.saturating_sub(prompt_rows + ask + roomy as u16),
+        page.width,
+        prompt_rows + ask,
+    );
     let stage_y = all.y + if all.height >= 22 { 2 } else { 1 };
-    let stage = rect(page.x, stage_y, page.width, prompt.y.saturating_sub(stage_y + roomy as u16));
+    let stage = rect(
+        page.x,
+        stage_y,
+        page.width,
+        prompt.y.saturating_sub(stage_y + roomy as u16),
+    );
 
     header(app, buf, rect(page.x, all.y, page.width, 1));
     match app.view {
@@ -176,15 +230,29 @@ fn talk_and_files(app: &mut App, buf: &mut Buffer, stage: Rect, dt: std::time::D
     }
     let gap = 4;
     // Prose stops at a readable width; what is left over goes to the code.
-    let side_w = (stage.width * 42 / 100).max(stage.width.saturating_sub(106)).min(130);
+    let side_w = (stage.width * 42 / 100)
+        .max(stage.width.saturating_sub(106))
+        .min(130);
     let talk = rect(stage.x, stage.y, stage.width - side_w - gap, stage.height);
     let side = rect(stage.right() - side_w, stage.y, side_w, stage.height);
     talk::draw(app, buf, talk);
     for y in stage.y..stage.bottom() {
-        put(buf, stage, side.x - 2, y, "│", mix(app.theme.rule, app.theme.ground, 0.35));
+        put(
+            buf,
+            stage,
+            side.x - 2,
+            y,
+            "│",
+            mix(app.theme.rule, app.theme.ground, 0.35),
+        );
     }
     side::draw(app, buf, side);
-    let below = rect(side.x, side.y + 1, side.width, side.height.saturating_sub(1));
+    let below = rect(
+        side.x,
+        side.y + 1,
+        side.width,
+        side.height.saturating_sub(1),
+    );
     play(&mut app.diff_fx, dt, buf, below);
 }
 
@@ -274,7 +342,10 @@ pub(crate) fn clock(secs: u64) -> String {
 fn hint(app: &App, buf: &mut Buffer, area: Rect) {
     let t = &app.theme;
     // News matters more than keys: when both do not fit, whole keys go.
-    let news = app.notice.as_ref().map_or(0, |n| (width(&n.0) as u16 + 2).min(area.width));
+    let news = app
+        .notice
+        .as_ref()
+        .map_or(0, |n| (width(&n.0) as u16 + 2).min(area.width));
     let room = area.right() - news;
     let mut keys = |pairs: &[(&str, &str)]| {
         let mut x = area.x;
@@ -288,7 +359,11 @@ fn hint(app: &App, buf: &mut Buffer, area: Rect) {
     };
     let typed = app.editor.text();
     if typed.starts_with('/') && !typed.contains(char::is_whitespace) && app.overlay.is_none() {
-        let some: Vec<_> = crate::keys::COMMANDS.iter().filter(|(n, _)| n.starts_with(typed)).copied().collect();
+        let some: Vec<_> = crate::keys::COMMANDS
+            .iter()
+            .filter(|(n, _)| n.starts_with(typed))
+            .copied()
+            .collect();
         if !some.is_empty() {
             keys(&some);
         }
@@ -302,8 +377,18 @@ fn hint(app: &App, buf: &mut Buffer, area: Rect) {
             Tone::Good => t.pass,
             Tone::Bad => t.gone,
         };
-        let shown = if app.reduced { 1.0 } else { (age / ms(200).as_secs_f32()).min(1.0) };
-        put_right(buf, area, area.y, &fit(text, area.width as usize), mix(t.ground, color, shown));
+        let shown = if app.reduced {
+            1.0
+        } else {
+            (age / ms(200).as_secs_f32()).min(1.0)
+        };
+        put_right(
+            buf,
+            area,
+            area.y,
+            &fit(text, area.width as usize),
+            mix(t.ground, color, shown),
+        );
     }
 }
 
@@ -312,7 +397,11 @@ fn contextual(app: &App, typed: &str, keys: &mut impl FnMut(&[(&str, &str)])) {
     if let Some(o) = &app.overlay {
         match o {
             Overlay::Help => keys(&[("esc", "close")]),
-            Overlay::Apply { plan: Some(p), sent: false, .. } if p.conflicts.is_empty() && !p.changes.is_empty() => {
+            Overlay::Apply {
+                plan: Some(p),
+                sent: false,
+                ..
+            } if p.conflicts.is_empty() && !p.changes.is_empty() => {
                 keys(&[("enter", "copy them"), ("esc", "back"), ("↑ ↓", "scroll")])
             }
             Overlay::Apply { .. } => keys(&[("esc", "back"), ("↑ ↓", "scroll")]),
@@ -326,15 +415,39 @@ fn contextual(app: &App, typed: &str, keys: &mut impl FnMut(&[(&str, &str)])) {
         }
     } else if !typed.is_empty() {
         keys(&[
-            ("enter", if app.queued.is_some() || matches!(app.at, At::Live(_)) { "queue" } else { "send" }),
+            (
+                "enter",
+                if app.queued.is_some() || matches!(app.at, At::Live(_)) {
+                    "queue"
+                } else {
+                    "send"
+                },
+            ),
             ("alt+enter", "new line"),
-            ("ctrl+r", if app.armed.is_some() { "no race" } else { "race it" }),
+            (
+                "ctrl+r",
+                if app.armed.is_some() {
+                    "no race"
+                } else {
+                    "race it"
+                },
+            ),
             ("ctrl+← →", "scrub"),
         ])
     } else if app.tree.steps.len() <= 1 && !live {
-        keys(&[("tab", "use the example"), ("?", "help"), ("ctrl+c", "quit")])
+        keys(&[
+            ("tab", "use the example"),
+            ("?", "help"),
+            ("ctrl+c", "quit"),
+        ])
     } else if let View::Race(_) = app.view {
-        keys(&[("← →", "lane"), ("enter", "open it"), ("a", "apply"), ("esc", "leave the race"), ("?", "help")])
+        keys(&[
+            ("← →", "lane"),
+            ("enter", "open it"),
+            ("a", "apply"),
+            ("esc", "leave the race"),
+            ("?", "help"),
+        ])
     } else {
         let mut v = vec![("← →", "scrub")];
         if app.lanes.count > 1 {

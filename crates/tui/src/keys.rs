@@ -5,7 +5,9 @@ use crate::{
     clean::one_line,
     draw::contains,
 };
-use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use crossterm::event::{
+    KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use rw_core::{Command, RunId};
 
 pub(crate) const COMMANDS: &[(&str, &str)] = &[
@@ -75,8 +77,8 @@ impl App {
             KeyCode::Right if ctrl || alt || empty => self.sideways(true, racing && plain),
             KeyCode::Up if ctrl || alt || empty => self.change_lane(false),
             KeyCode::Down if ctrl || alt || empty => self.change_lane(true),
-            KeyCode::Home if ctrl || alt || empty => self.to_start(),
-            KeyCode::End if ctrl || alt || empty => self.to_end(),
+            KeyCode::Home if ctrl || alt || empty => self.go_to_start(),
+            KeyCode::End if ctrl || alt || empty => self.go_to_end(),
             KeyCode::PageUp if shift => self.side_scroll = self.side_scroll.saturating_sub(10),
             KeyCode::PageDown if shift => self.side_scroll += 10,
             KeyCode::PageUp => self.talk_scroll += 10,
@@ -145,11 +147,24 @@ impl App {
     fn panel_key(&mut self, code: KeyCode, plain: bool) -> bool {
         let opened_by = self.opened_by;
         match (&mut self.overlay, code) {
-            (Some(Overlay::Apply { scroll, .. }), KeyCode::Up) => *scroll = scroll.saturating_sub(1),
+            (Some(Overlay::Apply { scroll, .. }), KeyCode::Up) => {
+                *scroll = scroll.saturating_sub(1)
+            }
             (Some(Overlay::Apply { scroll, .. }), KeyCode::Down) => *scroll += 1,
-            (Some(Overlay::Apply { scroll, .. }), KeyCode::PageUp) => *scroll = scroll.saturating_sub(15),
+            (Some(Overlay::Apply { scroll, .. }), KeyCode::PageUp) => {
+                *scroll = scroll.saturating_sub(15)
+            }
             (Some(Overlay::Apply { scroll, .. }), KeyCode::PageDown) => *scroll += 15,
-            (Some(Overlay::Apply { step, plan: Some(plan), sent, error, .. }), KeyCode::Enter) => {
+            (
+                Some(Overlay::Apply {
+                    step,
+                    plan: Some(plan),
+                    sent,
+                    error,
+                    ..
+                }),
+                KeyCode::Enter,
+            ) => {
                 if !*sent && plan.conflicts.is_empty() && !plan.changes.is_empty() {
                     (*sent, *error) = (true, None);
                     self.outbox.push(Command::Apply { step: *step });
@@ -183,9 +198,20 @@ impl App {
     fn sideways(&mut self, right: bool, columns: bool) {
         match (self.view, columns) {
             (View::Race(id), true) => {
-                let runs = self.races.get(&id).map(|r| r.runs.clone()).unwrap_or_default();
-                let here = runs.iter().position(|&r| Some(r) == self.run_at()).unwrap_or(0);
-                let to = if right { here + 1 } else { here.saturating_sub(1) };
+                let runs = self
+                    .races
+                    .get(&id)
+                    .map(|r| r.runs.clone())
+                    .unwrap_or_default();
+                let here = runs
+                    .iter()
+                    .position(|&r| Some(r) == self.run_at())
+                    .unwrap_or(0);
+                let to = if right {
+                    here + 1
+                } else {
+                    here.saturating_sub(1)
+                };
                 if let Some(&r) = runs.get(to) {
                     self.select_run(r);
                 }
@@ -197,7 +223,11 @@ impl App {
 
     pub(crate) fn select_run(&mut self, id: RunId) {
         if let Some(r) = self.runs.get(&id) {
-            self.select(if r.active() { At::Live(id) } else { At::Step(r.last) });
+            self.select(if r.active() {
+                At::Live(id)
+            } else {
+                At::Step(r.last)
+            });
         }
     }
 
@@ -214,7 +244,7 @@ impl App {
         } else if let View::Race(_) = self.view {
             self.toggle_race();
         } else {
-            self.to_end();
+            self.go_to_end();
         }
     }
 
@@ -222,15 +252,25 @@ impl App {
         let text = self.editor.text().to_string();
         if text.starts_with('/') && !text.contains(' ') {
             if let Some((name, _)) = COMMANDS.iter().find(|(n, _)| n.starts_with(&text)) {
-                self.editor.set(&format!("{name}{}", if *name == "/race" { " " } else { "" }));
+                self.editor.set(&format!(
+                    "{name}{}",
+                    if *name == "/race" { " " } else { "" }
+                ));
             }
         } else if text.is_empty() && self.tree.steps.len() <= 1 {
             self.editor.set(crate::draw::panels::EXAMPLE);
         } else if !self.hits.wide {
             self.show_files = !self.show_files;
         } else {
-            let files = self.side_step().and_then(|s| self.tree.get(s)).map_or(0, |s| s.changes.len());
-            self.jump_file(if self.file + 1 < files { self.file + 1 } else { 0 });
+            let files = self
+                .side_step()
+                .and_then(|s| self.tree.get(s))
+                .map_or(0, |s| s.changes.len());
+            self.jump_file(if self.file + 1 < files {
+                self.file + 1
+            } else {
+                0
+            });
         }
     }
 
@@ -265,7 +305,11 @@ impl App {
     fn zoom(&mut self, out: bool) {
         let now = self.tape.manual.unwrap_or(self.hits.zoom);
         let last = crate::draw::tape::ZOOMS.len();
-        self.tape.manual = Some(if out { (now + 1).min(last) } else { now.saturating_sub(1) });
+        self.tape.manual = Some(if out {
+            (now + 1).min(last)
+        } else {
+            now.saturating_sub(1)
+        });
     }
 
     fn open_help(&mut self) {
@@ -276,12 +320,21 @@ impl App {
     fn open_apply(&mut self) {
         match self.layer_step() {
             Some(step) => {
-                self.overlay = Some(Overlay::Apply { step, plan: None, sent: false, error: None, scroll: 0 });
+                self.overlay = Some(Overlay::Apply {
+                    step,
+                    plan: None,
+                    sent: false,
+                    error: None,
+                    scroll: 0,
+                });
                 self.outbox.push(Command::PlanApply { step });
                 self.ask_diff(step, true);
                 self.open_panel();
             }
-            None => self.say("Nothing to apply: no step up to here has files", Tone::Plain),
+            None => self.say(
+                "Nothing to apply: no step up to here has files",
+                Tone::Plain,
+            ),
         }
         self.opened_by = None;
     }
@@ -301,7 +354,10 @@ impl App {
         self.armed = match (to, &self.armed) {
             (Some(a), _) => Some(a),
             (None, Some(_)) => None,
-            (None, None) => Some(Armed { lanes: 3, check: self.last_check.clone() }),
+            (None, None) => Some(Armed {
+                lanes: 3,
+                check: self.last_check.clone(),
+            }),
         };
     }
 
@@ -310,7 +366,11 @@ impl App {
             return self.leave();
         }
         self.overlay = None;
-        let mine = self.run_at().and_then(|r| self.runs.get(&r)).filter(|r| r.active()).map(|r| (r.id, r.race));
+        let mine = self
+            .run_at()
+            .and_then(|r| self.runs.get(&r))
+            .filter(|r| r.active())
+            .map(|r| (r.id, r.race));
         let stop: Vec<RunId> = self
             .live()
             .filter(|r| match mine {
@@ -324,7 +384,8 @@ impl App {
             return;
         }
         let what = if stop.is_empty() { "" } else { "Stopping. " };
-        self.outbox.extend(stop.into_iter().map(|run| Command::Cancel { run }));
+        self.outbox
+            .extend(stop.into_iter().map(|run| Command::Cancel { run }));
         self.say(format!("{what}ctrl+c again quits"), Tone::Plain);
         self.quit_until = self.now + ms(2500);
     }
@@ -370,7 +431,12 @@ impl App {
         let (at, armed) = (self.anchor(), self.armed.take());
         self.sent = Some((text.clone(), armed.clone()));
         self.outbox.push(match armed {
-            Some(Armed { lanes, check }) => Command::Race { at, text, lanes, check },
+            Some(Armed { lanes, check }) => Command::Race {
+                at,
+                text,
+                lanes,
+                check,
+            },
             None => Command::Prompt { at, text },
         });
         self.view = View::Talk;
@@ -408,7 +474,10 @@ impl App {
             "/quit" => self.leave(),
             _ => {
                 self.editor.set(text);
-                self.say(format!("No command {name}. Start with a space to send it as text"), Tone::Bad);
+                self.say(
+                    format!("No command {name}. Start with a space to send it as text"),
+                    Tone::Bad,
+                );
             }
         }
         true
@@ -431,11 +500,15 @@ impl App {
             MouseEventKind::Moved | MouseEventKind::Up(_) => return vec![],
             MouseEventKind::ScrollUp if on_tape => self.back(),
             MouseEventKind::ScrollDown if on_tape => self.forward(),
-            MouseEventKind::ScrollUp if on_side => self.side_scroll = self.side_scroll.saturating_sub(3),
+            MouseEventKind::ScrollUp if on_side => {
+                self.side_scroll = self.side_scroll.saturating_sub(3)
+            }
             MouseEventKind::ScrollDown if on_side => self.side_scroll += 3,
             MouseEventKind::ScrollUp => self.talk_scroll += 3,
             MouseEventKind::ScrollDown => self.talk_scroll = self.talk_scroll.saturating_sub(3),
-            MouseEventKind::Down(MouseButton::Left) | MouseEventKind::Drag(MouseButton::Left) if on_tape => {
+            MouseEventKind::Down(MouseButton::Left) | MouseEventKind::Drag(MouseButton::Left)
+                if on_tape =>
+            {
                 if let Some(at) = self.hits.step_near(x, y) {
                     self.select(at);
                 }
@@ -445,7 +518,13 @@ impl App {
                     self.close_panel();
                 } else if let Some(&(_, r)) = self.hits.lanes.iter().find(|h| contains(h.0, x, y)) {
                     self.select_run(r);
-                } else if let Some((_, id)) = self.hits.tools.iter().find(|h| contains(h.0, x, y)).cloned() {
+                } else if let Some((_, id)) = self
+                    .hits
+                    .tools
+                    .iter()
+                    .find(|h| contains(h.0, x, y))
+                    .cloned()
+                {
                     if !self.toggled.remove(&id) {
                         self.toggled.insert(id);
                     }

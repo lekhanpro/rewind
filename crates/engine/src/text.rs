@@ -41,6 +41,41 @@ pub fn one_line(s: &str, max: usize) -> String {
     out + "..."
 }
 
+/// The last lines that say something, whole and joined into one line of about `max` characters.
+pub fn last_lines(s: &str, max: usize) -> String {
+    let mut out: Vec<String> = vec![];
+    let mut room = max;
+    for line in plain(s).lines().rev() {
+        // A progress bar draws over itself.
+        let line = one_line(line.trim_end().rsplit('\r').next().unwrap_or(""), max);
+        let len = line.chars().count();
+        if len == 0 {
+            continue;
+        }
+        if len > room {
+            break;
+        }
+        room = room.saturating_sub(len + 3);
+        out.push(line);
+    }
+    out.reverse();
+    out.join(" | ")
+}
+
+/// Without the escape sequences for colours and the cursor.
+fn plain(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\x1b' {
+            out.push(c);
+        } else if chars.next_if_eq(&'[').is_some() {
+            chars.by_ref().find(|c| ('@'..='~').contains(c));
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -52,5 +87,18 @@ mod tests {
         assert!(cut_middle("é".repeat(100), 21).contains("bytes cut"));
         assert_eq!(one_line("a\n\tb\x1b[31m  c", 60), "a b [31m c");
         assert_eq!(one_line("hello world", 9), "hello...");
+    }
+
+    #[test]
+    fn last_lines_are_whole() {
+        let s = "first line\n\nassert 1 == 2\n\x1b[31mFAILED\x1b[0m (1 failure)\n\n  \n";
+        assert_eq!(
+            last_lines(s, 100),
+            "first line | assert 1 == 2 | FAILED (1 failure)"
+        );
+        assert_eq!(last_lines(s, 40), "assert 1 == 2 | FAILED (1 failure)");
+        assert_eq!(last_lines("10%\r99%\r\nok\r\n", 40), "99% | ok");
+        assert_eq!(last_lines(&"x".repeat(50), 10), "xxxxxxx...");
+        assert_eq!(last_lines("\n \n", 10), "");
     }
 }

@@ -5,11 +5,11 @@ use crate::{FileMap, Rng, Violations};
 use anyhow::{anyhow, bail};
 use async_trait::async_trait;
 use rw_core::*;
-use tokio::sync::mpsc;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
+use tokio::sync::mpsc;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum State {
@@ -62,14 +62,24 @@ pub struct MemFiles {
 
 impl MemFiles {
     pub fn new(base: &[(&str, &str)]) -> Self {
-        let base: FileMap = base.iter().map(|(p, t)| (p.to_string(), t.as_bytes().to_vec())).collect();
+        let base: FileMap = base
+            .iter()
+            .map(|(p, t)| (p.to_string(), t.as_bytes().to_vec()))
+            .collect();
         let me = Self::default();
-        *me.inner.lock().unwrap() = Inner { real: base.clone(), base, ..Default::default() };
+        *me.inner.lock().unwrap() = Inner {
+            real: base.clone(),
+            base,
+            ..Default::default()
+        };
         me
     }
     /// The same files with a future of their own.
     pub fn copy(&self) -> Self {
-        Self { inner: Mutex::new(self.inner.lock().unwrap().clone()), ..Default::default() }
+        Self {
+            inner: Mutex::new(self.inner.lock().unwrap().clone()),
+            ..Default::default()
+        }
     }
     pub fn base(&self) -> FileMap {
         self.inner.lock().unwrap().base.clone()
@@ -83,7 +93,13 @@ impl MemFiles {
         (i.layers.get(&layer)?.state == State::Committed).then(|| i.view(layer))
     }
     pub fn execs(&self) -> Vec<Exec> {
-        self.inner.lock().unwrap().execs.iter().map(|e| e.1.clone()).collect()
+        self.inner
+            .lock()
+            .unwrap()
+            .execs
+            .iter()
+            .map(|e| e.1.clone())
+            .collect()
     }
     pub fn set_conflicts(&self, paths: &[&str]) {
         self.inner.lock().unwrap().conflicts = paths.iter().map(PathBuf::from).collect();
@@ -93,40 +109,59 @@ impl MemFiles {
     }
     pub fn open_layers(&self) -> Vec<LayerId> {
         let i = self.inner.lock().unwrap();
-        i.layers.iter().filter(|(_, l)| l.state == State::Open).map(|(id, _)| *id).collect()
+        i.layers
+            .iter()
+            .filter(|(_, l)| l.state == State::Open)
+            .map(|(id, _)| *id)
+            .collect()
     }
     pub fn layer_count(&self) -> usize {
         self.inner.lock().unwrap().layers.len()
     }
 
     fn fault(&self, of: impl Fn(&Faults) -> u64, what: &str) -> anyhow::Result<()> {
-        match &mut self.inner.lock().unwrap().faults {
-            Some((rng, f)) => anyhow::ensure!(!rng.percent(of(f)), "injected {what} failure"),
-            None => {}
-        }
+        if let Some((rng, f)) = &mut self.inner.lock().unwrap().faults {
+anyhow::ensure!(!rng.percent(of(f)), "injected {what} failure");
+}
         Ok(())
     }
-    fn open<'a>(&self, i: &'a mut Inner, layer: LayerId, what: &str) -> anyhow::Result<&'a mut Layer> {
+    fn open<'a>(
+        &self,
+        i: &'a mut Inner,
+        layer: LayerId,
+        what: &str,
+    ) -> anyhow::Result<&'a mut Layer> {
         match i.layers.get_mut(&layer) {
             Some(l) if l.state == State::Open => Ok(l),
             other => {
                 let state = other.map(|l| l.state);
-                self.violations.add(format!("{what} on layer {layer}, which is {state:?}, not open"));
+                self.violations.add(format!(
+                    "{what} on layer {layer}, which is {state:?}, not open"
+                ));
                 Err(anyhow!("layer {layer} is not open"))
             }
         }
     }
     fn busy(&self, layer: LayerId, what: &str) -> anyhow::Result<Busy<'_>> {
-        self.open(&mut self.inner.lock().unwrap(), layer, what)?.busy += 1;
+        self.open(&mut self.inner.lock().unwrap(), layer, what)?
+            .busy += 1;
         Ok(Busy(self, layer))
     }
-    fn change(&self, layer: LayerId, by_shell: bool, make: impl FnOnce(&FileMap) -> Option<(String, Option<Vec<u8>>)>) -> bool {
+    fn change(
+        &self,
+        layer: LayerId,
+        by_shell: bool,
+        make: impl FnOnce(&FileMap) -> Option<(String, Option<Vec<u8>>)>,
+    ) -> bool {
         let mut i = self.inner.lock().unwrap();
         let view = i.view(layer);
-        let Some((path, data)) = make(&view) else { return false };
+        let Some((path, data)) = make(&view) else {
+            return false;
+        };
         let l = i.layers.get_mut(&layer).unwrap();
         if l.state != State::Open {
-            self.violations.add(format!("layer {layer} changed after it was {:?}", l.state));
+            self.violations
+                .add(format!("layer {layer} changed after it was {:?}", l.state));
             return false;
         }
         if by_shell {
@@ -141,7 +176,14 @@ impl MemFiles {
 struct Busy<'a>(&'a MemFiles, LayerId);
 impl Drop for Busy<'_> {
     fn drop(&mut self) {
-        self.0.inner.lock().unwrap().layers.get_mut(&self.1).unwrap().busy -= 1;
+        self.0
+            .inner
+            .lock()
+            .unwrap()
+            .layers
+            .get_mut(&self.1)
+            .unwrap()
+            .busy -= 1;
     }
 }
 
@@ -161,7 +203,8 @@ impl Inner {
         self.chain_view(&chain)
     }
     fn changes(old: &FileMap, new: &FileMap, by_shell: &BTreeSet<String>) -> Vec<Change> {
-        let lines = |d: Option<&Vec<u8>>| d.map_or(0, |d| d.iter().filter(|b| **b == b'\n').count() as u32);
+        let lines =
+            |d: Option<&Vec<u8>>| d.map_or(0, |d| d.iter().filter(|b| **b == b'\n').count() as u32);
         let paths: BTreeSet<_> = old.keys().chain(new.keys()).collect();
         paths
             .into_iter()
@@ -200,28 +243,59 @@ impl Files for MemFiles {
         }
         for p in parents {
             if i.layers.get(p).map(|l| l.state) != Some(State::Committed) {
-                self.violations.add(format!("layer {layer} begun on {p}, which is not committed"));
+                self.violations.add(format!(
+                    "layer {layer} begun on {p}, which is not committed"
+                ));
                 bail!("parent {p} is not committed");
             }
         }
         if let Some((last, before)) = parents.split_last()
             && i.layers[last].parents != before
         {
-            self.violations.add(format!("layer {layer} begun on {parents:?}, but {last} sits on {:?}", i.layers[last].parents));
+            self.violations.add(format!(
+                "layer {layer} begun on {parents:?}, but {last} sits on {:?}",
+                i.layers[last].parents
+            ));
         }
-        let state = if fault.is_err() { State::Unborn } else { State::Open };
-        i.layers.insert(layer, Layer { parents: parents.into(), delta: BTreeMap::new(), by_shell: BTreeSet::new(), state, busy: 0 });
+        let state = if fault.is_err() {
+            State::Unborn
+        } else {
+            State::Open
+        };
+        i.layers.insert(
+            layer,
+            Layer {
+                parents: parents.into(),
+                delta: BTreeMap::new(),
+                by_shell: BTreeSet::new(),
+                state,
+                busy: 0,
+            },
+        );
         fault
     }
 
-    async fn exec(&self, layer: LayerId, cmd: Exec, out: mpsc::Sender<(Stream, String)>, cancel: CancellationToken) -> anyhow::Result<ExecResult> {
+    async fn exec(
+        &self,
+        layer: LayerId,
+        cmd: Exec,
+        out: mpsc::Sender<(Stream, String)>,
+        cancel: CancellationToken,
+    ) -> anyhow::Result<ExecResult> {
         let _busy = self.busy(layer, "exec")?;
         self.inner.lock().unwrap().execs.push((layer, cmd.clone()));
         self.fault(|f| f.exec, "exec")?;
         let Some(stmts) = shell::parse(&cmd.command) else {
-            return Ok(ExecResult { code: Some(127), output: "sh: not found\n".into(), timed_out: false });
+            return Ok(ExecResult {
+                code: Some(127),
+                output: "sh: not found\n".into(),
+                timed_out: false,
+            });
         };
-        let mut res = ExecResult { code: Some(0), ..Default::default() };
+        let mut res = ExecResult {
+            code: Some(0),
+            ..Default::default()
+        };
         let read = |p: &str| self.inner.lock().unwrap().view(layer).remove(p);
         for s in stmts {
             // The real one cannot stop between two instructions either, but tests want the race to be wide.
@@ -243,10 +317,14 @@ impl Files for MemFiles {
                     None => code = 1,
                 },
                 Stmt::Test(p) => code = read(p).is_none() as i32,
-                Stmt::Has(t, p) => code = !read(p).is_some_and(|d| String::from_utf8_lossy(&d).contains(t)) as i32,
+                Stmt::Has(t, p) => {
+                    code = !read(p).is_some_and(|d| String::from_utf8_lossy(&d).contains(t)) as i32
+                }
                 Stmt::Exit(n) => code = *n,
                 Stmt::Net => said.push(format!("network={}\n", cmd.network)),
-                Stmt::Flood(n) => said.extend((0..*n).map(|k| format!("line {k} of a long and boring log\n"))),
+                Stmt::Flood(n) => {
+                    said.extend((0..*n).map(|k| format!("line {k} of a long and boring log\n")))
+                }
                 Stmt::Broken => bail!("the sandbox broke"),
                 Stmt::TimeOut => res.timed_out = true,
                 Stmt::Sleep(ms) => tokio::select! {
@@ -278,7 +356,8 @@ impl Files for MemFiles {
         match i.layers.get(&layer).map(|l| l.state) {
             Some(State::Open | State::Committed) => Ok(i.view(layer).remove(&path)),
             other => {
-                self.violations.add(format!("read from layer {layer}, which is {other:?}"));
+                self.violations
+                    .add(format!("read from layer {layer}, which is {other:?}"));
                 bail!("no layer {layer}")
             }
         }
@@ -298,11 +377,18 @@ impl Files for MemFiles {
         let mut i = self.inner.lock().unwrap();
         let l = self.open(&mut i, layer, "commit")?;
         if l.busy > 0 {
-            self.violations.add(format!("layer {layer} committed while {} calls still change it", l.busy));
+            self.violations.add(format!(
+                "layer {layer} committed while {} calls still change it",
+                l.busy
+            ));
         }
         l.state = State::Committed;
         let l = &i.layers[&layer];
-        Ok(Inner::changes(&i.chain_view(&l.parents), &i.view(layer), &l.by_shell))
+        Ok(Inner::changes(
+            &i.chain_view(&l.parents),
+            &i.view(layer),
+            &l.by_shell,
+        ))
     }
 
     async fn abandon(&self, layer: LayerId) -> anyhow::Result<()> {
@@ -317,7 +403,8 @@ impl Files for MemFiles {
         match self.committed_view(layer) {
             Some(_) => Ok(diff_text(layer, whole)),
             None => {
-                self.violations.add(format!("diff of layer {layer}, which is not committed"));
+                self.violations
+                    .add(format!("diff of layer {layer}, which is not committed"));
                 bail!("no layer {layer}")
             }
         }
@@ -325,11 +412,17 @@ impl Files for MemFiles {
 
     async fn plan_apply(&self, layer: LayerId) -> anyhow::Result<ApplyPlan> {
         let Some(view) = self.committed_view(layer) else {
-            self.violations.add(format!("plan_apply of layer {layer}, which is not committed"));
+            self.violations.add(format!(
+                "plan_apply of layer {layer}, which is not committed"
+            ));
             bail!("no layer {layer}")
         };
         let i = self.inner.lock().unwrap();
-        Ok(ApplyPlan { changes: Inner::changes(&i.real, &view, &BTreeSet::new()), conflicts: i.conflicts.clone(), skipped: vec![] })
+        Ok(ApplyPlan {
+            changes: Inner::changes(&i.real, &view, &BTreeSet::new()),
+            conflicts: i.conflicts.clone(),
+            skipped: vec![],
+        })
     }
 
     async fn apply(&self, layer: LayerId) -> anyhow::Result<String> {
@@ -347,7 +440,10 @@ impl Files for MemFiles {
 
     async fn unapply(&self, id: &str) -> anyhow::Result<()> {
         let mut i = self.inner.lock().unwrap();
-        i.real = i.backups.remove(id).ok_or_else(|| anyhow!("no backup {id}"))?;
+        i.real = i
+            .backups
+            .remove(id)
+            .ok_or_else(|| anyhow!("no backup {id}"))?;
         Ok(())
     }
 }

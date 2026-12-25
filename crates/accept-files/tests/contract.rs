@@ -320,6 +320,18 @@ async fn diff_of_one_layer_and_of_all() {
     assert!(!copy.path().join("gone.txt").exists());
 }
 
+/// Git and every editor count lines by the newline alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lone_carriage_return_does_not_end_a_line() {
+    let lab = Lab::new(&[("a", "x\ry\n")]);
+    let l = lab.begin(&[]).await;
+    lab.f().write(l, "a", b"x\rz\n").await.unwrap();
+    lab.f().write(l, "b", b"10%\r20%\r30%\n").await.unwrap();
+    let c = lab.f().commit(l).await.unwrap();
+    let count = |p| find(&c, p).map(|c| (c.added, c.removed));
+    assert_eq!((count("a"), count("b")), (Some((1, 1)), Some((1, 0))));
+}
+
 /// Cuts a diff into one part per file.
 fn split_files(d: &str) -> Vec<String> {
     let start = if d.contains("diff --git ") { "diff --git " } else { "--- " };

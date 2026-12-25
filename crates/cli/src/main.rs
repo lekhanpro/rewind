@@ -137,6 +137,7 @@ impl Job {
         let session = session(&project)?;
         let opts = rw_layers::Options {
             expose: settings.user.expose.clone(),
+            ..Default::default()
         };
         let files = Layers::open(&project, &session.files(), opts)
             .context("cannot set up the sandbox; `rewind doctor` tells what is missing")?;

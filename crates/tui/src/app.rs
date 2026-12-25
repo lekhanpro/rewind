@@ -79,7 +79,10 @@ pub struct Run {
 
 impl Run {
     pub fn active(&self) -> bool {
-        !matches!(self.state, RunState::Done { .. } | RunState::Failed | RunState::Cancelled)
+        !matches!(
+            self.state,
+            RunState::Done { .. } | RunState::Failed | RunState::Cancelled
+        )
     }
     pub fn passed(&self) -> Option<bool> {
         match self.state {
@@ -89,7 +92,10 @@ impl Run {
         }
     }
     pub fn seconds(&self, now: Duration) -> u64 {
-        self.ended.unwrap_or(now).saturating_sub(self.since).as_secs()
+        self.ended
+            .unwrap_or(now)
+            .saturating_sub(self.since)
+            .as_secs()
     }
 }
 
@@ -112,8 +118,18 @@ pub struct Question {
 
 pub enum Overlay {
     Help,
-    Apply { step: StepId, plan: Option<ApplyPlan>, sent: bool, error: Option<String>, scroll: usize },
-    Unapply { id: String, step: StepId, files: u32 },
+    Apply {
+        step: StepId,
+        plan: Option<ApplyPlan>,
+        sent: bool,
+        error: Option<String>,
+        scroll: usize,
+    },
+    Unapply {
+        id: String,
+        step: StepId,
+        files: u32,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -306,7 +322,11 @@ impl App {
             let behind = r.chars as f32 - r.shown;
             if behind > 0.0 {
                 let step = (behind * dt.as_secs_f32() / 0.09).max(90.0 * dt.as_secs_f32());
-                r.shown = if self.reduced { r.chars as f32 } else { (r.shown + step).min(r.chars as f32) };
+                r.shown = if self.reduced {
+                    r.chars as f32
+                } else {
+                    (r.shown + step).min(r.chars as f32)
+                };
                 flowing = true;
             }
         }
@@ -324,7 +344,11 @@ impl App {
             self.intro = None;
             self.dirty = true;
         }
-        if self.transition.as_ref().is_some_and(|t| self.now >= t.start + DISSOLVE) {
+        if self
+            .transition
+            .as_ref()
+            .is_some_and(|t| self.now >= t.start + DISSOLVE)
+        {
             self.transition = None;
             self.dirty = true;
         }
@@ -338,8 +362,13 @@ impl App {
     pub fn next_frame(&self) -> Option<Duration> {
         let (fast, slow) = (ms(16), if self.reduced { ms(1000) } else { ms(66) });
         let live = self.runs.values().any(Run::active).then_some(slow);
-        let notice = self.notice.as_ref().map(|n| n.2.saturating_sub(self.now) + ms(1));
-        let diff = self.want_diff.map(|t| t.saturating_sub(self.now).max(ms(1)));
+        let notice = self
+            .notice
+            .as_ref()
+            .map(|n| n.2.saturating_sub(self.now) + ms(1));
+        let diff = self
+            .want_diff
+            .map(|t| t.saturating_sub(self.now).max(ms(1)));
         let busy = (self.now < self.busy_until).then_some(fast);
         [busy, live, notice, diff].into_iter().flatten().min()
     }
@@ -367,7 +396,11 @@ impl App {
     pub fn update(&mut self, event: Event) {
         self.dirty = true;
         match event {
-            Event::Ready { project, model, tree } => {
+            Event::Ready {
+                project,
+                model,
+                tree,
+            } => {
                 self.project = home_short(&project);
                 self.model = one_line(&model);
                 self.tree = tree;
@@ -384,7 +417,12 @@ impl App {
                 self.count = Ease::at(self.count.to);
                 self.want_diff = Some(self.now);
             }
-            Event::RunStarted { run, from, race, lane } => self.run_started(run, from, race, lane),
+            Event::RunStarted {
+                run,
+                from,
+                race,
+                lane,
+            } => self.run_started(run, from, race, lane),
             Event::RunChanged { run, state, note } => self.run_changed(run, state, note),
             Event::Text { run, text } => {
                 if let Some(r) = self.runs.get_mut(&run) {
@@ -403,7 +441,13 @@ impl App {
             Event::ToolStarted { run, call } => {
                 let since = self.now;
                 if let Some(r) = self.runs.get_mut(&run) {
-                    r.tools.push(LiveTool { call, out: String::new(), cleaner: Cleaner::default(), ended: None, since });
+                    r.tools.push(LiveTool {
+                        call,
+                        out: String::new(),
+                        cleaner: Cleaner::default(),
+                        ended: None,
+                        since,
+                    });
                     r.activity = 1.0;
                 }
             }
@@ -416,8 +460,16 @@ impl App {
                     }
                 }
             }
-            Event::ToolEnded { run, call_id, ok, output } => {
-                let tool = self.runs.get_mut(&run).and_then(|r| r.tools.iter_mut().find(|t| t.call.id == call_id));
+            Event::ToolEnded {
+                run,
+                call_id,
+                ok,
+                output,
+            } => {
+                let tool = self
+                    .runs
+                    .get_mut(&run)
+                    .and_then(|r| r.tools.iter_mut().find(|t| t.call.id == call_id));
                 if let Some(t) = tool {
                     t.ended = Some(ok);
                     if t.out.is_empty() {
@@ -432,7 +484,12 @@ impl App {
                     self.step_added(s);
                 }
             }
-            Event::Ask { id, run, question, detail } => {
+            Event::Ask {
+                id,
+                run,
+                question,
+                detail,
+            } => {
                 self.asks.push_back(Question {
                     id,
                     run,
@@ -454,7 +511,9 @@ impl App {
                 }
             }
             Event::ApplyPlanned { step, plan } => {
-                if let Some(Overlay::Apply { step: s, plan: p, .. }) = &mut self.overlay
+                if let Some(Overlay::Apply {
+                    step: s, plan: p, ..
+                }) = &mut self.overlay
                     && *s == step
                 {
                     *p = Some(plan);
@@ -470,7 +529,13 @@ impl App {
                     self.close_panel();
                 }
                 let s = if files == 1 { "" } else { "s" };
-                self.say(format!("{files} file{s} copied to {}. u puts them back", self.project), Tone::Good);
+                self.say(
+                    format!(
+                        "{files} file{s} copied to {}. u puts them back",
+                        self.project
+                    ),
+                    Tone::Good,
+                );
             }
             Event::Unapplied { .. } => {
                 self.applied = None;
@@ -493,6 +558,7 @@ impl App {
                 }
                 self.say(text, Tone::Bad);
             }
+            _ => {}
         }
     }
 
@@ -551,7 +617,9 @@ impl App {
 
     fn run_changed(&mut self, id: RunId, state: RunState, note: String) {
         let now = self.now;
-        let Some(r) = self.runs.get_mut(&id) else { return };
+        let Some(r) = self.runs.get_mut(&id) else {
+            return;
+        };
         let was = r.active();
         (r.state, r.note) = (state, one_line(&note));
         if r.active() {
@@ -629,11 +697,15 @@ impl App {
     }
 
     fn race_ended(&mut self, race: u32, winner: Option<StepId>) {
-        let Some(r) = self.races.get_mut(&race) else { return };
+        let Some(r) = self.races.get_mut(&race) else {
+            return;
+        };
         (r.over, r.winner) = (Some(self.now), winner);
         let runs = r.runs.clone();
         let here = self.run_at().is_some_and(|id| runs.contains(&id));
-        let lane = winner.and_then(|w| self.runs.values().find(|r| r.last == w)).map(|r| r.lane + 1);
+        let lane = winner
+            .and_then(|w| self.runs.values().find(|r| r.last == w))
+            .map(|r| r.lane + 1);
         match (winner, lane) {
             (Some(w), lane) if (w as usize) < self.tree.steps.len() => {
                 if here {
@@ -642,7 +714,12 @@ impl App {
                 }
                 self.cells[w as usize].pulse = Some(self.now);
                 self.moving(PULSE);
-                self.say(lane.map_or("Race over".into(), |l| format!("Lane {l} wins. a reviews it")), Tone::Good);
+                self.say(
+                    lane.map_or("Race over".into(), |l| {
+                        format!("Lane {l} wins. a reviews it")
+                    }),
+                    Tone::Good,
+                );
             }
             _ => self.say("No lane passed the check", Tone::Bad),
         }
@@ -662,7 +739,11 @@ impl App {
     pub fn run_at(&self) -> Option<RunId> {
         match self.at {
             At::Live(r) => Some(r),
-            At::Step(s) => self.tree.get(s).map(|s| s.run).filter(|r| self.runs.contains_key(r)),
+            At::Step(s) => self
+                .tree
+                .get(s)
+                .map(|s| s.run)
+                .filter(|r| self.runs.contains_key(r)),
         }
     }
 
@@ -673,7 +754,10 @@ impl App {
     pub(crate) fn index(&self, at: At) -> Option<usize> {
         match at {
             At::Step(s) => Some(s as usize).filter(|&s| s < self.tree.steps.len()),
-            At::Live(id) => self.live().position(|r| r.id == id).map(|i| self.tree.steps.len() + i),
+            At::Live(id) => self
+                .live()
+                .position(|r| r.id == id)
+                .map(|i| self.tree.steps.len() + i),
         }
     }
 
@@ -691,11 +775,18 @@ impl App {
             return;
         }
         if at != self.at {
-            let place = |s: &Self, at| s.index(at).and_then(|i| Some((*s.lanes.depth.get(i)?, s.lanes.lane[i])));
+            let place = |s: &Self, at| {
+                s.index(at)
+                    .and_then(|i| Some((*s.lanes.depth.get(i)?, s.lanes.lane[i])))
+            };
             let forward = place(self, at) >= place(self, self.at);
             self.at = at;
             if self.transition.is_none() && !self.reduced {
-                self.transition = Some(Transition { forward, start: self.now, old: self.shot.clone() });
+                self.transition = Some(Transition {
+                    forward,
+                    start: self.now,
+                    old: self.shot.clone(),
+                });
                 self.moving(DISSOLVE);
             }
             (self.talk_scroll, self.side_scroll, self.file) = (0, 0, 0);
@@ -708,14 +799,23 @@ impl App {
     /// Place every cell again and let whatever changed ease to its new spot.
     fn layout(&mut self) {
         let steps = self.tree.steps.len();
-        let mut parents: Vec<_> = self.tree.steps.iter().map(|s| s.parent.map(|p| p as usize)).collect();
+        let mut parents: Vec<_> = self
+            .tree
+            .steps
+            .iter()
+            .map(|s| s.parent.map(|p| p as usize))
+            .collect();
         parents.extend(self.live().map(|r| Some(r.last as usize)));
         self.lanes = place(&parents, self.index(self.main).unwrap_or(0));
 
         let here = self.index(self.at).unwrap_or(0);
         let mut lit = vec![0.3f32; parents.len()];
-        let racing: HashSet<RunId> =
-            self.races.values().filter(|r| r.over.is_none()).flat_map(|r| r.runs.iter().copied()).collect();
+        let racing: HashSet<RunId> = self
+            .races
+            .values()
+            .filter(|r| r.over.is_none())
+            .flat_map(|r| r.runs.iter().copied())
+            .collect();
         for i in 0..lit.len() {
             let run = match self.item(i) {
                 At::Step(s) => self.tree.steps[s as usize].run,
@@ -739,7 +839,12 @@ impl App {
         let mut moved = false;
         let ids: Vec<_> = (steps..parents.len()).map(|i| self.item(i)).collect();
         for i in 0..parents.len() {
-            let fresh = Cell { lane: Ease::at(self.lanes.lane[i] as f32), lit: Ease::at(lit[i]), born: None, pulse: None };
+            let fresh = Cell {
+                lane: Ease::at(self.lanes.lane[i] as f32),
+                lit: Ease::at(lit[i]),
+                born: None,
+                pulse: None,
+            };
             let cell = match i.checked_sub(steps).map(|k| ids[k]) {
                 Some(At::Live(r)) => self.live_cells.entry(r).or_insert(fresh),
                 _ => {
@@ -784,7 +889,9 @@ impl App {
         }
         let steps = self.tree.children(s).map(|c| At::Step(c.id));
         let live = self.live().filter(|r| r.last == s).map(|r| At::Live(r.id));
-        steps.chain(live).min_by_key(|&a| self.index(a).map_or(usize::MAX, |i| self.lanes.lane[i]))
+        steps
+            .chain(live)
+            .min_by_key(|&a| self.index(a).map_or(usize::MAX, |i| self.lanes.lane[i]))
     }
 
     pub(crate) fn forward(&mut self) {
@@ -793,7 +900,7 @@ impl App {
         }
     }
 
-    pub(crate) fn to_start(&mut self) {
+    pub(crate) fn go_to_start(&mut self) {
         let path = self.tree.path(self.anchor());
         for w in path.windows(2) {
             self.ahead.insert(w[0], At::Step(w[1]));
@@ -804,7 +911,7 @@ impl App {
         self.select(At::Step(ROOT));
     }
 
-    pub(crate) fn to_end(&mut self) {
+    pub(crate) fn go_to_end(&mut self) {
         let mut at = self.at;
         for _ in 0..=self.lanes.length {
             match self.next_of(at) {
@@ -817,13 +924,25 @@ impl App {
 
     /// To the nearest step on the next track up or down.
     pub(crate) fn change_lane(&mut self, down: bool) {
-        let Some(here) = self.index(self.at) else { return };
+        let Some(here) = self.index(self.at) else {
+            return;
+        };
         let (lane, depth) = (self.lanes.lane[here], self.lanes.depth[here]);
         let best = (0..self.lanes.lane.len())
-            .filter(|&i| if down { self.lanes.lane[i] > lane } else { self.lanes.lane[i] < lane })
+            .filter(|&i| {
+                if down {
+                    self.lanes.lane[i] > lane
+                } else {
+                    self.lanes.lane[i] < lane
+                }
+            })
             .min_by_key(|&i| {
                 let d = self.lanes.depth[i];
-                (self.lanes.lane[i].abs_diff(lane), d.abs_diff(depth), d > depth)
+                (
+                    self.lanes.lane[i].abs_diff(lane),
+                    d.abs_diff(depth),
+                    d > depth,
+                )
             });
         if let Some(i) = best {
             self.select(self.item(i));
@@ -844,7 +963,12 @@ impl App {
         match self.at {
             At::Step(_) if !self.whole => Some(here),
             // While a run is busy, the last thing it changed says more than an empty pane.
-            _ => self.tree.path(here).into_iter().rev().find(|&s| !self.tree.steps[s as usize].changes.is_empty()),
+            _ => self
+                .tree
+                .path(here)
+                .into_iter()
+                .rev()
+                .find(|&s| !self.tree.steps[s as usize].changes.is_empty()),
         }
         .filter(|&s| self.tree.get(s).is_some())
     }
@@ -871,7 +995,9 @@ impl App {
     /// The nearest step at or before the playhead that has files of its own.
     pub(crate) fn layer_step(&self) -> Option<StepId> {
         let path = self.tree.path(self.anchor());
-        path.into_iter().rev().find(|&s| self.tree.steps[s as usize].layer.is_some())
+        path.into_iter()
+            .rev()
+            .find(|&s| self.tree.steps[s as usize].layer.is_some())
     }
 
     pub(crate) fn show_ask(&mut self) {
@@ -894,7 +1020,10 @@ impl App {
                 18,
                 4,
                 ground,
-                (tachyonfx::Duration::from_millis(280), tachyonfx::Interpolation::QuadOut),
+                (
+                    tachyonfx::Duration::from_millis(280),
+                    tachyonfx::Interpolation::QuadOut,
+                ),
             ));
             self.moving(ms(320));
         }
@@ -908,7 +1037,10 @@ impl App {
                 10,
                 0,
                 ground,
-                (tachyonfx::Duration::from_millis(220), tachyonfx::Interpolation::QuadOut),
+                (
+                    tachyonfx::Duration::from_millis(220),
+                    tachyonfx::Interpolation::QuadOut,
+                ),
             ));
         }
         self.moving(ms(260));
@@ -919,7 +1051,11 @@ impl App {
         self.opened_by = None;
         self.panel_fx = None;
         if !self.reduced {
-            self.transition = Some(Transition { forward: false, start: self.now, old: self.shot.clone() });
+            self.transition = Some(Transition {
+                forward: false,
+                start: self.now,
+                old: self.shot.clone(),
+            });
         }
         self.moving(DISSOLVE);
     }
@@ -950,14 +1086,15 @@ fn clean_step(s: &mut Step) {
     s.title = one_line(&s.title);
     for m in &mut s.messages {
         match m {
-            Message::User { text } | Message::Assistant { text, .. } | Message::Tool { output: text, .. } => {
-                *text = clean(text)
-            }
+            Message::User { text }
+            | Message::Assistant { text, .. }
+            | Message::Tool { output: text, .. } => *text = clean(text),
         }
     }
 }
 
 fn home_short(p: &Path) -> String {
-    let short = std::env::var_os("HOME").and_then(|h| p.strip_prefix(h).ok().map(|r| format!("~/{}", r.display())));
+    let short = std::env::var_os("HOME")
+        .and_then(|h| p.strip_prefix(h).ok().map(|r| format!("~/{}", r.display())));
     one_line(&short.unwrap_or_else(|| p.display().to_string()))
 }

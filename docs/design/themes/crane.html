@@ -1,0 +1,145 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>rewind</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;700&family=Noto+Serif+Display:wght@100..900&display=block">
+<style>
+html,body{margin:0;height:100%;background:var(--pg);overflow:hidden}
+#s{position:absolute;left:0;top:0;width:1536px;height:864px;transform-origin:0 0;font:400 15px/20px "JetBrains Mono",monospace;color:var(--tx);white-space:pre}
+#s>*{position:absolute}#logo{left:268px;top:32px;width:1000px;height:96px}#c{left:268px;top:140px;width:1000px;height:500px}
+#b{left:268px;top:658px;width:1000px;height:88px;background:var(--bx)}#b>*{position:absolute}
+#k{left:20px;top:20px;width:9px;height:19px;background:var(--ac)}#q{left:38px;top:20px;color:var(--dm)}#m{left:20px;top:52px}#m b{font-weight:700}#h{right:20px;top:52px;color:var(--dm)}
+#f,#v{top:761px;color:var(--dm)}#f{left:268px}#v{right:268px}
+</style></head><body>
+<div id="s"><canvas id="logo" role="img" aria-label="rewind"></canvas><canvas id="c"></canvas>
+<div id="b"><i id="k"></i><span id="q">What should we change?</span><span id="m"><b>Build</b>  claude-opus-5-6</span><span id="h">tab modes   / commands   @ files</span></div><span id="f">~/Projects/cart</span><span id="v">0.1.0</span></div>
+<script>
+// THE CRANE. One white crane, and every earlier wingbeat still on the plate, after the chronophotographs of E.-J. Marey.
+// Scene, bird and code are our own. Print idea (light per cell -> ordered dither -> few dot sizes and tones) after ascii.rest (MIT).
+// Logo lettering: Noto Serif Display, light weight, by the Noto Project Authors (SIL Open Font License, Google Fonts), sampled into dots.
+'use strict'
+const W=200,H=100,SS=4,SW=W*SS,SH=H*SS
+const cl=v=>v<0?0:v>1?1:v,mix=(a,b,k)=>a+(b-a)*k,sm=(a,b,v)=>{const k=cl((v-a)/(b-a));return k*k*(3-2*k)}
+const norm=v=>{const n=Math.hypot(v[0],v[1],v[2])||1;return[v[0]/n,v[1]/n,v[2]/n]},cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]]
+const add=(a,b,k)=>[a[0]+b[0]*k,a[1]+b[1]*k,a[2]+b[2]*k]
+const ARG=new URLSearchParams(location.search)
+
+// ---- raster: one exposure at a time into a supersampled layer (depth, light, material)
+const zb=new Float32Array(SW*SH).fill(-1e9),lb=new Float32Array(SW*SH),mb=new Uint8Array(SW*SH);let bb=[1e9,1e9,-1e9,-1e9]
+const clearLayer=()=>{for(let y=Math.max(0,bb[1]);y<=Math.min(SH-1,bb[3]);y++){const a=y*SW;mb.fill(0,a,a+SW);zb.fill(-1e9,a,a+SW)}bb=[1e9,1e9,-1e9,-1e9]}
+const tri=(a,b,c,m)=>{ // vertex: screen x, y, depth, light
+ const x0=Math.max(0,Math.ceil(Math.min(a[0],b[0],c[0])-.5)),x1=Math.min(SW-1,Math.floor(Math.max(a[0],b[0],c[0])-.5)),y0=Math.max(0,Math.ceil(Math.min(a[1],b[1],c[1])-.5)),y1=Math.min(SH-1,Math.floor(Math.max(a[1],b[1],c[1])-.5))
+ const d=(b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]);if(Math.abs(d)<1e-6||x0>x1||y0>y1)return
+ if(x0<bb[0])bb[0]=x0;if(y0<bb[1])bb[1]=y0;if(x1>bb[2])bb[2]=x1;if(y1>bb[3])bb[3]=y1
+ for(let y=y0;y<=y1;y++)for(let x=x0;x<=x1;x++){const px=x+.5-a[0],py=y+.5-a[1],v=(px*(c[1]-a[1])-py*(c[0]-a[0]))/d,w=((b[0]-a[0])*py-(b[1]-a[1])*px)/d;if(v<-1e-4||w<-1e-4||v+w>1.0001)continue
+  const u=1-v-w,z=u*a[2]+v*b[2]+w*c[2],k=y*SW+x;if(z>zb[k]){zb[k]=z;lb[k]=u*a[3]+v*b[3]+w*c[3];mb[k]=m}}}
+const quad=(a,b,c,d,m)=>{tri(a,b,c,m);tri(a,c,d,m)}
+
+// ---- the crane. x forward, y up, z to its left. Materials: 1 plumage, 2 dark flight feathers, 3 red crown, 4 bill and legs
+const LIGHT=norm([-.35,.80,.50])
+const SPINE=[[1.66,.016,.012],[1.53,.030,.022],[1.40,.044,.034],[1.355,.052,.054],[1.28,.056,.070],[1.20,.050,.058],[1.11,.032,.036],[1.00,.012,.030],[.82,-.022,.034],[.64,-.038,.048],[.48,-.034,.080],[.32,-.015,.125],[.12,.000,.155],[-.10,.012,.145],[-.30,.026,.100],[-.46,.036,.058],[-.60,.040,.02]]
+const G={ // proportions, all in one place
+ arm:.64,hand:.50,ns:10,np:9,sl:.52,pl:.62}
+const crane=(ph,o)=>{ // o: x, y in cells, s cells per unit, yaw, pitch, roll, tilt
+ const cy=Math.cos(o.yaw),sy=Math.sin(o.yaw),cp=Math.cos(o.pitch),sp=Math.sin(o.pitch),cr=Math.cos(o.roll||0),sr=Math.sin(o.roll||0),S=o.s*SS,ct=Math.cos(o.tilt||0),st=Math.sin(o.tilt||0)
+ const rot=v=>{let[x,y,z]=v;let a=x*ct-y*st;y=x*st+y*ct;x=a;a=y*cr-z*sr;z=y*sr+z*cr;y=a;a=x*cy+z*sy;z=-x*sy+z*cy;x=a;a=y*cp-z*sp;z=y*sp+z*cp;return[x,a,z]}
+ const bob=-.085*Math.sin(ph)
+ const P=(v,l)=>{const r=rot([v[0],v[1]+bob,v[2]]),f=1/(1-r[2]*.16);return[o.x*SS+r[0]*S*f,o.y*SS-r[1]*S*f,r[2],l]}
+ const lit=n=>{const r=rot(n);return r[0]*LIGHT[0]+r[1]*LIGHT[1]+r[2]*LIGHT[2]}
+ // body, neck, head and bill: a lathe around the spine
+ const NA=14,thin=.46/o.s,ring=q=>{const p=[q[0],q[1],Math.max(q[2],thin)],A=[];for(let i=0;i<=NA;i++){const a=i/NA*6.2832,n=[0,Math.cos(a),Math.sin(a)],d=lit(n);A.push(P([p[0],p[1]+n[1]*p[2],n[2]*p[2]*.92],cl((p[0]>1.1?.52:.34)+.62*Math.max(0,d)+.10*d)))}return A}
+ let last=null;SPINE.forEach((p,i)=>{const r=ring(p);if(last)for(let k=0;k<NA;k++)quad(last[k],last[k+1],r[k+1],r[k],i<=2?4:1);last=r})
+ const tube=(a,b,ra,m,l,l2=l)=>{const d=rot([b[0]-a[0],b[1]-a[1],b[2]-a[2]]),n=Math.hypot(d[0],d[1])||1,p=P(a,l),q=P(b,l),w=Math.max(ra*S,.3*SS),nx=d[1]/n*w,ny=d[0]/n*w;quad([p[0]-nx,p[1]-ny,p[2],l2],[p[0]+nx,p[1]+ny,p[2],l2],[q[0]+nx,q[1]+ny,q[2],l],[q[0]-nx,q[1]-ny,q[2],l],m)}
+ // legs trail behind
+ const lg=.02*Math.sin(ph-1);for(const z of[-.045,.045]){tube([-.25,-.07,z],[-.80,-.05,z*.8],.016,4,.80);tube([-.80,-.05,z*.8],[-1.20,-.08-lg,z*.7],.011,4,.80);tube([-1.20,-.08-lg,z*.7],[-1.36,-.10-lg,z*.9],.017,4,.72)}
+ // one feather: root, direction, length, half width, normal, material, light, curl, lift, narrowing of the tip
+ const feather=(r,d,L,w,n,m,l0,curl,lift,tip=0)=>{const side=norm(cross(d,n)),N=6;let pl=null,pr=null,pm=null;for(let i=0;i<=N;i++){const u=i/N,ww=w*(u<.75?mix(.72+.38*u,1-.0*u,0)*(1-tip*sm(.35,.6,u)):1.005*(1-tip)*Math.sqrt(Math.max(0,1-((u-.75)/.27)**2))),c=add(add(r,d,L*u),n,curl*u*u+lift),l=l0*(m==2?1.05-.25*u:1.12-.50*u+.20*sm(.8,1,u)),a=P(add(c,side,-ww),l*.62),e=P(add(c,side,ww),l*1.12),q=P(c,l);if(pl){quad(pl,pm,q,a,m);quad(pm,pr,e,q,m)}pl=a;pr=e;pm=q}}
+ // tail
+ for(let i=-3;i<=3;i++){const a=i*.11,d=[-Math.cos(a),-.05,Math.sin(a)];feather([-.44,.05-Math.abs(i)*.006,i*.012],norm(d),.36-Math.abs(i)*.015,.045,[0,1,0],1,cl(.25+.7*Math.max(.15,lit([0,1,0]))),0,0)}
+ // wings: shoulder -> wrist -> tip, the hand lagging behind the arm
+ const vel=Math.cos(ph),up=Math.max(0,vel),a1=.49+.43*Math.sin(ph),a2=a1-.48*vel-.05
+ for(const z of[-1,1]){const B=norm([-.985,-.10+.10*vel,0]),dir=(a,sw)=>norm([sw,Math.sin(a),Math.cos(a)*z])
+  const D1=dir(a1,.22-.05*up),D2=dir(a2,-.02-.38*up),S0=[.22,.085,z*.09],E=add(S0,D1,G.arm),T=add(E,D2,G.hand)
+  const N1=norm(cross(B,D1).map(v=>v*z)),N2=norm(cross(B,D2).map(v=>v*z)),shade=n=>{const d=lit(n);return cl(d>0?.42+.58*d:.38+.40*-d)},s1=shade(N1),s2=shade(N2)
+  // secondaries, then primaries spread like fingers
+  for(let j=0;j<G.ns;j++){const u=j/(G.ns-1),r=add(S0,D1,G.arm*u-.02),th=.02+.30*u*u,d=norm(add(B.map(v=>v*Math.cos(th)),D1,Math.sin(th)));feather(r,d,G.sl+.05*Math.sin(u*3.1),.62*G.arm/(G.ns-1),N1,u<.45?1:2,mix(s1,s2,u*.35),-.03*vel,0)}
+  for(let j=0;j<G.np;j++){const u=j/(G.np-1),r=add(E,D2,G.hand*(.06+.94*u)),th=.34+1.02*Math.pow(u,1.1)*(1-.22*up),d=norm(add(B.map(v=>v*Math.cos(th)),D2,Math.sin(th))),nn=norm(add(N1,N2,.3+u*3));feather(r,d,G.pl*(.88+.32*Math.sin(.4+u*2.1)),.046-.006*u,nn,2,shade(nn),(.12*-vel+.03)*u,0,.42*sm(.2,.5,u))}
+  // two rows of coverts, above and below
+  for(const[len,w,lift]of[[.60,.050,.006],[.32,.052,.013]])for(const e of[1,-1]){
+   for(let j=0;j<G.ns;j++){const u=j/(G.ns-1),r=add(S0,D1,G.arm*u-.02),th=.02+.30*u*u,d=norm(add(B.map(v=>v*Math.cos(th)),D1,Math.sin(th)));feather(r,d,(G.sl+.05*Math.sin(u*3.1))*len,w,N1,1,mix(s1,s2,u*.35),-.03*vel*len,lift*e)}
+   for(let j=0;j<G.np;j++){const u=j/(G.np-1),r=add(E,D2,G.hand*u),th=.30+.95*u,d=norm(add(B.map(v=>v*Math.cos(th)),D2,Math.sin(th))),nn=norm(add(N1,N2,.3+u*3));feather(r,d,G.pl*len*(.80-.25*u),w*.95,nn,1,shade(nn),0,lift*e)}}
+  tube(S0,E,.030,1,cl(s1+.22),cl(s1+.06));tube(E,T,.022,1,cl(s2+.22),cl(s2+.06))}
+ // red crown: a small dome on the head, never smaller than one dot
+ const h=P([1.30,.092,0],1),f=P([1.45,.062,0],1);let ax=f[0]-h[0],ay=f[1]-h[1],n=Math.hypot(ax,ay)||1;ax/=n;ay/=n
+ const rx=Math.max(.060*S,.75*SS),ry=Math.max(.038*S,.60*SS),c=[h[0],h[1],9,1];let pv=null;for(let i=0;i<=16;i++){const a=i/16*6.2832,u=Math.cos(a)*rx,v=Math.sin(a)*ry*(Math.sin(a)>0?.45:1),q=[c[0]+ax*u-ay*v,c[1]+ay*u+ax*v,9,1];if(pv)tri(c,pv,q,3);pv=q}}
+
+// ---- the trail. The camera flies with the crane, so an exposure starts in the bird and is left behind along one long arc.
+// One row per step of age: x, y, cells per unit, yaw, tilt, roll
+const PATH=[
+ [136,63,34.5,-.55,.20,-.05],
+ [102,76,23.5,-.58,.14,-.04],
+ [ 74,82,16.8,-.62,.08,-.03],
+ [ 51,79,12.8,-.64, .03,-.02],
+ [ 34,69,10.3,-.64,-.02,-.02],
+ [ 22,55, 8.7,-.64,-.05,-.02],
+ [ 15,40, 7.4,-.64,-.06,-.02],
+ [ 10,26, 6.3,-.64,-.06,-.02]]
+const C={pitch:[.60,.30],past:[.92,.66],gam:1.12,occ:1,halo:.97,dark:.50,sway:[-7,2,.96]}
+const PH=p=>2.1+6.2832*p+1.0*Math.sin(p*1.0472+.6) // one wingbeat an exposure; the shutter wanders a little around the raised wing, so every trace is a bird and no two are alike
+const at=a=>{const n=PATH.length-1,i=Math.max(0,Math.min(n-1,Math.floor(a))),u=a-i,q=k=>k<0?PATH[0].map((v,j)=>2*v-PATH[1][j]):PATH[Math.min(n,k)],A=q(i-1),B=q(i),D=q(i+1),E=q(i+2),v=j=>{const p0=A[j],p1=B[j],p2=D[j],p3=E[j];return p1+.5*u*(p2-p0+u*(2*p0-5*p1+4*p2-p3+u*(3*(p1-p2)+p3-p0)))}
+ return{x:v(0),y:v(1),s:v(2),yaw:v(3),tilt:v(4),roll:v(5),pitch:mix(C.pitch[0],C.pitch[1],sm(0,n-2,a))}}
+
+// ---- exposures. Each becomes a small stamp: coverage, light and red share per cell
+const HW=[1,1,.9,0,.45,.3,0,0,0]
+const stamp=o=>{clearLayer();crane(o.ph,o);const x0=Math.max(0,Math.floor(bb[0]/SS)-2),x1=Math.min(W-1,Math.ceil(bb[2]/SS)+2),y0=Math.max(0,Math.floor(bb[1]/SS)-2),y1=Math.min(H-1,Math.ceil(bb[3]/SS)+2),w=x1-x0+1,h=y1-y0+1
+ const c=new Float32Array(w*h),l=new Float32Array(w*h),r=new Float32Array(w*h),e=new Float32Array(w*h),N=SS*SS
+ for(let y=0;y<h;y++)for(let x=0;x<w;x++){let n=0,s=0,q=0;for(let j=0;j<SS;j++)for(let i=0;i<SS;i++){const k=((y+y0)*SS+j)*SW+(x+x0)*SS+i,m=mb[k];if(m){n++;s+=lb[k]*(m==2?C.dark:m==4?.72:1);if(m==3)q++}}const o=y*w+x;c[o]=n/N;l[o]=n?s/n:0;r[o]=q/N}
+ for(let y=0;y<h;y++)for(let x=0;x<w;x++){const o=y*w+x;let m=0;if(c[o]<=.25)for(let j=-2;j<=2;j++)for(let i=-2;i<=2;i++){const X=x+i,Y=y+j;if(X>=0&&X<w&&Y>=0&&Y<h)m=Math.max(m,cl(c[Y*w+X]*2)*HW[j*j+i*i])}e[o]=m}
+ return{x0,y0,w,h,c,l,r,e}}
+const L=new Float32Array(W*H),Q=new Float32Array(W*H) // light, red
+const lay=(s,k,gam,occ,halo,red)=>{if(k<=.004)return;for(let y=0;y<s.h;y++)for(let x=0;x<s.w;x++){const i=y*s.w+x,o=(y+s.y0)*W+x+s.x0,c=s.c[i];if(c<=.10){if(s.e[i]>.2){const d=1-halo*s.e[i];L[o]*=d;Q[o]*=d}continue}
+  const a=cl((c-.10)*1.5);L[o]=L[o]*(1-a*occ)+Math.pow(s.l[i],gam)*k*a;Q[o]=Math.max(Q[o]*(1-a*occ),s.r[i]>.28?cl(s.r[i]*1.5)*red:0);if(s.r[i]<=.28)Q[o]=Math.min(Q[o],1-a)}}
+
+// ---- time. p counts exposures. One loop: fly on STEPS of them, rest, take every one of them back along the same path, rest
+const LOOP=28,FWD=15,REST=.7,STEPS=5,RMP=.14
+const run=u=>{u=cl(u);const v=1/(1-RMP);return u<RMP?v*u*u/(2*RMP):u>1-RMP?1-v*(1-u)*(1-u)/(2*RMP):v*(u-RMP/2)}
+const now=t=>{t=((t%LOOP)+LOOP)%LOOP;return STEPS*(t<FWD?run(t/FWD):1-run((t-FWD-REST)/(LOOP-FWD-2*REST)))}
+const render=t=>{L.fill(0);Q.fill(0);const p=now(t),n=PATH.length-1,w=.5-.5*Math.cos(p/STEPS*3.14159),put=(age,ph,k,gam,red)=>{const o=at(age),e=(1-w)*Math.exp(-age*.7);o.x+=C.sway[0]*e;o.y+=C.sway[1]*e;o.s*=mix(1,C.sway[2],e);o.ph=ph;const f=cl(k*4);lay(stamp(o),k,gam,C.occ*f,C.halo*f,red*f)}
+ for(let j=Math.ceil(p-n);j<p;j++){const age=p-j,k=sm(.10,.85,age)*sm(n,n-1.1,age);if(k>.01)put(age,PH(j),mix(C.past[0],C.past[1],age/n)*k,C.gam,.85)}
+ put(0,PH(p),1.08,1,1)}
+
+// ---- print
+const BAY=[0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5].map(v=>(v+.5)/16-.5)
+const THEMES={
+ dark:{pg:'#0a0a0c',pl:'#050506',tx:'#efeae0',dm:'#8d8a90',bx:'#141417',ac:'#ff482c',ramp:[[0,40,43,54],[.3,92,96,112],[.6,176,174,176],[1,252,247,236]],red:[[0,96,22,18],[1,255,72,44]]},
+ light:{pg:'#ece6da',pl:'#f4efe5',tx:'#1b1a1c',dm:'#5f5a51',bx:'#e2dbcd',ac:'#d0301a',ramp:[[0,196,190,180],[.3,132,130,130],[.6,72,72,78],[1,18,18,24]],red:[[0,236,160,140],[1,212,44,22]]}}
+const TH=THEMES[ARG.get('theme')]||THEMES.dark;for(const k of['pg','tx','dm','bx','ac'])document.documentElement.style.setProperty('--'+k,TH[k])
+const samp=(r,v)=>{for(let i=1;i<r.length;i++)if(v<=r[i][0]){const a=r[i-1],b=r[i],k=(v-a[0])/(b[0]-a[0]);return[1,2,3].map(j=>Math.round(mix(a[j],b[j],k)))}return r[r.length-1].slice(1)}
+const NT=14,NR=5,css=a=>`rgb(${a})`,PAL=[...Array(NT)].map((_,i)=>css(samp(TH.ramp,i/(NT-1)))),RED=[...Array(NR)].map((_,i)=>css(samp(TH.red,i/(NR-1)))),RAD=[0,.17,.26,.34,.41,.475]
+const $=id=>document.getElementById(id),cv=$('c'),g=cv.getContext('2d'),lc=$('logo'),lg=lc.getContext('2d')
+let K=1 // device pixels per layout pixel
+const dots=(g,by,cell,rad,pal)=>{for(const[key,a]of by){const r=rad[Math.floor(key/1000)]*cell;g.fillStyle=pal(key%1000);g.beginPath();for(let i=0;i<a.length;i+=2){const X=(a[i]+.5)*cell,Y=(a[i+1]+.5)*cell;g.moveTo(X+r,Y);g.arc(X,Y,r,0,6.2832)}g.fill()}}
+const print=()=>{g.setTransform(K,0,0,K,0,0);g.fillStyle=TH.pl;g.fillRect(0,0,1000,500);const by=new Map()
+ for(let y=0;y<H;y++)for(let x=0;x<W;x++){const o=y*W+x,q=Q[o],red=q>.2;let l=cl(L[o]);if(l<.03&&!red)continue;if(l>.4&&x&&y&&x<W-1&&y<H-1)l=Math.min(l,.06+1.12*Math.max(L[o-1],L[o+1],L[o-W],L[o+W],L[o-W-1],L[o-W+1],L[o+W-1],L[o+W+1])) // no lone sparks between two exposures
+  ;const d=BAY[(y&3)*4+(x&3)]
+  const st=red?Math.max(2,Math.min(5,Math.round(q*5))):Math.max(1,Math.min(5,Math.round(Math.pow(l,.7)*5+d*.8))),tone=red?100+Math.round(cl(q)*(NR-1)):Math.max(0,Math.min(NT-1,Math.round(l*(NT-1)+d)))
+  const key=tone+st*1000;let a=by.get(key);if(!a)by.set(key,a=[]);a.push(x,y)}
+ dots(g,by,5,RAD,c=>c>=100?RED[c-100]:PAL[c])}
+
+// ---- logo: each letter is drawn large, slid until its stems sit square on the dot grid, then sampled: coverage becomes dot size
+const GR=2.6,BASE=80,CS=16,LRAD=[0,.20,.28,.36,.43,.485]
+let FONT={f:'260 PXpx "Noto Serif Display"',rows:24.8,track:3,kern:[-1,0,-1,0,-1]},LOGO=null
+const letters=()=>{const m=document.createElement('canvas'),q=m.getContext('2d',{willReadFrequently:true});m.width=48*CS;m.height=40*CS;
+ const set=n=>{q.font=FONT.f.replace('PX',n)};set(400);const asc=q.measureText('d').actualBoundingBoxAscent,px=400*FONT.rows*CS/asc
+ const samp1=(ch,off)=>{q.setTransform(1,0,0,1,0,0);q.clearRect(0,0,m.width,m.height);set(px);q.fillStyle='#000';q.fillText(ch,(6+off)*CS,32*CS);const D=q.getImageData(0,0,m.width,m.height).data,A=[];for(let y=0;y<40;y++)for(let x=0;x<48;x++){let n=0;for(let j=0;j<CS;j+=2)for(let i=0;i<CS;i+=2)n+=D[((y*CS+j)*m.width+x*CS+i)*4+3];n/=255*CS*CS/4;if(n>.05)A.push([x-6,31-y,n])}return A}
+ let pen=0;const out=[];[...'rewind'].forEach((ch,k)=>{let best=null,bs=-1;for(let i=0;i<8;i++){const A=samp1(ch,i/8),s=A.reduce((a,c)=>a+c[2]**3,0);if(s>bs){bs=s;best=A}}
+  const x0=Math.min(...best.filter(a=>a[2]>.12).map(a=>a[0])),x1=Math.max(...best.filter(a=>a[2]>.12).map(a=>a[0]));for(const[x,y,n]of best)if(ch!='i'||y<17)out.push([x-x0+pen,y,n]);if(ch=='i'){const q=best.filter(a=>a[1]==8&&a[2]>.6).map(a=>a[0]-x0+pen),c=(q[0]+q[q.length-1])/2,h=q.length%2?2:1.5;for(let y=-h;y<=h;y++)for(let x=-h;x<=h;x++)if(Math.hypot(x,y)<h*1.2)out.push([c+x,21.5-h%1+y,1,true])};pen+=x1-x0+1+FONT.track+(FONT.kern[k]||0)})
+ const w=pen-FONT.track;LOGO={w,d:out.map(([x,y,n,r])=>[x,y,Math.max(1,Math.min(5,Math.round(Math.pow(n,.62)*5))),r]).filter((a,i)=>out[i][2]>.10)}}
+let shown=-1 // fat: below 2.5 device pixels a dot the gaps would only shimmer, so the dots close up
+const logo=t=>{const k=cl(t/.9);if(!LOGO||k==shown)return;shown=k;const fat=1+.36*cl((2.55-GR*K)/.5);lg.setTransform(K,0,0,K,0,0);lg.clearRect(0,0,1000,96);const x0=500-LOGO.w*GR/2;for(const c of[0,1]){lg.fillStyle=c?TH.ac:TH.tx;lg.beginPath();for(const[x,y,n,r]of LOGO.d)if(!!r==!!c){const e=sm(0,1,k*1.7-.7*x/LOGO.w),R=LRAD[n]*GR*e*fat,X=x0+(x+.5)*GR,Y=BASE-(y+.5)*GR;if(R>.05){lg.moveTo(X+R,Y);lg.arc(X,Y,R,0,6.2832)}}lg.fill()}}
+const fit=()=>{const k=Math.min(innerWidth/1536,innerHeight/864),d=devicePixelRatio||1;K=k*d;$('s').style.transform=`translate(${Math.round((innerWidth-1536*k)/2)}px,0) scale(${k})`;cv.width=Math.round(1000*K);cv.height=Math.round(500*K);lc.width=Math.round(1000*K);lc.height=Math.round(96*K);shown=-1}
+const cur=$('k'),draw=t=>{render(t);print();logo(t);cur.style.visibility=t%1.1<.62?'visible':'hidden'}
+fit()
+const fix=ARG.get('t')
+const go=()=>{draw(0);window.shot=draw;if(fix===null){const t0=performance.now(),tick=()=>{draw((performance.now()-t0)/1000);setTimeout(()=>requestAnimationFrame(tick),33)};tick()}else draw(+fix)}
+Promise.all([document.fonts.load('15px "JetBrains Mono"'),document.fonts.load(FONT.f.replace('PX',60),'rewind')]).catch(()=>{}).then(()=>{letters();go()})
+addEventListener('resize',()=>{fit();if(fix!==null&&window.shot)draw(+fix)})
+</script></body></html>

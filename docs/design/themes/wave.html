@@ -1,0 +1,153 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>rewind: the wave</title><style>@import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;700&family=Kaushan+Script&display=swap');html,body{margin:0;height:100%;overflow:hidden}canvas{display:block;width:100vw;height:100vh}</style></head><body><canvas id="c"></canvas><script>
+// THE WAVE. A woodblock sea in halftone dots, 200 by 100, after the manner of Hokusai; drawing and code are our own.
+// The idea of printing a scene as sized dots on a small grid was learned from ascii.rest (MIT).
+const cl=v=>v<0?0:v>1?1:v,sm=(a,b,v)=>{const k=cl((v-a)/(b-a));return k*k*(3-2*k)},mix=(a,b,k)=>a+(b-a)*k
+const hash=(x,y)=>{let h=Math.imul(x|0,374761393)+Math.imul(y|0,668265263);h=Math.imul(h^(h>>>13),1274126177);return((h^(h>>>16))>>>0)/4294967296}
+const noise=(x,y)=>{const i=Math.floor(x),j=Math.floor(y),f=x-i,g=y-j,u=f*f*(3-2*f),v=g*g*(3-2*g),a=hash(i,j),b=hash(i+1,j),c=hash(i,j+1),d=hash(i+1,j+1);return a+(b-a)*u+(c-a)*v+(a-b-c+d)*u*v}
+const W=200,H=100,SS=3
+// The wave is a fan of five drawn curves, all born in the tip of the lip and ending on the edge of the picture:
+// k=0 is the hollow face, k=1 the back. Three drawings of the fan: a young wave that already bows, pitching, about to break. Everything between is interpolated.
+const KEY=[
+[[[107,52],[108.3,54],[109.5,57],[110,61],[108.5,66],[103,71],[94,75.5],[76,79],[50,81.5],[18,82],[-5,81.5],[-30,80.5]],
+ [[107,52],[108.8,52.6],[112,55],[114.5,59.5],[114.5,66],[111.5,73],[104,81],[92,89],[76,97],[54,106],[30,115],[2,128]],
+ [[107,52],[109,50.6],[113.5,51],[118,54.5],[120.5,60.5],[121.5,68],[120.5,77],[117.5,87],[112.5,97],[107,108],[102,119],[97,130]],
+ [[107,52],[107.8,48.8],[112,46.6],[118.5,47],[125.5,51],[132.5,57.5],[140,66.5],[149,77.5],[159,88.5],[170,100],[181.5,112.5],[195,127]],
+ [[107,52],[106.6,47.6],[110,43.6],[117,42],[126.5,43.5],[137.5,47.4],[149.5,52.2],[163,57.2],[177,61.2],[191,64.3],[205,66.4],[222,67.8]]],
+[[[86,33],[90,31],[97,32],[106,36],[113,44],[116,54],[113,65],[103,75],[82,81],[52,84],[18,83],[-20,81]],
+ [[86,33],[90,30],[97,29],[107,31],[117,38],[123,49],[124,62],[119,75],[106,87],[84,99],[54,112],[5,135]],
+ [[86,33],[90,29],[97,27],[107,27],[119,31],[129,41],[134,55],[135,70],[131,85],[124,100],[117,114],[110,128]],
+ [[86,33],[89,28],[97,24],[107,23],[121,24],[135,33],[146,46],[155,61],[164,77],[174,93],[184,110],[197,126]],
+ [[86,33],[88,25],[95,19.5],[107,17],[121,18],[137,25],[152,35],[168,46],[183,54],[196,59],[208,61],[222,62]]],
+[[[62,47],[70,38],[85,28.5],[104,26.5],[120,35],[127,50],[121,66],[103,78],[78,84],[50,86],[20,84],[-20,82]],
+ [[62,47],[68,36],[83,25],[103,21.5],[123,27],[134,42],[135,60],[124,76],[104,88],[82,98],[52,110],[5,135]],
+ [[62,47],[66,33.5],[80,21],[102,16.5],[126,20],[141,34],[147,52],[143,70],[133,86],[122,102],[116,115],[110,128]],
+ [[62,47],[63.5,31.5],[76,17.5],[99,11.5],[125,12],[145,25],[159,42],[168,60],[176,78],[184,94],[192,110],[200,126]],
+ [[62,47],[61,30],[73,15],[96,7.5],[122,8],[145,17],[163,31],[180,46],[194,55],[206,60],[214,62],[224,62]]]]
+const TK=[0,.55,1],NK=40,NS=132
+const lag=(a,b,c,t)=>{const[p,q,r]=TK;return a*(t-q)*(t-r)/((p-q)*(p-r))+b*(t-p)*(t-r)/((q-p)*(q-r))+c*(t-p)*(t-q)/((r-p)*(r-q))}
+const cr=(a,b,c,d,t)=>.5*(2*b+(c-a)*t+(2*a-5*b+4*c-d)*t*t+(3*b-a-3*c+d)*t*t*t)
+const at=(P,u)=>{const n=P.length-1,i=Math.min(n-1,Math.floor(u)),t=u-i,g=j=>j<0?2*P[0]-P[1]:j>n?2*P[n]-P[n-1]:P[j];return cr(g(i-1),g(i),g(i+1),g(i+2),t)}
+const NN=W*SS*H*SS,fk=new Float32Array(NN),fs=new Float32Array(NN),fd=new Float32Array(NN)
+const mx=new Float32Array((NK+1)*(NS+1)),my=new Float32Array((NK+1)*(NS+1))
+const mesh=T=>{for(let a=0;a<=NK;a++){const k=a/NK*4,X=[],Y=[];for(let i=0;i<12;i++){const cx=[],cy=[];for(let c=0;c<5;c++){cx.push(lag(KEY[0][c][i][0],KEY[1][c][i][0],KEY[2][c][i][0],T));cy.push(lag(KEY[0][c][i][1],KEY[1][c][i][1],KEY[2][c][i][1],T))}X.push(at(cx,k));Y.push(at(cy,k))}
+ for(let b=0;b<=NS;b++){const u=b/NS*11,j=a*(NS+1)+b;mx[j]=at(X,u);my[j]=at(Y,u)}}}
+const tri=(ax,ay,bx,by,cx,cy,ka,kb,kc,sa,sb,sc,gap)=>{const D=(bx-ax)*(cy-ay)-(cx-ax)*(by-ay);if(Math.abs(D)<1e-6)return
+ const x0=Math.max(0,Math.ceil(Math.min(ax,bx,cx)*SS-.5)),x1=Math.min(W*SS-1,Math.floor(Math.max(ax,bx,cx)*SS-.5)),y0=Math.max(0,Math.ceil(Math.min(ay,by,cy)*SS-.5)),y1=Math.min(H*SS-1,Math.floor(Math.max(ay,by,cy)*SS-.5))
+ for(let y=y0;y<=y1;y++)for(let x=x0;x<=x1;x++){const X=(x+.5)/SS-ax,Y=(y+.5)/SS-ay,v=(X*(cy-ay)-(cx-ax)*Y)/D,w=((bx-ax)*Y-X*(by-ay))/D;if(v<-1e-3||w<-1e-3||v+w>1.001)continue;const i=y*W*SS+x;fk[i]=ka+(kb-ka)*v+(kc-ka)*w;fs[i]=sa+(sb-sa)*v+(sc-sa)*w;fd[i]=gap}}
+const field=T=>{fk.fill(-1);mesh(T);const n=NS+1;for(let a=0;a<NK;a++)for(let b=0;b<NS;b++){const p=a*n+b,q=p+1,r=p+n,s=r+1,k0=a/NK,k1=(a+1)/NK,s0=b/NS,s1=(b+1)/NS,ex=mx[q]-mx[p],ey=my[q]-my[p],l=Math.hypot(ex,ey)||1,gap=Math.abs(((mx[r]-mx[p])*ey-(my[r]-my[p])*ex)/l)*NK // width of the fan here, in cells per unit of k
+ tri(mx[p],my[p],mx[q],my[q],mx[r],my[r],k0,k0,k1,s0,s1,s0,gap);tri(mx[q],my[q],mx[s],my[s],mx[r],my[r],k0,k1,k1,s1,s1,s0,gap)}}
+const edge=(k,s)=>{const a=Math.min(NK,Math.max(0,k*NK)),b=Math.min(NS-1e-3,s*NS),i=Math.floor(a+.5),j=Math.floor(b),f=b-j,p=i*(NS+1)+j;return[mix(mx[p],mx[p+1],f),mix(my[p],my[p+1],f),mx[p+1]-mx[p],my[p+1]-my[p]]}
+// ---------- foam. All of it depends on world time T only, so when the clock runs backwards every drop returns to the place it left.
+const R=(i,j)=>hash(i*7+3,j*13+5),FOAM=new Uint8Array(NN) // 1 light, 2 shade, 3 carved line around a claw
+const disc=(x,y,r,v)=>{const x0=Math.max(0,Math.floor((x-r)*SS)),x1=Math.min(W*SS-1,Math.ceil((x+r)*SS)),y0=Math.max(0,Math.floor((y-r)*SS)),y1=Math.min(H*SS-1,Math.ceil((y+r)*SS))
+ for(let j=y0;j<=y1;j++)for(let i=x0;i<=x1;i++){const X=(i+.5)/SS-x,Y=(j+.5)/SS-y;if(X*X+Y*Y<r*r)FOAM[j*W*SS+i]=v}}
+const strand=(k,s,g,gap,solid)=>{const n=5,c=k*n+.22*Math.sin(s*9+k*4),j=Math.floor(c);if(j<0||j>=n)return s<.1*g;const u=Math.abs(c-j-.5)*2,s0=(.055+.05*hash(j+(c-j>.5?1:0),71))*g*solid,L=(.21+.26*hash(j,99))*g,w=1-Math.pow(cl((s-s0)/(L-s0)),.62),cells=gap/n
+ if((1-w)*cells<.8)return s<L;if(w*cells<.75)return false;return u<w}
+const ring=(x,y,r)=>{const x0=Math.max(0,Math.floor((x-r)*SS)),x1=Math.min(W*SS-1,Math.ceil((x+r)*SS)),y0=Math.max(0,Math.floor((y-r)*SS)),y1=Math.min(H*SS-1,Math.ceil((y+r)*SS))
+ for(let j=y0;j<=y1;j++)for(let i=x0;i<=x1;i++){const X=(i+.5)/SS-x,Y=(j+.5)/SS-y,m=j*W*SS+i;if(FOAM[m]&&X*X+Y*Y<r*r)FOAM[m]=3}}
+// where along the lip, how far it turns outwards, length, half width; from the tip back to the crest, so that each lies over the next like tiles
+const CLAWS=[[.90,.95,9,1.7],[.70,1.2,12,2.2],[.50,1.3,14,2.5],[.30,1.3,14,2.5],[.10,1.2,12,2.2]]
+const foam=T=>{FOAM.fill(0);const g=mix(.13,1,sm(.10,1,T)),born=sm(-.25,.60,T),young=sm(.05,.25,T)*sm(.75,.45,T),C=[],PT=[]
+ for(let i=0;i<20;i++){const q=i/20,s=.17*g*(1-q),[x,y,dx,dy]=edge(1,s),l=Math.hypot(dx,dy)||1,r=(.5+2.3*q)*(.25+.75*g)*(1+.55*young),o=r*.1;C.push([x+dy/l*o,y-dx/l*o,r]);if(i>4)PT.push([x,y,0,-dx/l,-dy/l])}
+ for(let i=6;i>=0;i--){const[x,y,dx,dy]=edge(0,.012+i*.020),h=sm(.52+.04*i,1,T),l=Math.hypot(dx,dy)||1;C.push([x-dy/l*.5*h,y+dx/l*.5*h,(2.6-.24*i)*(.6+.5*R(i,30))*h])}
+ const[x0,y0]=edge(1,.004),[x1,y1]=edge(1,.02);let a=Math.atan2(y0-y1,x0-x1)+.16-1.0*young,x=x0+1.3*young,y=y0;const n=17,L=15*g*sm(.18,.80,T);for(let i=0;i<n;i++){const q=i/n,w=0,r=3.4*(1-q*(.8-.5*young))*(.22+.78*g);C.push([x-Math.sin(a)*w,y+Math.cos(a)*w,r]);if(q<.72)PT.push([x,y,0,Math.cos(a),Math.sin(a)]);x+=Math.cos(a)*L/n;y+=Math.sin(a)*L/n;a-=.10*g+.05*young}
+ // a young lip is a soft round roll, never a point
+ if(young>.02)for(const[x,y,r]of[[1.4,-1.3,2.4],[1.8,.8,2.6],[2.4,2.6,2.1]])C.push([x0+x,y0+y,r*young]);
+ if(born>0)for(const[x,y,r0]of C)if(r0*born>.3){const r=r0*born;const e=Math.min(.8,r*.3),p=r+e;for(let j=Math.max(0,Math.floor((y-p)*SS));j<Math.min(H*SS,(y+p)*SS);j++)for(let i=Math.max(0,Math.floor((x-p)*SS));i<Math.min(W*SS,(x+p)*SS);i++){const X=(i+.5)/SS-x,Y=(j+.5)/SS-y,d=Math.hypot(X,Y),m=j*W*SS+i;if(d<r)FOAM[m]=1;else if(d<p&&FOAM[m]&&r>1.2&&X*.5+Y*.86>-.2*r)FOAM[m]=2}}
+ // claws of foam in the manner of Hokusai: each starts inside the white, curls over the edge, and has one carved line around it
+ for(const[u,out,len,w]of CLAWS){const e=u*(PT.length-1),i=Math.min(PT.length-2,e|0),f=e-i,p=PT[i],q0=PT[i+1],h=sm(.26+.2*u,.92,T);if(h<.06)continue
+  let a=Math.atan2(mix(p[4],q0[4],f),mix(p[3],q0[3],f))+out,x=mix(p[0],q0[0],f)-Math.cos(a)*1.2*g,y=mix(p[1],q0[1],f)-Math.sin(a)*1.2*g;const m=18,st=len*(.3+.7*h)*g/m,Q=[]
+  for(let j=0;j<=m;j++){const q=j/m;Q.push([x,y,(w*Math.pow(1-q,.75)+.3)*(.25+.75*h)*Math.min(1,.55+q*3)]);x+=Math.cos(a)*st;y+=Math.sin(a)*st;a-=2.9/m*(.15+1.7*q)}
+  for(let j=5;j<=m;j++)ring(Q[j][0],Q[j][1],Q[j][2]+1.0*h);for(const[x,y,r]of Q)disc(x,y,r,1)}
+ TIPX=T>.24?x0:-9;TIPR=mix(.16,.44,sm(.24,.52,T));return[x,y]}
+// ---------- spray: each drop is shared out over the four cells around it, so it glides from cell to cell instead of jumping
+const DROP=new Float32Array(W*H),drop=(x,y,r)=>{const i0=Math.floor(x-.5),j0=Math.floor(y-.5);for(let j=j0;j<j0+2;j++)for(let i=i0;i<i0+2;i++){if(i<0||j<0||i>=W||j>=H)continue;const v=r*(1.05-1.25*Math.hypot(x-i-.5,y-j-.5)),k=j*W+i;if(v>DROP[k])DROP[k]=v}}
+const spray=(T,tip)=>{DROP.fill(0)
+ // most drops go on round the sun, closing the circle that the wave has begun
+ const cx=95,cy=51;for(let i=0;i<120;i++){const h=Math.pow(R(i,6),.8),b=.58+.30*R(i,5),q=(T-b)/(1-b);if(q<=0)continue;const e=1-Math.pow(1-q,1.5),X=tip[0]-cx,Y=tip[1]-cy,ra=Math.hypot(X,Y),an=Math.atan2(Y,X),go=(.06+1.5*h*h)*e,rr=ra+(R(i,9)-.30)*(5+17*go);drop(cx+Math.cos(an-go)*rr,cy+Math.sin(an-go)*rr*.96,(1-.35*go)*(.35+.85*R(i,11)*R(i,12)+.1))}
+ // the rest is thrown off the crest in arcs
+ for(let i=0;i<72;i++){const b=.34+.5*R(i,15),q=(T-b)/(1-b);if(q<=0)continue;const[x,y]=edge(1,.17*R(i,16)),e=R(i,17)*R(i,18),e2=1-Math.pow(1-q,1.5);drop(x-(3+34*e)*e2,y-(2+10*R(i,19)*(1-e))*e2+8*q*q*(.4+R(i,20)),(.98-.65*e)*(.5+.6*R(i,21)))}}
+// ---------- carved strokes in the lit face: each has its own place, length and swell, and slides up the wave with world time
+const stroke=(k,s,gap,T)=>{let v=0;for(let n=9;n<=18;n+=9){const w=gap/n;if(w<3.2)continue;const c=k*n+.13*Math.sin(s*7+k*20),j=Math.floor(c),f=Math.abs(c-j-.5)*w;if(f>1.1)continue;const h=hash(j+7,n),h2=hash(j+31,n),z=((s*1.25+h-T*.22)%1+1)%1,len=.45+.45*h2,u=z/len;if(u>=1)continue
+ const th=(.35+.55*h2)*Math.pow(Math.sin(Math.PI*Math.pow(u,.8)),.7)*sm(2.6,5.5,w)*(n==9?1.2:.85);if(f<th)v=1}return v}
+// six broad bands carved in the dark back: place k, half width in cells, from s, to s, colour
+const BANDS=[[.545,1.9,.20,.86,1],[.60,1.9,.30,.97,0],[.69,1.7,.17,.74,0],[.775,2.1,.27,1,0],[.86,1.8,.15,.80,0],[.94,1.5,.24,.98,0]]
+const BF=new Float64Array(BANDS.flat()),band=(k,s,gap,T)=>{for(let i=0;i<30;i+=5){const k0=BF[i],w=BF[i+1];if(k0-k>.1)break;const e=Math.abs(k-k0)*gap-.013*gap;if(e>w)continue;const a=BF[i+2],b=BF[i+3],c=BF[i+4],u=(s+.05*T-.05-a)/(b-a);if(u<=0||u>=1)continue;const h=w*Math.pow(Math.sin(Math.PI*Math.pow(u,.7)),.8)*Math.min(1,gap/70);if(Math.abs(k-k0-.012*Math.sin(s*5+k0*9))*gap<h)return c+1}return 0}
+
+// ---------- the two printings
+const query=new URLSearchParams(location.search),hex=h=>[1,3,5].map(i=>parseInt(h.slice(i,i+2),16))
+const THEMES={
+ light:{page:'#f5f0e4',ground:'#efd3b8',ink:'#13233f',dim:'#666150',box:'#eae3d2',acc:'#1f5c94',plate:'#0e2448',deep:'#17386a',band:'#235a92',blue:'#2c6ea6',sky:'#7fb3c2',pale:'#c4d9cc',cream:'#fbf4e2',haze:'#e0967a',top:'#33648f',far:'#3b7ba6'},
+ dark:{page:'#0a0f1a',ground:'#15213a',ink:'#f1e8d2',dim:'#8790a0',box:'#111827',acc:'#8fb6cc',plate:'#070f20',deep:'#12305c',band:'#1d4a7c',blue:'#2a6aa3',sky:'#7db0c2',pale:'#c4d9cc',cream:'#f7ecd2',haze:'#5d7596',top:'#0a1326',far:'#1f4d7a'}}
+const TN=query.get('theme')==='dark'?'dark':'light',DARK=TN=='dark',TH=THEMES[TN],INK={};for(const k in TH)INK[k]=hex(TH[k])
+const PAL=[];{const ramp=(a,b,n,z=0)=>{for(let i=0;i<n-z;i++)PAL.push(a.map((v,j)=>Math.round(mix(v,b[j],i/(n-1)))))};ramp(INK.plate,INK.deep,3,1);ramp(INK.deep,INK.blue,4,1);ramp(INK.blue,INK.sky,4,1);ramp(INK.sky,INK.pale,3,1);ramp(INK.pale,INK.cream,3);PAL.push(INK.haze,INK.far,INK.top)}
+const B4=[0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5],BAY=B4.map(v=>(v+.5)/16-.5)
+let TIPX=0,TIPR=0;const RIM=new Uint8Array(W*H),CR=new Float32Array(W*H*3),SEA=new Float32Array(W*H*4),PL=new Float32Array(W*H*2),TONE=new Float32Array(W*H) // PL: share of each cell under the dark plate and under the cream plate
+
+// ---------- one clock for everything: the wave rises for 10 s, hangs at the full curl for 2.5 s, runs back for 8 s, and rests.
+// Speeds match at every join, so time never stops dead: it turns over like a tide. The page opens just before the full curl.
+const LOOP=22,TOP=.018,LOW=.012,her=(a,va,b,vb,d,u)=>{const v=u*u,w=v*u;return a*(2*w-3*v+1)+va*d*(w-2*v+u)+b*(3*v-2*w)+vb*d*(w-v)}
+const clock=t=>{t=(((t+9.4)%LOOP)+LOOP)%LOOP;const vt=4*TOP/2.5,vl=4*LOW/1.5;if(t<10)return her(LOW,vl,1-TOP,vt,10,t/10);if(t<12.5){const u=(t-10)/1.25-1;return 1-TOP*u*u}if(t<20.5)return her(1-TOP,-vt,LOW,-vl,8,(t-12.5)/8);const u=(t-20.5)/.75-1;return LOW*u*u}
+// the sky is one ordered dither, worked out per dot: gives the colour, and leaves the tone 0..4 in SV
+let SV=0
+const sky=(x,y,sx,sy,hz)=>{const b=[-.375,.125,.375,-.125][(y&1)*2+(x&1)],d=Math.hypot(x+.5-sx,y+.5-sy)
+ if(DARK){const v=.55+2.0*Math.pow(y/hz,1.5)+1.5*Math.exp(-Math.max(0,d-12)/15);SV=v+b*.98;return INK.haze}
+ const up=3.9-3.1*Math.pow(y/21,.8);if(y<22&&(y<18||b<.5-(y-17)/5)){SV=Math.max(1,up+b*.98);return INK.top}
+ SV=Math.max(y>14?.9:0,.55+3.0*Math.pow(cl((y-16)/(hz-16)),1.15))+b*.98-.5*Math.exp(-Math.max(0,d-12)/5);return INK.haze}
+// where along the flow the lit face ends (B1) and the blue ends (B2), as a table over s
+const B1=new Float32Array(1025),B2=new Float32Array(1025);for(let i=0;i<=1024;i++){const s=i/1024;B1[i]=.10+.16*sm(.95,.35,s)*sm(.1,.4,s);B2[i]=B1[i]+.05+.30*sm(.05,.45,s)*sm(1,.5,s)}
+let LAST=-1
+const render=T=>{if(T===LAST)return;LAST=T;field(T);spray(T,foam(T));const fg=mix(1.12,1,T),solid=mix(.25,1,sm(.2,.6,T))
+ sx=mix(76,96,sm(0,1,T)),sy=mix(67.5,51,sm(.20,1.03,T)),sr=12.3,hz=68,N=W*SS;CR.fill(0);SEA.fill(0);PL.fill(0);RIM.fill(0);TONE.fill(0)
+ let c=INK.cream,l=1,pl=0
+ for(let y=0;y<H*SS;y++){const Yr=(y+.5)/SS,rw=Math.floor((Yr-hz)/2.2),h3=hash(rw,3)*9+T*.35*(rw%2?1:-1),gl=(sr*.95-(Yr-hz)*.35)*(.55+.45*Math.sin(Yr*2.4+T*5)),gx=sx-2*Math.sin(rw*2.1+T*4);for(let x=0;x<N;x++){const i=y*N+x,X=(x+.5)/SS,Y=(y+.5)/SS,k=fk[i],F=FOAM[i];pl=0
+  if(F==1){c=INK.cream;l=1;pl=2}else if(F==2||F==3){c=INK.pale;l=1;pl=2}else if(k>=0&&(fs[i]<.48*fg&&strand(k,fs[i],fg,fd[i],solid)||(1-k)*fd[i]<mix(1.6,1.9,T)&&fs[i]<mix(.17,.13,T))){c=INK.cream;l=1;pl=2}
+  else if(k>=0){pl=1;const s=fs[i],g=fd[i]
+   // flat planes cut along the flow: lit water inside the hollow, then blue, then the deep back
+   const b1=B1[s*1024|0],b2=B2[s*1024|0]
+   if(k<b1){c=INK.sky;l=.95;if(stroke(k,s,g,T))c=INK.cream}
+   else if(k<b2){c=INK.blue;l=.85;if(s<.86&&stroke(k,s,g*sm(.70,.48,s),T))c=INK.pale}
+   else{c=INK.deep;l=.42;const v=band(k,s,g,T);if(v){c=v==2?INK.blue:INK.band;l=.95}}
+   if(DARK&&(1-k)*g<1.5){c=INK.blue;l=1}
+   if(k*g<.9){c=INK.cream;l=1;pl=2}}
+  else if(Y>hz){pl=1;c=INK.far;l=.8;const yy=((Y-hz)/2.2-rw-.5)*2.2,ay=Math.abs(yy);if(ay<.62){if(Math.abs(X-gx)<gl){c=INK.cream;l=1}else{const cell=X/26+h3,ci=Math.floor(cell),u=(cell-ci)/(.25+.6*hash(ci,rw));if(u<1&&hash(ci,rw+50)<.62&&ay<.6*Math.sin(Math.PI*u)){c=INK.pale;l=.9}}}
+   if(Y<hz+.7){c=INK.plate;l=.2}}
+  else if(Math.hypot(X-sx,Y-sy)<sr){pl=2;c=INK.cream;l=1}
+  if(pl){const j=(y/SS|0)*W+(x/SS|0);SEA[j*4]+=c[0];SEA[j*4+1]+=c[1];SEA[j*4+2]+=c[2];SEA[j*4+3]+=l;PL[j*2+pl-1]++;if(F)RIM[j]++}}}
+ const n=SS*SS;for(let j=0;j<W*H;j++){const p=PL[j*2]+PL[j*2+1],o=j*4,x=j%W,y=j/W|0;PL[j*2]/=n;PL[j*2+1]/=n
+  if(p*2>n){CR[j*3]=SEA[o]/p/255;CR[j*3+1]=SEA[o+1]/p/255;CR[j*3+2]=SEA[o+2]/p/255;TONE[j]=!DARK&&p<n*.8?0:SEA[o+3]/n*4.15+BAY[(y&3)*4+(x&3)]*.7}
+  else if(p*7<=n){const c=sky(x,y,sx,sy,hz);CR[j*3]=c[0]/255;CR[j*3+1]=c[1]/255;CR[j*3+2]=c[2]/255;TONE[j]=SV}}}
+
+// ---------- the name: Kaushan Script, a brush hand (OFL), thickened a little and turned into round dots
+let LOGO=null;const LP=2.6,logo=()=>{const q=4,w=1100,h=400,o=document.createElement('canvas');o.width=w;o.height=h;const g=o.getContext('2d',{willReadFrequently:true}),f=s=>s+'px "Kaushan Script"',word='rewind'
+ g.font=f(200);const S=200*64/g.measureText('d').actualBoundingBoxAscent*q/LP;g.font=f(S);g.lineWidth=S*.027;g.lineJoin='round'
+ const base=40*q;for(let i=0;i<word.length;i++){const x=60+g.measureText(word.slice(0,i)).width+S*[0,.055,.09,.145,.18,.225][i];g.fillText(word[i],x,base);g.strokeText(word[i],x,base)}
+ const D=g.getImageData(0,0,w,h).data,A=[];let a=1e9,b=0;for(let y=0;y<h/q;y++)for(let x=0;x<w/q;x++){let s=0;for(let v=0;v<q;v++)for(let u=0;u<q;u++)s+=D[((y*q+v)*w+x*q+u)*4+3];s/=255*q*q;if(s<.22)continue;a=Math.min(a,x);b=Math.max(b,x);A.push([x,y-40+.5,[.25,.36,.46,.54][Math.min(3,(s-.22)/.78*4.5|0)]])}
+ LOGO=A.map(([x,y,r])=>[(x-(a+b)/2)*LP,y*LP,r*LP,(x-a)/(b-a)])}
+
+const cv=document.getElementById('c'),g=cv.getContext('2d'),DPR=Math.max(1,devicePixelRatio||1)
+const near=new Map(),pick=(r,gg,b)=>{const m=Math.max(r,gg,b,.001),key=(Math.round(r/m*31)<<15)|(Math.round(gg/m*31)<<10)|(Math.round(b/m*31)<<5)|Math.round(m*31);let v=near.get(key);if(v!==undefined)return v;let bd=1e9;v=0;PAL.forEach((p,i)=>{const d=(p[0]/255-r)**2+1.4*(p[1]/255-gg)**2+(p[2]/255-b)**2;if(d<bd){bd=d;v=i}});near.set(key,v);return v}
+// the dots stand on a fixed grid, so the distance of every pixel from its dot is worked out once; a frame is then one pass over the pixels
+const DR=new Float32Array(W*H),DC=new Uint32Array(W*H),lay=document.createElement('canvas'),lg=lay.getContext('2d');let RS=0,DIST,CELL,IMG,PIX
+const stampDots=S=>{const w=Math.round(W*P*S),h=Math.round(H*P*S);if(RS!=S){RS=S;lay.width=w;lay.height=h;IMG=lg.createImageData(w,h);PIX=new Uint32Array(IMG.data.buffer);DIST=new Float32Array(w*h);CELL=new Uint16Array(w*h)
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){const X=(x+.5)/S/P,Y=(y+.5)/S/P,i=Math.min(W-1,X|0),j=Math.min(H-1,Y|0);CELL[y*w+x]=j*W+i;DIST[y*w+x]=Math.hypot(X-i-.5,Y-j-.5)*P*S-.5}}
+ for(let i=0;i<W*H;i++)DR[i]*=S;for(let i=0;i<PIX.length;i++){const c=CELL[i],a=DR[c]-DIST[i];PIX[i]=a<=0||DR[c]==0?0:a>=1?(DC[c]|0xff000000)>>>0:(DC[c]|(a*255<<24))>>>0}
+ lg.putImageData(IMG,0,0);g.drawImage(lay,PX,PY,PW,PH)}
+const PX=268,PY=140,P=5,PW=1000,PH=500
+const draw=t=>{const VW=innerWidth,VH=innerHeight,K=Math.min(VW/1536,VH/864);if(cv.width!=Math.round(VW*DPR)||cv.height!=Math.round(VH*DPR)){cv.width=Math.round(VW*DPR);cv.height=Math.round(VH*DPR)}
+ g.setTransform(DPR,0,0,DPR,0,0);g.fillStyle=TH.page;g.fillRect(0,0,VW,VH);g.translate((VW-1536*K)/2,(VH-864*K)/2);g.scale(K,K);render(clock(t))
+ g.fillStyle=TH.ground;g.fillRect(PX,PY,PW,PH);g.save();g.beginPath();g.rect(PX,PY,PW,PH);g.clip()
+ const E=[],f=j=>RIM[j]>4,contour=(x,y)=>{const j=y*W+x;return x<TIPX+1&&PL[j*2]+PL[j*2+1]<.5&&(f(j+1)||f(j-W)||f(j-W+1))},dots=(col,A)=>{if(!A.length)return;g.fillStyle=col;g.beginPath();for(let j=0;j<A.length;j+=3){const X=PX+(A[j]+.5)*P,Y=PY+(A[j+1]+.5)*P;g.moveTo(X+A[j+2],Y);g.arc(X,Y,A[j+2],0,6.2832)}g.fill()}
+ for(const z of[1,0]){const A=[];g.fillStyle=TH.plate;for(let y=0;y<H;y++){let x0=-1;for(let x=0;x<=W;x++){const v=x<W?PL[(y*W+x)*2+z]:0;if(!z&&v>.995){if(x0<0)x0=x;continue}if(x0>=0){g.fillRect(PX+x0*P-.2,PY+y*P-.2,(x-x0)*P+.4,P+.4);x0=-1}if(v>.05){if(z&&RIM[y*W+x]&&contour(x,y))continue;A.push(x,y,(z?.575:.74)*Math.sqrt(v)*P)}}}dots(z?TH.cream:TH.plate,A)}for(let y=1;y<H-1;y++)for(let x=1;x<TIPX+1&&x<W-1;x++)if(contour(x,y))E.push(x,y,TIPR*P);dots(TH.sky,E)
+ for(let j=0;j<W*H;j++){const c=j*3,st=Math.max(0,Math.min(4,Math.round(TONE[j])));let r=[0,.15,.25,.36,.47][st],p=PAL[st?pick(CR[c],CR[c+1],CR[c+2]):0];if(DROP[j]>.14&&PL[j*2+1]<.5&&fk[((j/W|0)*SS+1)*W*SS+(j%W)*SS+1]<0){r=Math.max([.18,.28,.40,.50][Math.min(3,DROP[j]*4|0)],PL[j*2]>.5?r:0);p=INK.cream}if(j%W<TIPX+1&&RIM[j]<5&&j>W&&j<(H-1)*W&&contour(j%W,j/W|0))r=0;DR[j]=r*P;DC[j]=(p[2]<<16|p[1]<<8|p[0])>>>0}
+ stampDots(K*DPR)
+ g.restore()
+ // the name writes itself in once, from left to right, and stays
+ g.fillStyle=TH.ink;g.beginPath();for(const[x,y,r,u]of LOGO){const e=cl(t/.9*2-u),s=r*e*e*(3-2*e);if(s>.1){g.moveTo(768+x+s,112+y);g.arc(768+x,112+y,s,0,6.2832)}}g.fill()
+ const F=(w,c,a='left')=>{g.font=w+' 15px "JetBrains Mono",monospace';g.fillStyle=c;g.textAlign=a;g.textBaseline='alphabetic'},R=PX+PW,BY=658
+ g.fillStyle=TH.box;g.fillRect(PX,BY,PW,88);if(t%1.1<.6){g.fillStyle=TH.ink;g.fillRect(PX+20,BY+20,9,19)}
+ F(400,TH.dim);g.fillText('What should we change?',PX+38,BY+35);F(700,TH.acc);g.fillText('Build',PX+20,BY+66);F(400,TH.ink);g.fillText('claude-opus-5-6',PX+83,BY+66);F(400,TH.dim,'right');g.fillText('tab modes   / commands   @ files',R-20,BY+66)
+ F(400,TH.dim);g.fillText('~/Projects/cart',PX,776);F(400,TH.dim,'right');g.fillText('0.1.0',R,776)}
+Promise.all([...[400,700].map(w=>document.fonts.load(w+' 15px "JetBrains Mono"')),document.fonts.load('60px "Kaushan Script"','rewind')]).catch(()=>0).then(()=>{logo();window.shot=draw;window.tones=PAL.length;window.parts=()=>{const o={},m=(n,f)=>{const a=performance.now();for(let i=0;i<10;i++)f(i/10);o[n]=(performance.now()-a)/10};m('field',field);m('foam',foam);m('spray',T=>spray(T,[62,47]));m('render',render);m('draw',T=>draw(T*22));return JSON.stringify(o)};window.ms=()=>{const a=performance.now();for(let i=0;i<20;i++)draw(i*.85);return(performance.now()-a)/20}
+ if(query.get('t')!==null){draw(+query.get('t'));return}const t0=performance.now(),loop=()=>{draw((performance.now()-t0)/1000);setTimeout(()=>requestAnimationFrame(loop),20)};loop()})
+</script></body></html>

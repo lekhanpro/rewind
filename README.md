@@ -140,6 +140,14 @@ More: `rewind --help`, `rewind man`, [extending it](docs/extending.md), [MCP ser
 
 `rewind run` is for scripts and CI. `rewind run --session <id>` or `-c` goes on in an earlier session. `--json` prints every event as a line, and the exit code says whether it failed (1), was set up wrong (2), did not pass the check (3) or could not be applied (4).
 
+`--max-cost 0.50` ends the run once its replies have cost that many dollars, helpers and summaries included. The reply that reaches the limit is still used, and what was done is kept in the session. It needs the prices of all models that may be asked, so it refuses to start with one whose price is not known, such as a local model, a guest or a plan.
+
+`--schema answer.json` asks for an answer in the shape of that [JSON Schema](https://json-schema.org), checks it, and has it corrected up to twice. Standard output then holds only the JSON:
+
+```sh
+rewind run "which tests are slow?" --schema slow.json | jq .tests
+```
+
 ## Security
 
 Commands of the agent run in a sandbox made with bubblewrap. There they

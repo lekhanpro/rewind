@@ -63,7 +63,7 @@ pub enum Cmd {
     /// Run one prompt without the interface, for scripts and CI.
     #[command(after_help = "Exit codes:
   0    finished (and passed the check, if there was one)
-  1    the run failed
+  1    the run failed, reached --max-cost, or gave no answer that fits --schema
   2    wrong usage or setup
   3    no attempt passed the check
   4    finished, but the result could not be applied
@@ -383,6 +383,12 @@ pub struct RunArgs {
     /// Allow this tool of an MCP server without asking, such as mcp__docs__search or mcp__docs__*. Can be repeated.
     #[arg(long, value_name = "TOOL")]
     pub allow_tool: Vec<String>,
+    /// Stop once the replies have cost this many dollars. The one that reaches it is still used.
+    #[arg(long, value_name = "USD", value_parser = usd)]
+    pub max_cost: Option<f64>,
+    /// The answer has to be JSON that fits the JSON Schema in this file. Only that is printed on standard output.
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["json", "race"])]
+    pub schema: Option<PathBuf>,
     /// Copy the result into the real folder if the run succeeded.
     #[arg(long)]
     pub apply: bool,
@@ -499,6 +505,14 @@ fn lanes(text: &str) -> Result<u32, String> {
         .ok_or_else(|| "it has to be a whole number from 1 to 16".into())
 }
 
+fn usd(text: &str) -> Result<f64, String> {
+    text.trim_start_matches('$')
+        .parse()
+        .ok()
+        .filter(|d: &f64| d.is_finite() && *d > 0.0)
+        .ok_or_else(|| "it has to be an amount in dollars, such as 0.50".into())
+}
+
 fn step(text: &str) -> Result<u32, String> {
     text.parse()
         .map_err(|_| "it has to be the number of a step".into())
@@ -545,6 +559,10 @@ mod tests {
             &["run"][..],
             &["run", "x", "--race", "0"],
             &["run", "x", "--race", "17"],
+            &["run", "x", "--max-cost", "0"],
+            &["run", "x", "--max-cost", "much"],
+            &["run", "x", "--schema", "f", "--json"],
+            &["run", "x", "--schema", "f", "--race", "2"],
             &["--max-turns", "0"],
             &["--new", "--session", "x"],
             &["-c", "--session", "x"],

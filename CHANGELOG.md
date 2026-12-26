@@ -7,6 +7,7 @@ Notable changes for people who use Rewind. Versions follow [Semantic Versioning]
 - `/rename` gives a session a name of your own, ctrl+x in the list of `/sessions` deletes one, and both lists say how much room each takes. `rewind sessions` has `--rename`, `--delete` and `--clean` for the same.
 - `/helpers` or `helper_model` in your config gives helpers a cheaper model of their own.
 - `/btw` answers a side question about the conversation, also while the agent works, and keeps it out of the conversation.
+- `rewind run --max-cost` ends a run that has cost enough, and `--schema` makes its answer JSON of a given shape.
 
 ## 0.1.0 (2026-12-26)
 

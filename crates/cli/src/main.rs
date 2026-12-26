@@ -19,6 +19,7 @@ mod models;
 mod place;
 mod plugin;
 mod programs;
+mod purse;
 mod relay;
 mod rooms;
 mod run;
@@ -602,6 +603,10 @@ fn prepare_run(common: &Common, args: &RunArgs) -> Result<(Job, run::Job)> {
     if args.apply && args.race.is_some_and(|n| n > 1) && check.is_none() {
         bail!("--apply after a race needs --check \"command\", to know which attempt to apply");
     }
+    let shape = args.schema.as_deref().map(shape).transpose()?;
+    if let Some(shape) = &shape {
+        prompt.push_str(&shape.ask());
+    }
     whole(&project)?;
     let places = mcp::places(&project)?;
     let own = Some(places.clone());
@@ -612,6 +617,16 @@ fn prepare_run(common: &Common, args: &RunArgs) -> Result<(Job, run::Job)> {
         None if args.resume => Some(newest(&store)?),
         None => None,
     };
+    if let Some(dollars) = args.max_cost {
+        let mut settings = Settings::load(&project, common)?;
+        // The model that the session goes on with is the one that counts.
+        let last = id.as_ref().filter(|_| common.model.is_none());
+        let last = last.and_then(|id| last::Last::read(&store.sessions.join(id)));
+        if let Some(last) = last {
+            let _ = last.go_on(&mut settings);
+        }
+        runtime()?.block_on(purse::limit(&settings, dollars))?;
+    }
     let at = match &id {
         Some(id) => {
             let tree = rw_engine::load_tree(&store.steps(id)?);
@@ -643,8 +658,18 @@ fn prepare_run(common: &Common, args: &RunArgs) -> Result<(Job, run::Job)> {
         apply: args.apply,
         at,
         start: None,
+        shape,
     };
     Ok((job, work))
+}
+
+/// The schema for `--schema`, or what is wrong with it.
+fn shape(file: &Path) -> Result<rw_flow::Shape> {
+    let shown = file.display();
+    let text = fs::read(file).with_context(|| format!("cannot read the schema {shown}"))?;
+    let schema: serde_json::Value =
+        serde_json::from_slice(&text).with_context(|| format!("{shown} is not JSON"))?;
+    rw_flow::Shape::new(&schema).with_context(|| format!("{shown} cannot be used"))
 }
 
 fn runtime() -> Result<tokio::runtime::Runtime> {

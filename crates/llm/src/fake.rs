@@ -122,6 +122,8 @@ pub struct Options {
     pub ollama_context: Option<u64>,
     /// Refuse requests without this key.
     pub key: Option<String>,
+    /// More models in its list, each with its dollars for a million tokens sent and received.
+    pub prices: Vec<(String, [f64; 2])>,
 }
 
 /// A request that came in.
@@ -432,7 +434,13 @@ impl State {
                 if context.is_none() {
                     model["context_length"] = 200_000.into();
                 }
-                (200, json!({"object": "list", "data": [model]}))
+                let more = self.options.prices.iter().map(|(id, [input, output])| {
+                    let each = |d: f64| (d / 1e6).to_string();
+                    json!({"id": id, "object": "model", "context_length": 200_000,
+                        "pricing": {"prompt": each(*input), "completion": each(*output)}})
+                });
+                let all: Vec<Value> = [model].into_iter().chain(more).collect();
+                (200, json!({"object": "list", "data": all}))
             }
             ("/api/show", Some(context)) => (
                 200,

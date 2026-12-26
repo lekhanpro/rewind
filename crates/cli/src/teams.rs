@@ -275,6 +275,7 @@ pub fn prepare_workflow(common: &Common, args: &WorkflowArgs) -> Result<Option<(
             command,
             yes: args.yes,
         }),
+        shape: None,
     };
     Ok(Some((job, work)))
 }

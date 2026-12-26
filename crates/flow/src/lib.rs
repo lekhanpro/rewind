@@ -26,5 +26,6 @@ pub use run::{
     Act, Again, Agents, Aside, Control, Controls, Done, Earlier, Failed, Flow, FlowEvent, How,
     Left, Limits, Outcome, Running, Say, Start, Task,
 };
+pub use schema::Shape;
 pub use script::{Meta, Phase, Script, ScriptError};
 pub use tool::{GUIDE, Request, TOOL, request, spec};

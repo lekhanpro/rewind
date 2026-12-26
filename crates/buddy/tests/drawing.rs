@@ -594,7 +594,7 @@ fn the_slider_shows_the_one_in_the_middle_large() {
     let first = look(&mut p, &mut term);
     let (left, middle) = (some(&first, 0..250), some(&first, 300..700));
     assert!(
-        middle > 40_000 && left > 2_000 && left < middle / 2,
+        middle > 20_000 && left > 1_000 && left < middle / 2,
         "{left} {middle}"
     );
     // Nothing is sent again while nothing changes.

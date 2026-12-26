@@ -73,10 +73,12 @@ impl Run {
             call: call.clone(),
         });
         let tool = Tool::shell(line.clone(), engine.opts.auto_network);
+        let hosts = engine.reachable();
         let cx = Cx {
             files: &*engine.files,
             limits: &engine.opts.limits,
             layer,
+            hosts: &hosts,
             cancel: &self.cancel,
         };
         let result = AssertUnwindSafe(tool.run(&cx, self.live(&call.id)));

@@ -96,6 +96,7 @@ There are [no scores for how well it solves tasks](bench/README.md) yet, because
 - Applying leaves out ignored files and links that lead out of the project, and lists what it left out.
 - Commits of the agent are listed when you apply, and come into your repository when you agree, with their author and message. Your branch only moves forward: when you have committed, switched or staged something since the agent began with git, the files come alone and Rewind says what to do. New branches and tags are offered. Hooks, settings, remotes, stashes and other branches never come, and neither do commits of helpers and workflow agents, only their files. The commits are not signed, as the agent cannot reach your key.
 - Programs that the agent keeps running, such as a development server (`/jobs`), have no internet, not even when you allow the network for commands. What they write themselves is thrown away when they stop, and they start again after an apply.
+- A program that the agent works in a terminal sees the files as they were when it began. What it changes comes to the agent when it has ended, without what git ignores, such as `node_modules`. Applying ends it. It also ends after half an hour in which nobody types, and after four hours.
 - Layers need a local disk with ext4, btrfs, xfs or the like. Network drives do not work.
 - Sessions keep every version of every changed file, in `~/.local/share/rewind`. Big build folders take space there.
 - You need an account or key from a provider, or a local model with enough context.
@@ -167,14 +168,14 @@ Commands of the agent run in a sandbox made with bubblewrap. There they
 - write to layers above your project, never to the project itself,
 - see the system read-only, and an empty home folder with nothing but toolchains and caches in it,
 - see neither your other files, such as `~/.ssh` and browser profiles, nor the variables that hold your keys,
-- have no network, unless you agree to it for a command or allow it in the config,
+- have no network, unless you agree to it: [for single hosts](docs/network.md), which you can also name in the config, or for all of it,
 - have limits for processes, memory and disk.
 
 What this does **not** cover:
 
 - The agent can read everything in the project, and what it reads goes to the provider you chose. [Values that look like secrets](docs/secrets.md) are replaced with placeholders first: keys in formats that Rewind knows, private keys, and passwords and tokens beside a name that says so, as in most `.env` files. That finds many, not all. Whatever must not leave your computer does not belong in the project.
 - MCP servers, and hooks other than those for tools and steps, are programs of yours and run outside. You are asked before one starts for the first time.
-- A command that you gave the network can send away what it can read, which includes the project.
+- A command that you gave the network, or a single host, can send away what it can read, which includes the project.
 - What you apply is then in your folder and runs with your rights. Look at it first.
 - The sandbox shares the kernel with your system. For code that is out to break in, use a virtual machine.
 

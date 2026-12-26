@@ -3,7 +3,7 @@
 //!
 //! The network is one of its own: it reaches nothing but the programs in it, so two runs can use the same port at the
 //! same time. It is kept by the two descriptors alone and is gone with this process. Nothing outside gets in, except
-//! through a port that `Net::open` offers on this machine.
+//! through a port that `Net::open` offers on this machine. Nothing gets out, except through a `gate::Door`.
 
 use super::*;
 use rustix::process::getpid;
@@ -27,7 +27,7 @@ mod tests;
 /// What is kept of the output of one program.
 const KEEP: usize = 256 << 10;
 /// More than this in a second and the program has to wait before it can print more.
-const FLOOD: usize = 8 << 20;
+pub(super) const FLOOD: usize = 8 << 20;
 /// What one such program may use, if that is not less already.
 const MEMORY: u64 = 4 << 30;
 const DISK: u64 = 8 << 30;
@@ -195,6 +195,13 @@ impl Net {
         result
     }
 
+    /// Listens in there at 127.0.0.1, for this process.
+    pub async fn listen(self: &Arc<Self>) -> Result<TcpListener> {
+        let socket = tokio::net::TcpSocket::from_std_stream(self.socket(false).await?.into());
+        socket.bind(([127, 0, 0, 1], 0).into())?;
+        Ok(socket.listen(128)?)
+    }
+
     /// Offers `port` at 127.0.0.1, under the same number when that is free here. The caller has asked the user.
     pub async fn open(self: &Arc<Self>, port: u16) -> Result<Opened> {
         let listener = match TcpListener::bind(("127.0.0.1", port)).await {
@@ -343,6 +350,18 @@ impl Layers {
         nets.insert(layer, Arc::downgrade(net));
     }
 
+    /// What a program that stays beside the commands may use.
+    pub(super) fn beside(&self) -> Limits {
+        let most = |mine: u64, most: u64| if mine == 0 { most } else { mine.min(most) };
+        let user = &self.inner.limits;
+        let share = Limits::default().memory / 2;
+        Limits {
+            processes: most(user.processes.into(), PROCESSES.into()) as u32,
+            memory: most(user.memory, most(share, MEMORY)),
+            disk: most(user.disk, DISK),
+        }
+    }
+
     /// Starts `command` in `net`, on the files at the committed layer `at`, with what the open layer `now` adds to them.
     /// What it writes itself is thrown away in the end. None when `now` adds too much; then it has to be committed first.
     pub async fn job(
@@ -352,17 +371,9 @@ impl Layers {
         now: Option<LayerId>,
         command: &str,
     ) -> Result<Option<Job>> {
-        let most = |mine: u64, most: u64| if mine == 0 { most } else { mine.min(most) };
-        let user = &self.inner.limits;
-        let share = Limits::default().memory / 2;
-        let limits = Limits {
-            processes: most(user.processes.into(), PROCESSES.into()) as u32,
-            memory: most(user.memory, most(share, MEMORY)),
-            disk: most(user.disk, DISK),
-        };
         let command = format!("{HOLD}{command}\n");
         let mut service = self
-            .serve_in(at, &command, limits, Some(net.clone()))
+            .serve_in(at, &command, self.beside(), Some(net.clone()))
             .await?;
         let printed = Arc::new(Mutex::new(Printed::default()));
         for pipe in [

@@ -124,6 +124,24 @@ pub fn words(call: &ToolCall) -> (&'static str, &'static str, String) {
                 _ => ("Looking at what runs", "Looked at what runs", String::new()),
             }
         }
+        "terminal" => {
+            let what = one_line(arg(call, &["name", "command"]));
+            match arg(call, &["action"]) {
+                "start" => (
+                    "Opening a terminal for",
+                    "Opened a terminal for",
+                    one_line(command(call).unwrap_or("")),
+                ),
+                "keys" => {
+                    let press = call.args["press"].as_array().into_iter().flatten();
+                    let press: Vec<_> = press.filter_map(Value::as_str).collect();
+                    let what = format!("{} {}", arg(call, &["text"]), press.join(" "));
+                    ("Typing", "Typed", one_line(what.trim()))
+                }
+                "stop" => ("Closing the terminal", "Closed the terminal", what),
+                _ => ("Looking at the terminal", "Looked at the terminal", what),
+            }
+        }
         "workflow" => {
             let what = one_line(arg(call, &["name", "resume"]));
             ("Running the workflow", "Ran the workflow", what)

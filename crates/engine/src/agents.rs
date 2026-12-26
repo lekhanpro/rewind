@@ -367,12 +367,30 @@ impl Run {
         let (Some(theirs), false) = (theirs, paths.is_empty()) else {
             return Ok("It changed no files.".into());
         };
-        let before = engine.open_layer(self.tip).await?;
+        let chain = lock(&engine.session).tree.layers(tip);
+        self.merge_layer(into, theirs, &paths, (self.tip, chain), "agent", touched)
+            .await
+    }
+
+    /// The same for `paths` in the committed layer `theirs`, at the end of `chain`. The work on it began with the files of
+    /// `from`.
+    pub async fn merge_layer(
+        &mut self,
+        into: LayerId,
+        theirs: LayerId,
+        paths: &BTreeSet<PathBuf>,
+        (from, chain): (StepId, Vec<LayerId>),
+        whose: &'static str,
+        touched: &mut bool,
+    ) -> anyhow::Result<String> {
+        let engine = self.engine.clone();
+        let before = engine.open_layer(from).await?;
         let mut merge = Merge {
             engine: &engine,
             cancel: self.cancel.clone(),
             into,
             theirs,
+            whose,
             before,
             taken: vec![],
             gone: vec![],
@@ -380,7 +398,7 @@ impl Run {
         };
         // From here on the layer may have changed, even when this fails halfway.
         *touched = true;
-        let result = merge.all(&paths, tip).await;
+        let result = merge.all(paths, chain).await;
         let Merge {
             taken,
             gone,
@@ -388,7 +406,7 @@ impl Run {
             ..
         } = merge;
         engine.abandon(before, Some(self.id)).await;
-        result.context("The changes of the agent could not be merged completely")?;
+        result.context("The changes could not be merged completely")?;
         self.written.extend(taken.iter().cloned());
         let mut out = String::new();
         let mut line = |what: &str, paths: &[String]| {
@@ -416,6 +434,8 @@ struct Merge<'a> {
     cancel: CancellationToken,
     into: LayerId,
     theirs: LayerId,
+    /// "agent" or "program".
+    whose: &'static str,
     /// The files as the worker found them.
     before: LayerId,
     taken: Vec<String>,
@@ -424,14 +444,15 @@ struct Merge<'a> {
 }
 
 impl Merge<'_> {
-    async fn all(&mut self, paths: &BTreeSet<PathBuf>, tip: StepId) -> anyhow::Result<()> {
+    async fn all(&mut self, paths: &BTreeSet<PathBuf>, chain: Vec<LayerId>) -> anyhow::Result<()> {
         let paths: Vec<&str> = paths.iter().filter_map(|p| p.to_str()).collect();
-        let kinds = self.engine.kinds(&paths, tip, &self.cancel).await?;
+        let kinds = self.engine.kinds(&paths, chain, &self.cancel).await?;
         let mut run = vec![];
         for (path, kind) in paths.iter().zip(kinds) {
             if kind == Kind::Link {
                 self.conflicts.push(format!(
-                    "- {path}: the agent made it a link, which is not carried over"
+                    "- {path}: the {} made it a link, which is not carried over",
+                    self.whose
                 ));
                 continue;
             }
@@ -460,10 +481,14 @@ impl Merge<'_> {
         let quoted = quote_path(path);
         if ours != before && ours != theirs {
             self.conflicts.push(match theirs.map(String::from_utf8) {
-                None => format!("- {path}: the agent deleted it, and yours has changed"),
+                None => format!(
+                    "- {path}: the {} deleted it, and yours has changed",
+                    self.whose
+                ),
                 Some(Err(_)) => format!("- {path}: both changed, and it is not text"),
                 Some(Ok(text)) => format!(
-                    "- {path}: both changed. The agent's version:\n{}",
+                    "- {path}: both changed. The {}'s version:\n{}",
+                    self.whose,
                     cut_middle(text, MAX_CONFLICT)
                 ),
             });
@@ -498,7 +523,7 @@ impl Engine {
     pub async fn kinds(
         &self,
         paths: &[&str],
-        step: StepId,
+        chain: Vec<LayerId>,
         cancel: &CancellationToken,
     ) -> anyhow::Result<Vec<Kind>> {
         let looks = paths.iter().map(|p| {
@@ -506,7 +531,7 @@ impl Engine {
             format!("if [ -L {p} ]; then echo L; elif [ -f {p} ] && [ -x {p} ]; then echo X; else echo F; fi")
         });
         let look = looks.collect::<Vec<_>>().join("\n");
-        let layer = self.open_layer(step).await?;
+        let layer = self.open_on(chain).await?;
         let result = self.exec_in(layer, look, cancel).await;
         self.abandon(layer, None).await;
         let result = result?;
@@ -535,6 +560,7 @@ impl Engine {
             files: &*self.files,
             limits: &self.opts.limits,
             layer,
+            hosts: &[],
             cancel,
         };
         cx.exec(command, 60, false, |_| {}).await

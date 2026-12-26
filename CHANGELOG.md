@@ -21,6 +21,9 @@ Notable changes for people who use Rewind. Versions follow [Semantic Versioning]
 - ``!`command` `` lines in skills and commands run in the sandbox before the model reads the text, once you have agreed, and `allowed-tools` lets a skill use web pages, web search and MCP tools without a question for one turn.
 - `/loop 10m check the build` sends a prompt every 10 minutes while the session is open, 24 times unless you say otherwise. It says when the next round is, waits for work that is under way, and ends with esc or `/loop off`.
 - When a program that the agent keeps running ends, or prints a line that the agent asked about, the agent hears of it at its next turn. If it asked to be woken and nothing is at work, that turn begins by itself, once.
+- Commands can reach single hosts instead of the whole network. You are asked for each by name, for one command or until you quit, and `allow_hosts` in your config names those that need no question. [What it does and what not](docs/network.md).
+- The agent can work programs that ask for input, such as `npm create vite`, in a terminal. Choose one in `/jobs` to type into it yourself, and ctrl+] hands it back.
+- On the pages of `/diff` and `/apply`: `/` searches, `f` folds what is the same, `[` and `]` go from file to file, and `c` writes a comment on the marked line. `s` sends all comments to the agent as one prompt.
 
 ## 0.1.0 (2026-12-26)
 

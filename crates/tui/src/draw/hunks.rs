@@ -2,7 +2,7 @@
 
 use crate::{
     diff::{DiffFile, DiffLine, Mark},
-    row::{Join, Row, Styled, folded, seen},
+    row::{Join, Row, Styled, folded as wrapped, seen},
     theme::Theme,
 };
 use ratatui::{style::Style, text::Span};
@@ -10,10 +10,15 @@ use ratatui::{style::Style, text::Span};
 /// The lines with only one unchanged line around what changed, and no empty ones at the edges. That is enough to know
 /// the place, and a one line change then takes three rows instead of eight.
 pub fn close(f: &DiffFile) -> DiffFile {
+    folded(f).0
+}
+
+/// The same with the place that each line has in `f`.
+pub fn folded(f: &DiffFile) -> (DiffFile, Vec<usize>) {
     let changed = |l: &DiffLine| matches!(l.mark, Mark::Added | Mark::Removed | Mark::Note);
     let n = f.lines.len();
     let near = |i: usize| (i.saturating_sub(1)..(i + 2).min(n)).any(|k| changed(&f.lines[k]));
-    let mut lines: Vec<DiffLine> = vec![];
+    let (mut lines, mut places): (Vec<DiffLine>, Vec<usize>) = Default::default();
     let mut skipped = false;
     for (i, l) in f.lines.iter().enumerate() {
         let edge = l.mark == Mark::Same
@@ -30,15 +35,18 @@ pub fn close(f: &DiffFile) -> DiffFile {
                 text: String::new(),
                 words: vec![],
             });
+            places.push(i);
         }
         lines.push(l.clone());
+        places.push(i);
     }
-    DiffFile {
+    let file = DiffFile {
         path: f.path.clone(),
         lines,
         binary: f.binary,
         modes: f.modes.clone(),
-    }
+    };
+    (file, places)
 }
 
 /// At most `max` rows, and how many lines are left out. Nothing is ever cut inside a line: long ones wrap.
@@ -76,7 +84,8 @@ pub fn rows(f: &DiffFile, max: usize, w: usize, t: &Theme) -> (Vec<Row>, usize) 
             }
             continue;
         }
-        let rows = line(l, digits, w, t);
+        let mut rows = line(l, digits, w, t);
+        rows.iter_mut().for_each(|r| r.line = Some(i));
         if out.len() + rows.len() > max && !out.is_empty() {
             while out.last().is_some_and(|r| r.plain().trim() == "⋮") {
                 out.pop();
@@ -112,7 +121,7 @@ fn line(l: &DiffLine, digits: usize, w: usize, t: &Theme) -> Vec<Row> {
     // Tabs are measured within each piece, which is close enough for a line that was split by a change.
     text.extend(seen(&l.text[from..], base, t));
     let gutter = digits + 3;
-    folded(&text, w.saturating_sub(gutter))
+    wrapped(&text, w.saturating_sub(gutter))
         .into_iter()
         .enumerate()
         .map(|(i, part)| {

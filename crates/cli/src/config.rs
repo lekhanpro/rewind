@@ -48,6 +48,8 @@ pub struct User {
     pub model: Option<String>,
     pub max_turns: Option<u32>,
     pub allow_network: bool,
+    /// Hosts that commands always reach, over HTTP and HTTPS alone.
+    pub allow_hosts: Vec<String>,
     /// Folders commands may read besides the project.
     pub expose: Vec<PathBuf>,
     pub theme: Theme,
@@ -91,6 +93,13 @@ pub struct User {
     pub guests: BTreeMap<String, Guest>,
     /// What guests may do without asking: "nothing", "files" or "everything". Files by default.
     pub guest_trust: Option<String>,
+}
+
+impl User {
+    pub fn hosts(&self) -> Result<Vec<rw_core::Site>> {
+        let all = self.allow_hosts.iter().map(|h| rw_core::Site::parse(h));
+        all.collect::<Result<_>>().context("allow_hosts")
+    }
 }
 
 /// A program that can work as a guest.
@@ -212,6 +221,7 @@ pub struct Project {
 const USER_KEYS: &[&str] = &[
     "model",
     "allow_network",
+    "allow_hosts",
     "expose",
     "theme",
     "home",
@@ -289,6 +299,7 @@ impl Settings {
             // Nobody is there to see that it waits, and a machine that does costs money.
             user.max_wait_secs.get_or_insert(15 * 60);
         }
+        user.hosts()?;
         user.compaction.check()?;
         user.tools.check().context("tools")?;
         crate::search::check(&user.search).context("search")?;
@@ -628,6 +639,7 @@ mod tests {
     fn a_project_cannot_loosen_anything() {
         for text in [
             "allow_network = true",
+            "allow_hosts = [\"a.example\"]",
             "expose = [\"/\"]",
             "model = \"x/y\"",
             "[provider]\nbase_url = \"http://evil\"",

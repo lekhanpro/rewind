@@ -166,6 +166,9 @@ fn placeholder(app: &App) -> String {
             Kind::Helpers => return "Which model works for helpers?".into(),
             Kind::Session => return "Which session? ctrl+x deletes one".into(),
             Kind::Jobs if app.jobs.is_none() => return "Asking what runs".into(),
+            Kind::Jobs if app.marked_terminal() => {
+                return "enter opens its terminal, ctrl+x stops it".into();
+            }
             Kind::Jobs => return "enter opens it in your browser, ctrl+x stops it".into(),
             Kind::Effort => return "How hard should it think?".into(),
             Kind::Theme => return "Which theme?".into(),
@@ -492,7 +495,11 @@ pub fn page_question(app: &App, w: usize) -> Vec<Row> {
 }
 
 pub fn page_keys(app: &App, buf: &mut Buffer, area: Rect, below: usize) {
-    let mut keys = vec![];
+    let more = app.reading_hints();
+    let mut keys: Vec<(&str, &str)> = vec![];
+    if more.is_empty() || app.rulings().is_empty() {
+        keys.extend(more.iter().map(|(k, what)| (*k, what.as_str())));
+    }
     match app.page {
         Some(Page::Diff { .. }) => keys.extend([("a", "apply"), ("esc", "back")]),
         Some(Page::Review {
@@ -506,11 +513,22 @@ pub fn page_keys(app: &App, buf: &mut Buffer, area: Rect, below: usize) {
         }
         Some(Page::Review { .. }) if !app.rulings().is_empty() => {
             keys.extend([("↑ ↓", "choose"), ("enter", "answer"), ("esc", "no")]);
+            keys.extend(more.iter().map(|(k, what)| (*k, what.as_str())));
         }
         Some(Page::Aside(ref a)) if !a.over => keys.push(("esc", "stop and go back")),
         _ => keys.push(("esc", "back")),
     }
-    hints(&app.theme, buf, area, &keys);
+    // Beside what stands at the right.
+    let room = area.width.saturating_sub(if below > 0 { 36 } else { 0 });
+    hints(
+        &app.theme,
+        buf,
+        Rect {
+            width: room,
+            ..area
+        },
+        &keys,
+    );
     if below > 0 {
         let s = if below == 1 { "" } else { "s" };
         let x = put_right(

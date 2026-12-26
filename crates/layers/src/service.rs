@@ -40,8 +40,10 @@ use tokio::{
 
 mod host;
 mod job;
+mod term;
 pub use host::{Host, Stay};
 pub use job::{Job, Net, Opened};
+pub use term::Term;
 
 /// More than this is quicker, and safer, with a new sandbox: a program that sees a thousand files change one by one
 /// starts over anyway.

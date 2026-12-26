@@ -58,6 +58,11 @@ pub fn doctor(project: &Path, note: Option<String>, settings: Result<Settings>) 
                 let text = "commands may use the network without asking (allow_network)";
                 lines.push((Mark::Note, "network".into(), text.into()));
             }
+            if !s.user.allow_network && !s.user.allow_hosts.is_empty() {
+                let names = s.user.allow_hosts.join(", ");
+                let text = format!("commands may reach {names} without asking (allow_hosts)");
+                lines.push((Mark::Note, "network".into(), text));
+            }
             if let Some(text) = s.ignored_address() {
                 lines.push((Mark::Note, "address".into(), text));
             }

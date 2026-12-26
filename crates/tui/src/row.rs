@@ -49,6 +49,10 @@ pub struct Row {
     pub pet: Option<RunId>,
     /// Columns at the start that are not part of the text when it is copied.
     pub lead: u16,
+    /// In a diff: the line that it shows.
+    pub line: Option<usize>,
+    /// On the pages with changes: what it is about.
+    pub spot: Option<crate::review::Spot>,
 }
 
 impl Row {

@@ -50,6 +50,10 @@ impl App {
             self.wake();
             self.welcome = false;
             self.selection = None;
+            if self.sits() {
+                self.seat_key(key);
+                return self.take_commands();
+            }
             match self.keys.of(&key).cloned() {
                 Some(Does::Key(other)) => self.key(other),
                 Some(Does::Command(name, args)) => self.own_command(&name, &args),
@@ -84,6 +88,10 @@ impl App {
         self.wake();
         if self.desk.open {
             self.desk.view.paste(text);
+        } else if self.sits() {
+            self.seat_paste(text);
+        } else if self.page.is_some() && self.asks.is_empty() && self.field_paste(text) {
+            // It belongs to a comment or a search.
         } else if self.on_connect() && self.asks.is_empty() && self.confirm.is_none() {
             self.connect_paste(text);
         } else if self.on_shelf() && self.asks.is_empty() && self.confirm.is_none() {
@@ -725,6 +733,9 @@ impl App {
         }) = self.page
         {
             return self.choose_files(code);
+        }
+        if self.reading_key(code, ctrl) {
+            return;
         }
         let room = (self.hits.text.height as usize).saturating_sub(2).max(1);
         let bottom = usize::MAX / 2;
@@ -1919,7 +1930,7 @@ impl App {
             self.connect_mouse(m);
             return self.take_commands();
         }
-        if self.on_picture(&m) {
+        if self.sits() || self.on_picture(&m) {
             return self.take_commands();
         }
         match m.kind {

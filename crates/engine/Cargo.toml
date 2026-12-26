@@ -27,3 +27,4 @@ tokio-util.workspace = true
 rw-layers.workspace = true
 rw-mcp = { path = "../mcp" }
 tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

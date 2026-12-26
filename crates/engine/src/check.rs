@@ -22,10 +22,13 @@ pub struct Checked {
 impl Engine {
     /// A new layer on top of the files at `step`.
     pub async fn open_layer(&self, step: StepId) -> anyhow::Result<LayerId> {
-        let (layer, parents) = {
-            let mut session = lock(&self.session);
-            (session.take_layer()?, session.tree.layers(step))
-        };
+        let parents = lock(&self.session).tree.layers(step);
+        self.open_on(parents).await
+    }
+
+    /// The same on any committed layers, root first.
+    pub async fn open_on(&self, parents: Vec<LayerId>) -> anyhow::Result<LayerId> {
+        let layer = lock(&self.session).take_layer()?;
         let opened = self.files.begin(layer, &parents).await;
         opened.context("cannot open a layer for this step")?;
         Ok(layer)
@@ -46,10 +49,12 @@ impl Engine {
     ) -> anyhow::Result<Checked> {
         let layer = self.open_layer(step).await?;
         self.share_programs(step, layer);
+        let hosts = self.reachable();
         let cx = Cx {
             files: &*self.files,
             limits: &self.opts.limits,
             layer,
+            hosts: &hosts,
             cancel,
         };
         let timeout = self.opts.check_timeout_secs;

@@ -2,10 +2,11 @@
 
 use anyhow::Result;
 use async_trait::async_trait;
-use rw_core::LayerId;
-use rw_engine::{Place, Program, Programs};
-use rw_layers::{Job, Layers, Net};
-use std::sync::Arc;
+use rw_core::{Change, LayerId, Screen, Site};
+use rw_engine::{Place, Program, Programs, Terminal};
+use rw_layers::{Job, Layers, Net, Term};
+use std::{path::PathBuf, sync::Arc};
+use tokio::sync::watch;
 
 pub struct Kept {
     pub layers: Layers,
@@ -19,6 +20,8 @@ struct Room {
 }
 
 struct Running(Job);
+
+struct Seat(Term);
 
 #[async_trait]
 impl Programs for Kept {
@@ -46,6 +49,16 @@ impl Place for Room {
     ) -> Result<Option<Arc<dyn Program>>> {
         let job = self.layers.job(&self.net, at, now, command).await?;
         Ok(job.map(|j| Arc::new(Running(j)) as _))
+    }
+
+    async fn terminal(
+        &self,
+        chain: &[LayerId],
+        command: &str,
+        hosts: &[Site],
+    ) -> Result<Arc<dyn Terminal>> {
+        let term = self.layers.term(Some(&self.net), chain, command, hosts);
+        Ok(Arc::new(Seat(term.await?)))
     }
 
     async fn open(&self, port: u16) -> Result<(u16, Box<dyn Send + Sync>)> {
@@ -76,5 +89,36 @@ impl Program for Running {
     }
     async fn stop(&self) {
         self.0.stop().await;
+    }
+}
+
+#[async_trait]
+impl Terminal for Seat {
+    fn screen(&self) -> Screen {
+        self.0.screen()
+    }
+    fn changes(&self) -> watch::Receiver<u64> {
+        self.0.changes()
+    }
+    fn send(&self, keys: &str) -> Result<()> {
+        self.0.send(keys)
+    }
+    fn resize(&self, rows: u16, columns: u16) -> Result<()> {
+        self.0.resize(rows, columns)
+    }
+    fn refused(&self) -> Option<String> {
+        self.0.refused()
+    }
+    fn why(&self) -> String {
+        self.0.why()
+    }
+    async fn ended(&self) {
+        self.0.ended().await;
+    }
+    async fn end(&self) {
+        self.0.end().await;
+    }
+    async fn keep(&self, layer: LayerId) -> Result<Option<(Vec<Change>, Vec<PathBuf>)>> {
+        self.0.keep(layer).await
     }
 }

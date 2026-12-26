@@ -11,7 +11,11 @@ use serde_json::Value;
 use std::path::PathBuf;
 use tokio::sync::mpsc;
 mod commits;
+mod screen;
+mod sites;
 pub use commits::*;
+pub use screen::*;
+pub use sites::*;
 pub use tokio_util::sync::CancellationToken;
 
 pub type StepId = u32;
@@ -289,6 +293,18 @@ pub trait Files: Send + Sync {
         out: mpsc::Sender<(Stream, String)>,
         cancel: CancellationToken,
     ) -> anyhow::Result<ExecResult>;
+    /// Like `exec` without network, but programs that use the proxy in their variables reach `hosts` over HTTP and HTTPS.
+    /// The output names others that they asked for.
+    async fn exec_reaching(
+        &self,
+        _layer: LayerId,
+        _cmd: Exec,
+        _hosts: &[Site],
+        _out: mpsc::Sender<(Stream, String)>,
+        _cancel: CancellationToken,
+    ) -> anyhow::Result<ExecResult> {
+        anyhow::bail!("commands cannot have only a part of the network here")
+    }
     /// Reads as seen from `layer`, open or committed. None when missing.
     async fn read(&self, layer: LayerId, path: &str) -> anyhow::Result<Option<Vec<u8>>>;
     /// Write a whole file into the open `layer`, creating folders.
@@ -676,6 +692,11 @@ pub enum Event {
     Jobs {
         list: Vec<JobInfo>,
     },
+    /// What a program shows that the user has open since `TakeJob`. Sent whenever it changes.
+    Screen {
+        id: u32,
+        screen: Screen,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -845,6 +866,22 @@ pub enum Command {
     OpenJob {
         id: u32,
     },
+    /// The user works the terminal of this program from now on, in a window of that size, and the agent does not.
+    /// Answered with `Screen`, again and again until it is handed back or ends.
+    TakeJob {
+        id: u32,
+        rows: u16,
+        columns: u16,
+    },
+    /// What the user types there, as a terminal sends it.
+    TypeJob {
+        id: u32,
+        keys: String,
+    },
+    /// The agent goes on with it.
+    HandBackJob {
+        id: u32,
+    },
     Quit,
 }
 
@@ -939,6 +976,9 @@ pub struct JobInfo {
     pub last: String,
     /// Why it is over.
     pub ended: Option<String>,
+    /// It runs in a terminal and takes keys.
+    #[serde(default)]
+    pub terminal: bool,
 }
 
 /// One answer to a `Question`.

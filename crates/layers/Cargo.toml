@@ -20,3 +20,5 @@ tempfile.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 xattr.workspace = true
+# Reads what a program draws in its terminal. Small, with releases in 2026, and only `vte` comes with it.
+vt100 = "0.18"

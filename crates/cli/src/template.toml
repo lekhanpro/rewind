@@ -19,6 +19,9 @@
 
 # Let commands use the network without asking first.
 #allow_network = false
+# Hosts that commands always reach, over HTTP and HTTPS and nothing else. You are asked for others. `*.` stands for
+# everything below a name. Whoever can reach a host can also send it something, so name only those you trust with that.
+#allow_hosts = ["registry.npmjs.org", "index.crates.io", "static.crates.io", "pypi.org", "files.pythonhosted.org"]
 
 # Keys, private keys and passwords that stand in files and output are replaced with words such as HIDDEN_password_1a2b...
 # before they go to the provider. Where the model uses such a word in a file or a command, the real value takes its place.

@@ -129,6 +129,8 @@ struct Now {
     /// Opened for the browser: its port, the one here, and what keeps it open.
     open: Vec<(u16, u16, Box<dyn Send + Sync>)>,
     ports: Vec<u16>,
+    /// It has listened somewhere, even if it is just being ended and does not any more.
+    listened: bool,
     /// How much of the output the model has seen.
     seen: u64,
     /// Why it is over.
@@ -156,7 +158,9 @@ impl Job {
 
     async fn look_for_ports(&self) -> Vec<u16> {
         let ports = self.program().ports().await;
-        lock(&self.now).ports = ports.clone();
+        let mut now = lock(&self.now);
+        now.ports = ports.clone();
+        now.listened |= !ports.is_empty();
         ports
     }
 
@@ -412,6 +416,7 @@ impl Engine {
                 born,
                 open: vec![],
                 ports: vec![],
+                listened: false,
                 seen: 0,
                 ended: None,
                 told: false,
@@ -451,7 +456,7 @@ impl Engine {
     /// The same program on the files at the committed layer `at`. The caller holds the gate.
     async fn start_again(self: &Arc<Self>, group: &Group, job: &Arc<Job>, at: Option<LayerId>) {
         job.program().stop().await;
-        let listened = !lock(&job.now).ports.is_empty();
+        let listened = lock(&job.now).listened;
         let place = group.place.get().context("it has no network");
         let started = match place {
             Ok(place) => place.start(at, None, &job.command).await,

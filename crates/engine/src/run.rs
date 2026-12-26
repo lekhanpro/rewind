@@ -2,7 +2,7 @@
 //! several runs from the same step.
 
 use crate::agents::Brief;
-use crate::answers::Said;
+use crate::answers::{self, Said};
 use crate::check::Checked;
 use crate::compact::{self, Note, Part};
 use crate::guests::Seat;
@@ -629,6 +629,7 @@ impl Run {
                     Message::User { text } => Some(text.clone()),
                     _ => None,
                 });
+                let said = said.chain(answers::answered(&messages));
                 let changed = s.changes.iter().map(|c| c.path.display().to_string());
                 Part {
                     step: s.id,
@@ -829,11 +830,14 @@ impl Run {
         let opts = &engine.opts;
         // With other files to read, this one is among them.
         let alone = agents.as_deref().filter(|_| engine.own.is_none());
-        let mut system = context::system_prompt(&opts.project, alone, &opts.extra_instructions);
+        let asks = self.may_ask();
+        let mut system =
+            context::system_prompt(&opts.project, alone, &opts.extra_instructions, asks);
         self.tools = tools::specs_with(&opts.limits);
         if opts.limits.helpers == 0 {
             self.tools.retain(|t| t.name != "task");
         }
+        self.offer_ask();
         self.plan = self.agent.is_none() && {
             // The latest thing the user said, as they typed it.
             let session = lock(&engine.session);
@@ -850,8 +854,9 @@ impl Run {
             system.push_str(&agent.about);
         }
         if self.plan {
-            self.tools
-                .retain(|t| tools::only_looks(&t.name) || ["task", "skill"].contains(&&*t.name));
+            self.tools.retain(|t| {
+                tools::only_looks(&t.name) || ["task", "skill", answers::TOOL].contains(&&*t.name)
+            });
             system.push_str(context::PLAN_MODE);
         } else if self.agent.as_ref().is_some_and(|a| a.looks) {
             // What tools from outside do cannot be told, so an explorer does not get them.
@@ -1358,6 +1363,7 @@ impl Run {
         match call.name.as_str() {
             "skill" => return self.skill(tools::args(call, truncated)?).await,
             "remember" => return self.remember(&tools::args(call, truncated)?).await,
+            answers::TOOL => return self.ask_user(call, truncated).await,
             programs::TOOL => {
                 let args = tools::args(call, truncated)?;
                 return self.job(layer, call, args, *touched).await;
@@ -1476,6 +1482,7 @@ impl Run {
         let built_in = ["skill", "remember"].contains(&name) && self.ext.is_some()
             || name == rw_flow::TOOL && self.engine.opts.workflows.is_some()
             || name == programs::TOOL && self.programs.is_some()
+            || name == answers::TOOL && self.may_ask()
             || tools::specs().iter().any(|t| t.name == name);
         if self.tools.iter().any(|t| t.name == name) {
             let extra = self.engine.opts.extra_tools.clone();

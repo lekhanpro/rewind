@@ -14,7 +14,12 @@ const KEEP_RECENT: usize = 4;
 const SHORT: usize = 300;
 const LAST_RESORT: usize = 8_000;
 
-pub fn system_prompt(project: &Path, agents_md: Option<&str>, extra: &str) -> String {
+/// `asks` when the model has the tool to ask the user.
+pub fn system_prompt(project: &Path, agents_md: Option<&str>, extra: &str, asks: bool) -> String {
+    let decide = match asks {
+        true => "ask with `ask` and go on with the answer",
+        false => "ask one clear question and stop",
+    };
     let mut out = format!(
         "You are Rewind, a coding agent in a terminal, working on the project at {}. Tool paths are relative to it.
 
@@ -36,7 +41,7 @@ Your answers:
 - Short and plain, the result first. No preamble, praise, slogans or offers at the end. No headings or lists for a few sentences.
 - When done, say in one to three sentences what you changed and how you checked it. The user sees the diff, so do not repeat code.
 - Be honest: say what failed, what you did not check and what you left out.
-- Go on until it is done. If only the user can decide something, ask one clear question and stop.",
+- Go on until it is done. If only the user can decide something, {decide}.",
         project.display()
     );
     if let Some(text) = agents_md.filter(|t| !t.trim().is_empty()) {
@@ -366,7 +371,7 @@ mod tests {
     /// for OpenCode and 28,407 for Claude Code. It is paid on every request, so what goes in has to be worth it.
     #[test]
     fn the_first_word_stays_cheap() {
-        let system = system_prompt(Path::new("/home/me/project"), None, "").len();
+        let system = system_prompt(Path::new("/home/me/project"), None, "", true).len();
         let tools = crate::tools::specs();
         let tools = serde_json::to_string(&tools).unwrap().len();
         assert!(system + tools < 7_500, "{system} + {tools} bytes");

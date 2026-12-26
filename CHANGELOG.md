@@ -2,6 +2,10 @@
 
 Notable changes for people who use Rewind. Versions follow [Semantic Versioning](https://semver.org); before 1.0 a new minor version may change settings and commands.
 
+## Unreleased
+
+- The agent can ask you a question with a few answers to choose from, or your own words, and goes on in the same turn.
+
 ## 0.1.0 (2026-12-26)
 
 The first version.

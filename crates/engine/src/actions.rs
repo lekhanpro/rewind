@@ -195,7 +195,12 @@ impl Engine {
         let fixed = *lock(&self.fixed);
         let (system, specs) = fixed.unwrap_or_else(|| {
             let opts = &self.opts;
-            let system = context::system_prompt(&opts.project, None, &opts.extra_instructions);
+            let system = context::system_prompt(
+                &opts.project,
+                None,
+                &opts.extra_instructions,
+                opts.interactive,
+            );
             let mut specs = tools::specs_with(&opts.limits);
             specs.extend(opts.extra_tools.iter().flat_map(|t| t.specs()));
             (context::estimate(system.len()), context::specs_size(&specs))

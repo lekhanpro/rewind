@@ -274,6 +274,31 @@ fn a_question_with_choices_is_answered_by_mark_and_enter() {
 }
 
 #[test]
+fn what_was_answered_stays_in_view() {
+    let mut tree = worked();
+    let call = ToolCall {
+        id: "q".into(),
+        name: "ask".into(),
+        args: json!({"question": "Which database?", "choices": ["Postgres", "SQLite"]}),
+    };
+    let answer = Message::Tool {
+        call_id: call.id.clone(),
+        output: "The user chose: SQLite".into(),
+        ok: true,
+    };
+    let said = Message::Assistant {
+        text: String::new(),
+        calls: vec![call],
+        opaque: None,
+    };
+    tree.steps
+        .push(step(3, Some(2), StepKind::Model, vec![said, answer], &[]));
+    let ui = Ui::new(tree);
+    ui.sees("Asked Which database?");
+    ui.sees("The user chose: SQLite");
+}
+
+#[test]
 fn what_a_command_asks_can_be_answered_soon() {
     let mut ui = Ui::new(worked());
     ui.send(Event::Applied {

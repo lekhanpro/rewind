@@ -116,6 +116,7 @@ fn of_call(call: &ToolCall) -> String {
         "glob" => format!("Find {}", arg(&["pattern"])),
         "todo" => "Update the list".into(),
         "task" => format!("Ask an agent: {}", arg(&["title", "description"])),
+        "ask" => format!("Ask you: {}", arg(&["question"])),
         "fetch" => format!("Fetch {}", arg(&["url"])),
         other => format!("Call {other}"),
     };

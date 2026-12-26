@@ -594,9 +594,13 @@ fn the_slider_shows_the_one_in_the_middle_large() {
     let first = look(&mut p, &mut term);
     let (left, middle) = (some(&first, 0..250), some(&first, 300..700));
     assert!(
-        middle > 20_000 && left > 1_000 && left < middle / 2,
+        middle > 30_000 && left > 2_000 && left < middle / 2,
         "{left} {middle}"
     );
+    // In a large window it stays a companion, with its neighbours whole beside it.
+    assert_eq!(Parade::rows((200, 50), Some(CELL)), 19);
+    assert_eq!(Parade::rows((60, 50), Some(CELL)), 11);
+    assert_eq!(Parade::rows((200, 50), None), 11);
     // Nothing is sent again while nothing changes.
     assert!(p.image(area, CELL, [16; 3]).is_empty());
     p.go(1, false);

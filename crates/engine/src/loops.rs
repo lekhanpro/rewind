@@ -1,9 +1,8 @@
 //! `/loop`: the same prompt again and again while the session is open. A round begins at its time or, when something is
 //! still going on, once that is over. So rounds never overlap, neither with each other nor with what the user does.
 
-use crate::moments::Typed;
 use crate::text::one_line;
-use crate::{Engine, Prompt, lock};
+use crate::{Engine, Prompt, Typed, lock};
 use anyhow::ensure;
 use rw_core::*;
 use std::collections::VecDeque;
@@ -271,7 +270,8 @@ impl Engine {
         let own = own.filter(|(name, _)| self.own_action(name, "").is_some());
         let prompt = Prompt {
             typed: own.map(|(name, args)| Typed { name, args }),
-            made_from: Some((title, text.clone())),
+            made_from: None,
+            title: Some(title),
             text,
         };
         let at = at.unwrap_or(*lock(&self.last));

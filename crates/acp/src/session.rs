@@ -735,7 +735,14 @@ impl Session {
                 run,
                 question,
                 detail,
-            } => self.ask(*id, *run, question, detail).await,
+                more,
+            } => {
+                let all = match more.is_empty() {
+                    true => detail.clone(),
+                    false => format!("{detail}\n\n{more}"),
+                };
+                self.ask(*id, *run, question, &all).await
+            }
             Event::Question {
                 id,
                 run,

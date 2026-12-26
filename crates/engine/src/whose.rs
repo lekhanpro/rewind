@@ -189,6 +189,7 @@ impl Engine {
             run,
             question,
             detail,
+            more: String::new(),
         });
         let yes = tokio::select! {
             _ = self.stop.cancelled() => return,

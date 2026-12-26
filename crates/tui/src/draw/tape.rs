@@ -322,9 +322,10 @@ fn mark(ok: bool, t: &Theme) -> (&'static str, &'static str, Color) {
 
 /// What the user asked at this step, or the command that ran as a step of theirs.
 fn asked(step: &Step) -> Option<(&'static str, String)> {
-    let Some(Message::User { text }) = step.messages.first() else {
-        return None;
-    };
+    let text = step.asked()?;
+    if !by_user(text) {
+        return Some(("", step.title.clone()));
+    }
     let begin = |s: &str| one_line(&visible_name(&s.chars().take(300).collect::<String>()));
     Some(match text.strip_prefix(super::talk::SHELL_SAID) {
         Some(rest) => ("! ", begin(rest.split("\n\n").next().unwrap_or(rest))),

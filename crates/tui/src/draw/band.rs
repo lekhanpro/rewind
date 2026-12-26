@@ -1,10 +1,10 @@
 //! The bottom of the screen: what is happening, the composer or a question in its place, the lists that open over it,
 //! and the line of facts.
 
-use super::{BOLD, clock, fill, money, put, put_right, put_row, rect, shimmer, short, talk, wipe};
+use super::{BOLD, clock, fill, money, number, put, put_right, put_row, rect, shimmer, talk, wipe};
 use crate::{
     app::{ASK_ARMS, App, At, Confirm, Page, Question, SILENT, Tone, ms},
-    clean::{char_width, fit, fit_end, fit_path, one_line, visible_name, width},
+    clean::{char_width, fit, fit_end, fit_path, fit_words, one_line, visible_name, whole, width},
     editor::Vim,
     popup::Kind,
     row::{Row, spans, styled, wrap},
@@ -30,6 +30,8 @@ pub struct Band {
     /// Columns before the mark: none at the edge of the screen, one in a band that floats.
     pub inset: u16,
     more: bool,
+    /// How far the details of a question can be scrolled.
+    last: usize,
 }
 
 impl Band {
@@ -37,7 +39,7 @@ impl Band {
         let pad = (screen >= 20) as u16;
         let w = w as usize;
         if let Some(q) = app.asks.front() {
-            let (rows, more) = question(app, q, w, (screen / 2).max(6) as usize);
+            let (rows, more, last) = question(app, q, w, (screen / 2).max(6) as usize);
             return Band {
                 rows,
                 cursor: None,
@@ -45,6 +47,7 @@ impl Band {
                 under: None,
                 inset: 0,
                 more,
+                last,
             };
         }
         if let Some(c) = &app.confirm {
@@ -55,6 +58,7 @@ impl Band {
                 under: None,
                 inset: 0,
                 more: false,
+                last: 0,
             };
         }
         let t = &app.theme;
@@ -81,6 +85,7 @@ impl Band {
             under,
             inset: 0,
             more: false,
+            last: 0,
         }
     }
 
@@ -93,6 +98,7 @@ impl Band {
         wipe(buf, area);
         fill(buf, area, t.fill);
         app.hits.ask_more = self.more;
+        app.ask_scroll = app.ask_scroll.min(self.last);
         let text = rect(
             area.x + 2 + self.inset,
             area.y,
@@ -278,7 +284,11 @@ fn ask_keys(app: &App) -> Vec<(&'static str, &'static str)> {
     if q.is_some() && app.hits.ask_more {
         return vec![("space", "read on"), ("esc", "no")];
     }
+    let folded = q.is_some_and(|q| !q.unfolded && !q.more.is_empty());
     match q.and_then(|q| q.open.as_ref()) {
+        None if folded && !marked => {
+            vec![choose, ("space", "shows more"), ("esc", "no")]
+        }
         None if marked => vec![choose, ("enter", "answer"), ("esc", "no")],
         None => vec![("↑ ↓", "or a number to choose"), ("esc", "no")],
         Some(o) if o.text.is_some() && !o.choices.is_empty() => {
@@ -298,7 +308,7 @@ fn ask_keys(app: &App) -> Vec<(&'static str, &'static str)> {
 }
 
 /// The answers to choose from, or what is being typed.
-fn answers(app: &App, open: &crate::crew::Open, w: usize, armed: bool) -> Vec<Row> {
+fn answers(app: &App, open: &crate::crew::Open, w: usize, room: usize, armed: bool) -> Vec<Row> {
     let t = &app.theme;
     let (key, word) = if armed {
         (t.hot(), t.text())
@@ -306,24 +316,56 @@ fn answers(app: &App, open: &crate::crew::Open, w: usize, armed: bool) -> Vec<Ro
         (t.faint(), t.faint())
     };
     let mut out = vec![];
-    for (n, c) in open.choices.iter().enumerate().take(9) {
-        let mark = match open.several {
-            true if open.picked.contains(&n) => "● ",
-            true => "○ ",
-            false => "",
+    let list: Vec<_> = open.choices.iter().take(9).collect();
+    let label = |c: &Choice| match open.several {
+        true => format!("○ {}", visible_name(&c.label)),
+        false => visible_name(&c.label),
+    };
+    // What they mean stands in a column of its own, and whole when there is room for all of it.
+    let told = list.iter().filter(|c| !c.about.trim().is_empty());
+    let col = told.map(|c| width(&label(c))).max().unwrap_or(0);
+    let col = col.min(w * 2 / 5);
+    let beside = w.saturating_sub(col + 6);
+    let abouts = list.iter().map(|c| {
+        wrap(
+            &styled(c.about.trim(), t.faint()),
+            beside,
+            "",
+            "",
+            t.faint(),
+        )
+    });
+    let mut abouts: Vec<Vec<Row>> = abouts.collect();
+    let high: usize = abouts.iter().map(|a| a.len().max(1)).sum();
+    if high + open.typed as usize > room {
+        for (a, c) in abouts.iter_mut().zip(&list) {
+            *a = vec![Row::text(fit(c.about.trim(), beside), t.faint())];
+        }
+    }
+    for (n, (c, about)) in list.into_iter().zip(abouts).enumerate() {
+        let mut label = label(c);
+        if open.picked.contains(&n) {
+            label = label.replacen('○', "●", 1);
+        }
+        // Without a word about it the label may use the whole line.
+        let most = match c.about.trim().is_empty() {
+            true => w.saturating_sub(4),
+            false => col,
         };
-        let label = fit(
-            &format!("{mark}{}", visible_name(&c.label)),
-            w.saturating_sub(4),
-        );
-        let about = fit(&c.about, w.saturating_sub(width(&label) + 6));
+        let label = fit(&label, most);
         let on = app.mark == Some(n) && open.text.is_none();
-        let row = Row::new(vec![
+        let gap = " ".repeat((col + 2).saturating_sub(width(&label)));
+        let mut row = Row::new(vec![
             Span::styled(format!("{}  ", n + 1), key),
             Span::styled(label, if on { t.strong() } else { word }),
-            Span::styled(format!("  {about}"), t.faint()),
         ]);
+        let mut rest = about.into_iter();
+        if let Some(first) = rest.next().filter(|_| !c.about.trim().is_empty()) {
+            row.spans.push(Span::raw(gap));
+            row.spans.extend(first.spans);
+        }
         out.push(if on { row.mark('▸', t.hot()) } else { row });
+        out.extend(rest.map(|r| r.indent(col as u16 + 5)));
     }
     match (&open.text, open.choices.is_empty()) {
         (None, false) if open.typed => {
@@ -349,7 +391,7 @@ fn answers(app: &App, open: &crate::crew::Open, w: usize, armed: bool) -> Vec<Ro
 }
 
 /// The question, its details as far as they fit, and whether there is more of them below.
-fn question(app: &App, q: &Question, w: usize, most: usize) -> (Vec<Row>, bool) {
+fn question(app: &App, q: &Question, w: usize, most: usize) -> (Vec<Row>, bool, usize) {
     let t = &app.theme;
     let armed = q.shown.is_some_and(|s| app.now >= s + ASK_ARMS);
     let run = app.runs.get(&q.run);
@@ -366,14 +408,20 @@ fn question(app: &App, q: &Question, w: usize, most: usize) -> (Vec<Row>, bool) 
         "",
         t.strong(),
     );
-    let detail: Vec<Row> = q
-        .detail
+    let text = match q.unfolded {
+        true => format!("{}\n\n{}", q.detail, q.more),
+        false => q.detail.clone(),
+    };
+    let detail: Vec<Row> = text
         .split('\n')
-        .filter(|_| !q.detail.trim().is_empty())
+        .filter(|_| !text.trim().is_empty())
         .flat_map(|l| wrap(&styled(l, t.dim()), w, "", "", t.dim()))
         .collect();
     let given = match &q.open {
-        Some(open) => answers(app, open, w, armed),
+        Some(open) => {
+            let room = most.saturating_sub(out.len() + detail.len() + 1);
+            answers(app, open, w, room, armed)
+        }
         None => {
             // Both ways to agree stand together, and the last answer is always the no.
             let list: Vec<String> = ["Yes".to_string()]
@@ -386,13 +434,20 @@ fn question(app: &App, q: &Question, w: usize, most: usize) -> (Vec<Row>, bool) 
     };
     let kept = kept(app, w);
     let room = most
-        .saturating_sub(out.len() + 1 + given.len() + kept.len())
+        .saturating_sub(out.len() + 1 + given.len() + kept.len() + q.unfolded as usize)
         .max(2);
-    let from = app.ask_scroll.min(detail.len().saturating_sub(room));
+    let last = detail.len().saturating_sub(room);
+    let from = app.ask_scroll.min(last);
     let left = detail.len().saturating_sub(from + room);
     out.extend(detail.into_iter().skip(from).take(room));
+    if q.unfolded {
+        // Nobody has to read this, so the answers stay. The line stays as well, or they would move at the end.
+        let s = if left == 1 { "" } else { "s" };
+        let how = format!("{left} more line{s}, space reads on");
+        out.push(Row::text(if left > 0 { &how } else { "" }, t.faint()));
+    }
     out.push(Row::default());
-    if left > 0 {
+    if left > 0 && !q.unfolded {
         let s = if left == 1 { "" } else { "s" };
         out.push(Row::text(
             format!("{left} more line{s} to read before you can agree"),
@@ -402,7 +457,7 @@ fn question(app: &App, q: &Question, w: usize, most: usize) -> (Vec<Row>, bool) 
         out.extend(given);
     }
     out.extend(kept);
-    (out, left > 0)
+    (out, left > 0 && !q.unfolded, last)
 }
 
 /// A yes that holds for longer, and how long.
@@ -535,7 +590,7 @@ pub fn page_keys(app: &App, buf: &mut Buffer, area: Rect, below: usize) {
             buf,
             area,
             area.y,
-            &format!("read on, {below} more line{s}"),
+            &format!("read on, {} more line{s}", number(below as u64)),
             app.theme.faint(),
         );
         put(
@@ -775,7 +830,7 @@ fn status_line(app: &App, buf: &mut Buffer, area: Rect) -> Option<Rect> {
         format!("{crowd}  {}", clock(since))
     };
     if tokens > 0 {
-        tail += &format!("  {} tokens", short(tokens));
+        tail += &format!("  {} tokens", number(tokens));
     }
     let waits = |r: &crate::app::Run| r.active() && r.wait.is_some();
     let waits = match race {
@@ -810,7 +865,7 @@ fn status_line(app: &App, buf: &mut Buffer, area: Rect) -> Option<Rect> {
     }
     let used = width(&tail) + stop.len() + if crew.is_empty() { 0 } else { crew.len() + 2 };
     let room = (area.width as usize).saturating_sub(used);
-    let row = shimmer(app, &fit(&phrase, room.max(8)));
+    let row = shimmer(app, &fit_words(&phrase, room.max(8)));
     let mut x = area.x;
     for s in &row.spans {
         x = put(buf, area, x, area.y, &s.content, s.style);
@@ -949,7 +1004,7 @@ pub fn footer(app: &App, buf: &mut Buffer, area: Rect) {
             buf,
             area,
             area.y,
-            &fit(text, room),
+            &whole(text, room).map_or_else(|| fit(text, room), str::to_string),
             mix(t.ground, color, shown),
         )
     } else {
@@ -1100,7 +1155,8 @@ pub fn popup(app: &mut App, buf: &mut Buffer, band: Rect, all: Rect, beside: u16
     }
     // The themes have a last line about where the marked one comes from.
     let credit = match p.kind {
-        Kind::Theme if room >= 11 => 3,
+        // Two lines for it, or the end of the longest would be missing.
+        Kind::Theme if room >= 9 => 3,
         Kind::Theme if room >= 8 => 2,
         _ => 0,
     };
@@ -1172,7 +1228,7 @@ pub fn popup(app: &mut App, buf: &mut Buffer, band: Rect, all: Rect, beside: u16
     }
     if credit > 0 && p.list.len() > rows {
         let text = format!("{} more", p.list.len() - rows);
-        let edge = 2 + 2 * glass as u16;
+        let edge = 2 + 3 * glass as u16;
         let line = rect(area.x, area.bottom(), w.saturating_sub(edge), 1);
         put_right(buf, line, line.y, &text, t.faint());
     }
@@ -1195,6 +1251,18 @@ pub fn popup(app: &mut App, buf: &mut Buffer, band: Rect, all: Rect, beside: u16
         for (i, r) in rows.iter().take(credit - 1).enumerate() {
             put_row(buf, line, line, line.y + i as u16, r);
         }
+        if let Some(next) = rows.get(credit - 1) {
+            let y = line.y + credit as u16 - 2;
+            let text = format!("{} {}", rows[credit - 2].plain(), next.plain());
+            put(
+                buf,
+                line,
+                line.x,
+                y,
+                &fit(&text, line.width as usize),
+                t.faint(),
+            );
+        }
     }
     app.hits.popup = area;
     let inset = home as u16 + glass as u16;
@@ -1210,6 +1278,9 @@ pub fn popup(app: &mut App, buf: &mut Buffer, band: Rect, all: Rect, beside: u16
         let what = match p.kind {
             Kind::Find if typed.trim().is_empty() => "Type a word to look for".into(),
             _ if asking => "Asking what there is".into(),
+            Kind::Fallback | Kind::Helpers if typed.trim().is_empty() => {
+                "There is no other model yet. /connect adds some".into()
+            }
             _ => format!("Nothing found for {}", one_line(&typed)),
         };
         let what = &what;

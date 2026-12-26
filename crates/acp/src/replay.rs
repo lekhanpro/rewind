@@ -30,22 +30,20 @@ pub async fn replay(
             match message {
                 Message::User { text } => {
                     // A skill or a command is kept with everything it stands for, and its title is what was typed.
-                    let typed = step.title.starts_with('/') && !text.trim_start().starts_with('/');
-                    let text = if typed {
-                        step.title.clone()
-                    } else {
-                        crate::prompt::as_typed(text)
+                    let old = step.title.starts_with('/') && !text.trim_start().starts_with('/');
+                    let text = match &step.typed {
+                        Some(typed) => typed.clone(),
+                        None if old => step.title.clone(),
+                        None => crate::prompt::as_typed(text),
                     };
                     // The pictures follow.
                     if text.is_empty() {
                         continue;
                     }
                     // What the engine and hooks tell the model is kept as a message, too.
-                    let own = ["[Not from the user: ", "[Added by a hook]", "[Rewind: "];
-                    let by_user = !own.iter().any(|o| text.starts_with(o));
                     chunk(
                         out,
-                        if by_user {
+                        if rw_core::by_user(&text) {
                             "user_message_chunk"
                         } else {
                             "agent_message_chunk"

@@ -135,6 +135,9 @@ pub struct Question {
     pub run: RunId,
     pub text: String,
     pub detail: String,
+    /// What can be read besides, and whether the user asked for it.
+    pub more: String,
+    pub unfolded: bool,
     pub shown: Option<Duration>,
     /// It wants one of several answers, or words, instead of yes or no.
     pub open: Option<crate::crew::Open>,
@@ -1378,17 +1381,19 @@ impl App {
                 run,
                 question,
                 detail,
+                more,
             } => {
+                let seen = |text: &str| {
+                    let lines = text.trim_end().split('\n').map(visible_name);
+                    lines.collect::<Vec<_>>().join("\n")
+                };
                 self.asks.push_back(Question {
                     id,
                     run,
                     text: visible_name(question.trim()),
-                    detail: detail
-                        .trim_end()
-                        .split('\n')
-                        .map(visible_name)
-                        .collect::<Vec<_>>()
-                        .join("\n"),
+                    detail: seen(&detail),
+                    more: seen(&more),
+                    unfolded: false,
                     shown: None,
                     open: None,
                     always: None,
@@ -1468,7 +1473,7 @@ impl App {
                 self.refresh_popup();
             }
             Event::ModelChanged { model, effort } => {
-                self.model = one_line(&model);
+                let old = std::mem::replace(&mut self.model, one_line(&model));
                 self.effort = effort.map(|e| one_line(&e));
                 if let Some(m) = self.wants_model.take() {
                     self.beside = self
@@ -1483,7 +1488,12 @@ impl App {
                     .effort
                     .as_ref()
                     .map_or(String::new(), |e| format!(", {e} effort"));
-                self.say(format!("New work uses {}{how}", self.model), Tone::Good);
+                // The name stands beside it, so with the same model only the rest is news.
+                let news = match &self.effort {
+                    Some(e) if old == self.model => format!("New work gets {e} effort"),
+                    _ => format!("New work uses {}{how}", self.model),
+                };
+                self.say(news, Tone::Good);
             }
             Event::Todos { run, items } => {
                 if let Some(r) = self.runs.get_mut(&run) {
@@ -1669,6 +1679,8 @@ impl App {
                         .map(visible_name)
                         .collect::<Vec<_>>()
                         .join("\n"),
+                    more: String::new(),
+                    unfolded: false,
                     shown: None,
                     open: Some(open),
                     always: None,
@@ -1762,10 +1774,8 @@ impl App {
             .iter()
             .filter(|s| s.kind == StepKind::User && s.layer.is_none())
         {
-            for m in &s.messages {
-                if let Message::User { text } = m {
-                    self.editor.remember_prompt(text);
-                }
+            if let Some(text) = s.asked().filter(|t| rw_core::by_user(t)) {
+                self.editor.remember_prompt(text);
             }
         }
         for i in 0..self.tree.steps.len() {
@@ -1959,6 +1969,11 @@ impl App {
         self.forget_silent();
         if run.is_none() {
             self.checking = None;
+            if self.wants_model.take().is_some() {
+                // Everything stays as it was, so a word is enough. The long story is for a program that cannot start.
+                let first = text.lines().next().unwrap_or_default();
+                return self.say(format!("{first} /connect shows who has models"), Tone::Bad);
+            }
         }
         if let Some(Page::Review { error, sent, .. }) = &mut self.page
             && run.is_none()
@@ -2871,6 +2886,7 @@ mod tests {
             usage: Usage::default(),
             at: 0,
             took_ms: 0,
+            typed: None,
         };
         let tree = Tree {
             steps: vec![

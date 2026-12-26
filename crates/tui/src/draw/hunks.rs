@@ -157,11 +157,11 @@ fn a_small_change_stays_small() {
         .iter()
         .map(|l| {
             if l.mark == Mark::Gap {
-                "...".into()
+                "…".into()
             } else {
                 l.text.clone()
             }
         })
         .collect();
-    assert_eq!(said, ["b", "c", "d", "...", "f", "g", "h"]);
+    assert_eq!(said, ["b", "c", "d", "…", "f", "g", "h"]);
 }

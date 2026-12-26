@@ -283,6 +283,7 @@ impl Crew {
                 run,
                 question,
                 detail,
+                ..
             } => self.say(at, *run, |agent| Event::Question {
                 id: OURS + *id as u64,
                 agent,

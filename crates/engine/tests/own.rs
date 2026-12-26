@@ -104,6 +104,8 @@ async fn files_reach_the_model() {
     ui.ended().await;
     let step = &ui.tree.steps[ui.tree.steps.len() - 2];
     assert_eq!(step.title, "/ship the moon");
+    assert_eq!(step.typed.as_deref(), Some("/ship the moon"));
+    assert_eq!(step.asked(), Some("/ship the moon"));
     assert_eq!(
         step.messages,
         [Message::User {

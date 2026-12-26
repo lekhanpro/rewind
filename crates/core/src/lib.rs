@@ -143,6 +143,46 @@ pub struct Step {
     /// Milliseconds since the Unix epoch.
     pub at: u64,
     pub took_ms: u64,
+    /// The line that the user typed, when the first message was made from it, as with a command of their own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub typed: Option<String>,
+}
+
+/// A number for people: "840", "18,200", "1.2M".
+pub fn number(n: u64) -> String {
+    if n >= 1_000_000 {
+        return format!("{:.1}M", n as f64 / 1e6);
+    }
+    match n / 1000 {
+        0 => n.to_string(),
+        high => format!("{high},{:03}", n % 1000),
+    }
+}
+
+/// How long something takes: "42s", "2m 05s", "1h 03m".
+pub fn clock(secs: u64) -> String {
+    match secs {
+        0..60 => format!("{secs}s"),
+        60..3600 => format!("{}m {:02}s", secs / 60, secs % 60),
+        _ => format!("{}h {:02}m", secs / 3600, secs / 60 % 60),
+    }
+}
+
+/// The engine and hooks speak to the model in messages of the user, too.
+pub fn by_user(text: &str) -> bool {
+    let others = ["[Not from the user: ", "[Added by a hook]", "[Rewind: "];
+    !others.iter().any(|o| text.starts_with(o))
+}
+
+impl Step {
+    /// What the user typed: the line itself, or the message that came of it.
+    pub fn asked(&self) -> Option<&str> {
+        match (&self.typed, self.messages.first()?) {
+            (Some(line), Message::User { .. }) => Some(line),
+            (None, Message::User { text }) => Some(text),
+            _ => None,
+        }
+    }
 }
 
 /// The whole tree. Steps are never removed, so ids index straight into `steps`.
@@ -433,6 +473,9 @@ pub enum Event {
         run: RunId,
         question: String,
         detail: String,
+        /// The rest, for whoever wants to know it all before the answer.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        more: String,
     },
     /// Every lane has finished. `winner` is the last step of the best passing lane, if any passed.
     RaceEnded {

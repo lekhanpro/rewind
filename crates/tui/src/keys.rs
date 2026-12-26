@@ -6,7 +6,7 @@ use crate::{
         ASK_ARMS, ASK_QUIET, App, Armed, At, Confirm, Effect, Page, Ruling, Selection, Tone, ms,
     },
     bind::Does,
-    clean::one_line,
+    clean::{fit, one_line},
     draw::contains,
     editor::Vim,
     popup::Kind,
@@ -28,8 +28,7 @@ const DOUBLE: Duration = ms(400);
 
 /// What the engine said to send the model back to work, and not the user.
 fn sent_on(step: &Step) -> bool {
-    let first = step.messages.first();
-    matches!(first, Some(Message::User { text }) if text.starts_with("[Rewind: goal, ") || text.starts_with("[Rewind: a program "))
+    step.asked().is_some_and(|t| !rw_core::by_user(t))
 }
 
 /// What a key means to a question.
@@ -522,6 +521,7 @@ impl App {
         let more = self.hits.ask_more;
         match code {
             KeyCode::Char(' ') if more && !busy => self.ask_scroll += 4,
+            KeyCode::Char(' ') if !busy && self.unfold() => {}
             KeyCode::Char(c) if plain => {
                 let digit = c
                     .to_digit(10)
@@ -549,6 +549,7 @@ impl App {
                 self.editor.backspace();
             }
             KeyCode::PageUp => self.ask_scroll = self.ask_scroll.saturating_sub(4),
+            KeyCode::PageDown if !more && self.unfold() => {}
             KeyCode::PageDown if more => self.ask_scroll += 4,
             KeyCode::Enter if !armed => (self.mark, self.digit) = (None, None),
             _ if !armed => {}
@@ -575,6 +576,17 @@ impl App {
             _ => {}
         }
         Meant::Nothing
+    }
+
+    /// Shows what else there is to know about the question, a few lines at a time. False when there is nothing.
+    fn unfold(&mut self) -> bool {
+        let Some(q) = self.asks.front_mut().filter(|q| !q.more.is_empty()) else {
+            return false;
+        };
+        if std::mem::replace(&mut q.unfolded, true) {
+            self.ask_scroll += 4;
+        }
+        true
     }
 
     fn question_key(&mut self, code: KeyCode, plain: bool) {
@@ -1452,7 +1464,7 @@ impl App {
             }
             "rename" => match self.host.as_ref().map(|h| h.rename(args)) {
                 Some(Ok(name)) => self.say(
-                    format!("This session is called \"{}\" now", one_line(&name)),
+                    format!("Now called \"{}\"", fit(&one_line(&name), 30)),
                     Tone::Good,
                 ),
                 Some(Err(e)) => self.say(one_line(&e), Tone::Bad),
@@ -1797,10 +1809,8 @@ impl App {
             return self.say("There is nothing to undo", Tone::Plain);
         };
         let s = &self.tree.steps[id as usize];
-        let text = match s.messages.first() {
-            Some(Message::User { text }) if s.layer.is_none() => text.clone(),
-            _ => String::new(),
-        };
+        let text = s.asked().filter(|_| s.layer.is_none());
+        let text = text.unwrap_or_default().to_string();
         self.travel = Some(self.at);
         self.select(At::Step(parent));
         self.end_travel(true);
@@ -1821,26 +1831,26 @@ impl App {
             .iter()
             .filter(|s| s.kind == StepKind::Model)
             .count();
-        let short = crate::draw::short;
+        let number = rw_core::number;
         let mut out = format!(
-            "{replies} {} on all branches together\n{} tokens sent, {} of them from the cache\n{} tokens received",
-            if replies == 1 { "reply" } else { "replies" },
-            short(used.input),
-            short(used.cached),
-            short(used.output),
+            "Replies   {}, on all branches together\nSent      {} tokens, {} of them from the cache\nReceived  {} tokens",
+            number(replies as u64),
+            number(used.input),
+            number(used.cached),
+            number(used.output),
         );
         match self.asides.0 {
             0 => {}
-            1 => out += "\nOne side question is counted in",
-            n => out += &format!("\n{n} side questions are counted in"),
+            1 => out += "\nAside     1 side question, counted in",
+            n => out += &format!("\nAside     {n} side questions, counted in"),
         }
         if self.spent.0 > 0.0 {
-            out += &format!("\nAbout {}", crate::draw::money(self.spent.0));
+            out += &format!("\nPrice     about {}", crate::draw::money(self.spent.0));
             if !self.spent.1 {
                 out += ", without the replies whose price is not known";
             }
         } else if replies + self.asides.0 > 0 {
-            out += "\nThe price of this model is not known";
+            out += "\nPrice     not known for this model";
         }
         out
     }

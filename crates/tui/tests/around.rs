@@ -66,6 +66,7 @@ fn step(id: StepId, kind: StepKind, message: Option<Message>) -> Step {
         usage: Usage::default(),
         at: 0,
         took_ms: 0,
+        typed: None,
     }
 }
 
@@ -155,7 +156,7 @@ impl Ui {
 fn the_open_session_gets_a_name() {
     let mut ui = Ui::new(said());
     assert!(ui.say("/rename The new parser").is_empty());
-    ui.sees("This session is called \"The new parser\" now");
+    ui.sees("Now called \"The new parser\"");
     ui.say("/rename bad");
     ui.sees("The disk is full");
     // The name can still be written when the command was picked from the list.
@@ -304,9 +305,9 @@ fn a_side_question_has_a_page_of_its_own() {
     ui.lacks("8123");
     assert_eq!(ui.app.tree.steps.len(), 3);
     ui.say("/cost");
-    ui.sees("One side question is counted in");
-    ui.sees("2.0k tokens sent");
-    ui.sees("About $3.00");
+    ui.sees("1 side question, counted in");
+    ui.sees("Sent      2,000 tokens");
+    ui.sees("about $3.00");
     ui.key(KeyCode::Esc);
 
     // Going away before the end stops it, and the next one can be typed right away.

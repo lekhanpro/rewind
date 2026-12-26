@@ -41,6 +41,7 @@ fn step(
         usage: Usage::default(),
         at: 0,
         took_ms: 0,
+        typed: None,
     }
 }
 
@@ -295,7 +296,117 @@ fn what_was_answered_stays_in_view() {
         .push(step(3, Some(2), StepKind::Model, vec![said, answer], &[]));
     let ui = Ui::new(tree);
     ui.sees("Asked Which database?");
-    ui.sees("The user chose: SQLite");
+    ui.sees("You chose SQLite");
+}
+
+#[test]
+fn a_command_of_ones_own_shows_what_was_typed() {
+    let mut tree = root();
+    let text = "Look over the prices of eggs.\n\nSay what you found.".to_string();
+    let mut asked = step(
+        1,
+        Some(0),
+        StepKind::User,
+        vec![Message::User { text }],
+        &[],
+    );
+    asked.typed = Some("/prices eggs".into());
+    tree.steps.push(asked);
+    let mut ui = Ui::new(tree);
+    ui.sees("/prices eggs");
+    ui.lacks("Say what you found.");
+    ui.press(KeyCode::Char('o'), CTRL);
+    ui.sees("/prices eggs");
+    ui.sees("Say what you found.");
+    ui.press(KeyCode::Char('o'), CTRL);
+    ui.say("/undo");
+    assert_eq!(ui.app.editor.text(), "/prices eggs");
+}
+
+#[test]
+fn what_the_engine_tells_the_model_is_no_prompt() {
+    let mut tree = worked();
+    let text = "[Rewind: goal, round 2 of 10]\nYou stopped too early.".to_string();
+    let round = vec![Message::User { text }];
+    let mut round = step(3, Some(2), StepKind::User, round, &[]);
+    round.title = "Goal, round 2 of 10".into();
+    tree.steps.push(round);
+    let mut ui = Ui::new(tree);
+    ui.sees("  Goal, round 2 of 10");
+    ui.lacks("▸ Goal, round 2");
+    ui.lacks("You stopped too early.");
+    ui.press(KeyCode::Char('o'), CTRL);
+    ui.sees("You stopped too early.");
+}
+
+#[test]
+fn what_the_user_stopped_did_not_fail() {
+    let mut tree = worked();
+    let call = ToolCall {
+        id: "s".into(),
+        name: "bash".into(),
+        args: json!({"command": "sleep 9"}),
+    };
+    let stopped = Message::Tool {
+        call_id: call.id.clone(),
+        output: "halfway\n[cancelled by user]".into(),
+        ok: false,
+    };
+    let said = Message::Assistant {
+        text: String::new(),
+        calls: vec![call],
+        opaque: None,
+    };
+    tree.steps
+        .push(step(3, Some(2), StepKind::Model, vec![said, stopped], &[]));
+    let ui = Ui::new(tree);
+    ui.sees("Ran sleep 9  stopped");
+    ui.sees("halfway");
+    ui.lacks("failed");
+    ui.lacks("cancelled");
+}
+
+#[test]
+fn a_question_can_be_answered_before_all_of_it_is_read() {
+    let mut ui = Ui::new(worked());
+    ui.start(7, 2, None, 0);
+    let more: Vec<String> = (1..=30).map(|n| format!("Detail {n}")).collect();
+    ui.send(Event::Ask {
+        id: 1,
+        run: 7,
+        question: "Let Fake work in this project?".into(),
+        detail: "It starts   fake --acp".into(),
+        more: more.join("\n"),
+    });
+    (0..30).for_each(|_| ui.frame());
+    ui.sees("It starts   fake --acp");
+    ui.sees("space shows more");
+    ui.lacks("Detail 1");
+    ui.key(KeyCode::Char(' '));
+    ui.sees("Detail 1");
+    ui.sees("space reads on");
+    // The answers stay in their place while it is read, and the end is the end.
+    ui.sees("2  No");
+    (0..20).for_each(|_| drop(ui.key(KeyCode::Char(' '))));
+    ui.sees("Detail 30");
+    ui.key(KeyCode::PageUp);
+    ui.lacks("Detail 30");
+    assert!(matches!(
+        &ui.answer('1')[..],
+        [Command::Answer { id: 1, yes: true }]
+    ));
+}
+
+#[test]
+fn a_model_that_is_not_there_leaves_everything_as_it_was() {
+    let mut ui = Ui::new(worked());
+    ui.say("/model x/y");
+    ui.send(Event::Error {
+        run: None,
+        text: "Unknown provider \"x\" in \"x/y\".\nA long story".into(),
+    });
+    ui.sees("Unknown provider \"x\" in \"x/y\". /connect shows who has models");
+    ui.lacks("A long story");
 }
 
 fn goal(round: u32) -> Event {
@@ -417,6 +528,7 @@ fn always_is_an_answer_of_its_own() {
         run: 7,
         question: "Allow it?".into(),
         detail: String::new(),
+        more: String::new(),
     });
     ui.send(Event::MayAlways {
         id: 1,
@@ -436,6 +548,7 @@ fn always_is_an_answer_of_its_own() {
         run: 7,
         question: "Allow it?".into(),
         detail: String::new(),
+        more: String::new(),
     });
     ui.send(Event::MayAlways {
         id: 2,
@@ -1149,4 +1262,51 @@ fn the_user_is_called_when_they_look_elsewhere_or_always() {
         let calls = calls.filter(|e| matches!(e, Effect::Attention(_))).count();
         assert_eq!(calls, if called { 2 } else { 0 }, "{notify:?} {focused}");
     }
+}
+
+/// Where a line of the conversation stands.
+fn row_of(ui: &Ui, text: &str) -> usize {
+    let screen = ui.screen();
+    let at = screen.lines().position(|l| l.contains(text));
+    at.unwrap_or_else(|| panic!("{text:?} is not in\n{screen}"))
+}
+
+#[test]
+fn what_folds_at_the_end_does_not_pull_the_text_back_down() {
+    let mut tree = worked();
+    let lines: Vec<String> = (1..=40).map(|n| format!("Line {n}.\n\n")).collect();
+    let said = Message::Assistant {
+        text: lines.concat(),
+        calls: vec![],
+        opaque: None,
+    };
+    tree.steps
+        .push(step(3, Some(2), StepKind::Model, vec![said], &[]));
+    let mut ui = Ui::new(tree);
+    ui.start(7, 3, None, 0);
+    ui.state(7, RunState::Working);
+    let call = ToolCall {
+        id: "a".into(),
+        name: "bash".into(),
+        args: json!({"command": "make"}),
+    };
+    ui.send(Event::ToolStarted { run: 7, call });
+    let text = "one\ntwo\nthree\n".to_string();
+    ui.send(Event::ToolOutput {
+        run: 7,
+        call_id: "a".into(),
+        text,
+    });
+    ui.rest();
+    ui.sees("three");
+    let before = row_of(&ui, "Line 40.");
+    ui.send(Event::ToolEnded {
+        run: 7,
+        call_id: "a".into(),
+        ok: true,
+        output: "one\ntwo\nthree\n".into(),
+    });
+    ui.rest();
+    ui.sees("Ran make  3 lines");
+    assert_eq!(row_of(&ui, "Line 40."), before);
 }

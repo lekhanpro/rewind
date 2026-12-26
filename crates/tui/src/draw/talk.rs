@@ -1,7 +1,7 @@
 //! The conversation: one block per message or tool call, each laid out once and kept, so a long session costs no
 //! more than a short one.
 
-use super::{hunks, race, short, verbs};
+use super::{hunks, number, race, verbs};
 use crate::{
     app::{App, At, Extra, LiveTool, Run},
     clean::{clean, fit, fit_end, one_line, visible_name, width},
@@ -48,6 +48,8 @@ pub struct Talk {
     height: usize,
     pub live: usize,
     still: bool,
+    /// The first row in view when it was last at the end.
+    first: usize,
 }
 
 struct Block {
@@ -68,6 +70,7 @@ impl Talk {
         self.top = None;
         self.glide = 0.0;
         self.still = true;
+        self.first = 0;
     }
     pub fn away(&self) -> bool {
         self.top.is_some()
@@ -117,6 +120,19 @@ impl Talk {
         self.top = (top < self.bottom()).then_some(top);
         self.glide = 0.0;
     }
+    /// How many empty rows to put at the end, so that the text above does not come back down when a little of it has
+    /// folded, or a line below has gone. The next lines take their place.
+    pub fn slack(&mut self, height: usize, live: usize) -> usize {
+        const MOST: usize = 6;
+        let bottom = (self.total + live).saturating_sub(height);
+        let gap = self.first.saturating_sub(bottom);
+        if self.top.is_some() || gap > MOST {
+            self.first = bottom;
+            return 0;
+        }
+        self.first = self.first.max(bottom);
+        gap
+    }
     /// The first row to show, for a view of this height.
     pub fn view(&mut self, height: usize, live: usize, still: bool) -> usize {
         let before = self.bottom();
@@ -165,6 +181,8 @@ enum Item<'a> {
     Said(StepId),
     Shell(StepId),
     Text(StepId, usize),
+    /// What the engine or a hook told the model.
+    Added(StepId, usize),
     Attached(StepId, usize),
     Quiet(Vec<(StepId, &'a ToolCall)>),
     Tool(StepId, usize, usize),
@@ -181,6 +199,7 @@ pub fn lay_out(app: &mut App, w: usize) {
     }
     if app.talk.stamp.1 != w || app.talk.cache.len() > 6000 {
         app.talk.cache.clear();
+        app.talk.first = 0;
     }
     // The first whole block in view stays where it is, whatever grows above it.
     let anchor = app.talk.top.and_then(|t| {
@@ -201,7 +220,9 @@ pub fn lay_out(app: &mut App, w: usize) {
             continue;
         }
         let loud = matches!(&item, Item::Extra(i) if matches!(app.extras[*i].1, Extra::Error(_)));
-        let now_tight = rows.len() == 1 && !loud && !matches!(item, Item::Said(_) | Item::Text(..));
+        let now_tight = rows.len() == 1
+            && !loud
+            && !matches!(item, Item::Said(_) | Item::Added(..) | Item::Text(..));
         // Lines about what was done stand together; everything else gets air.
         let gap = !blocks.is_empty() && !(tight && now_tight);
         at += gap as usize;
@@ -243,6 +264,7 @@ fn step_of(app: &App, item: &Item) -> StepId {
         Item::Said(s)
         | Item::Shell(s)
         | Item::Text(s, _)
+        | Item::Added(s, _)
         | Item::Attached(s, _)
         | Item::Tool(s, ..)
         | Item::Loose(s) => *s,
@@ -273,6 +295,10 @@ fn items(app: &App) -> Vec<Item<'_>> {
             match m {
                 Message::Files { .. } => out.push(Item::Attached(id, mi)),
                 Message::User { .. } if step.layer.is_some() => out.push(Item::Shell(id)),
+                // Hooks and the engine speak in between, and that is no prompt.
+                Message::User { text } if mi > 0 || !by_user(text) => {
+                    out.push(Item::Added(id, mi));
+                }
                 Message::User { .. } => out.push(Item::Said(id)),
                 Message::Assistant { text, calls, .. } => {
                     if !text.trim().is_empty() {
@@ -367,6 +393,7 @@ fn identity(app: &App, item: &Item) -> (u64, u64, Option<StepId>) {
     let (id, state, wants) = match item {
         Item::Said(s) => (key((1, s)), 0, None),
         Item::Text(s, m) => (key((2, s, m)), 0, None),
+        Item::Added(s, m) => (key((10, s, m)), 0, None),
         Item::Attached(s, m) => (key((9, s, m)), 0, None),
         Item::Quiet(l) => (key((3, l[0].0, &l[0].1.id)), key(l.len()), None),
         Item::Tool(s, m, c) => {
@@ -397,13 +424,23 @@ fn rows(app: &App, item: &Item, toggle: u64, w: usize) -> Vec<Row> {
     let mut out = match item {
         Item::Said(s) => match app.tree.steps[*s as usize].messages.first() {
             Some(Message::User { text }) => {
-                let mut rows = said(&clean(text), w, t);
-                let at = app.tree.steps[*s as usize].at;
+                let step = &app.tree.steps[*s as usize];
+                let typed = step.typed.as_ref();
+                let mut rows = said(&clean(typed.unwrap_or(text)), w, t);
+                let at = step.at;
                 if let Some(first) = rows.first_mut().filter(|_| at > 0 && w >= TIMED) {
                     first.right = Some((time_of(at), t.faint()));
                 }
                 if let Some(last) = fold(&mut rows, open, t) {
                     rows[last].act = Some(Act::Toggle(toggle));
+                }
+                if typed.is_some() {
+                    // What the command stands for. The model got only that.
+                    if open {
+                        rows.push(Row::default());
+                        rows.extend(wrap_plain(clean(text).trim_end(), w, t.dim()));
+                    }
+                    rows[0].act = Some(Act::Toggle(toggle));
                 }
                 rows
             }
@@ -411,6 +448,10 @@ fn rows(app: &App, item: &Item, toggle: u64, w: usize) -> Vec<Row> {
         },
         Item::Text(s, m) => match &app.tree.steps[*s as usize].messages[*m] {
             Message::Assistant { text, .. } => md::render(&clean(text), w, t),
+            _ => vec![],
+        },
+        Item::Added(s, m) => match &app.tree.steps[*s as usize].messages[*m] {
+            Message::User { text } => added(&app.tree.steps[*s as usize], *m, text, open, w, t),
             _ => vec![],
         },
         Item::Attached(s, m) => match &app.tree.steps[*s as usize].messages[*m] {
@@ -442,6 +483,23 @@ fn rows(app: &App, item: &Item, toggle: u64, w: usize) -> Vec<Row> {
     out
 }
 
+/// What the engine or a hook told the model, in a few words. All of it when it is opened.
+fn added(step: &Step, m: usize, text: &str, open: bool, w: usize, t: &Theme) -> Vec<Row> {
+    let text = clean(text);
+    let (first, rest) = text.split_once('\n').unwrap_or((&text, ""));
+    let name = match first.trim_matches(['[', ']']) {
+        // The title of a step is about its first message.
+        _ if m == 0 && !step.title.starts_with('[') => &step.title,
+        name => name.trim_start_matches("Rewind: "),
+    };
+    let mut out = vec![Row::text(fit(name, w), t.dim())];
+    if open {
+        let rest = wrap_plain(rest.trim(), w.saturating_sub(2), t.faint());
+        out.extend(rest.into_iter().map(|r| r.indent(2)));
+    }
+    out
+}
+
 /// Leaves only the beginning of something long, and says so in the last row, which is returned.
 fn fold(rows: &mut Vec<Row>, open: bool, t: &Theme) -> Option<usize> {
     let cut = rows.len().saturating_sub(SAID_ROWS);
@@ -451,7 +509,7 @@ fn fold(rows: &mut Vec<Row>, open: bool, t: &Theme) -> Option<usize> {
     let what = if open {
         "show less".to_string()
     } else {
-        format!("{cut} more lines")
+        format!("{} more lines", number(cut as u64))
     };
     if !open {
         rows.truncate(SAID_ROWS);
@@ -594,7 +652,7 @@ fn line(verb: &str, what: &str, path: bool, tail: Vec<Span<'static>>, w: usize, 
 
 fn more(n: usize, what: &str, t: &Theme) -> Row {
     let s = if n == 1 { "" } else { "s" };
-    Row::text(format!("{n} more {what}{s}"), t.faint()).indent(2)
+    Row::text(format!("{} more {what}{s}", number(n as u64)), t.faint()).indent(2)
 }
 
 /// The end of an output, `max` rows of it. A short look leaves out empty lines and rulers, which say nothing.
@@ -710,7 +768,7 @@ fn failure(text: &str, w: usize, t: &Theme) -> Vec<Row> {
 fn all_of_it(cut: usize, t: &Theme) -> Row {
     let s = if cut == 1 { "" } else { "s" };
     Row::new(vec![
-        Span::styled(format!("{cut} more line{s}  "), t.faint()),
+        Span::styled(format!("{} more line{s}  ", number(cut as u64)), t.faint()),
         Span::styled("ctrl+o", t.dim()),
     ])
     .indent(2)
@@ -889,6 +947,17 @@ fn tool_rows(
         }
         return out;
     }
+    let halted = verbs::stopped(output).filter(|_| !ok);
+    if let Some(text) = halted {
+        // The user did that, so it is no failure.
+        let tail = vec![Span::styled("  stopped", t.faint())];
+        let mut out = vec![line(did, &what, false, tail, w, t)];
+        if !text.is_empty() {
+            let most = if open { OPEN_ROWS } else { LIVE_ROWS };
+            out.extend(tail_rows(&clean(text), most, w, t.dim(), t));
+        }
+        return out;
+    }
     let mut out = vec![];
     if let Some(cmd) = verbs::command(call) {
         let output = clean(output);
@@ -972,7 +1041,7 @@ fn tool_rows(
                 out.extend(tail_rows(&text, OPEN_ROWS, w, t.dim(), t));
             } else if ok && call.name == "ask" {
                 // What was decided is worth more than that it was asked.
-                out.extend(tail_rows(&text, 3, w, t.dim(), t));
+                out.extend(tail_rows(&verbs::answer(&text), 3, w, t.dim(), t));
             } else if !ok {
                 out.extend(failure(&near(app, &text), w, t));
             }
@@ -984,7 +1053,7 @@ fn tool_rows(
 /// How much a command printed, as nothing of it is shown.
 fn how_much(text: &str, t: &Theme) -> Option<Span<'static>> {
     let n = text.lines().filter(|l| !l.trim().is_empty()).count();
-    (n > 1).then(|| Span::styled(format!("  {n} lines"), t.faint()))
+    (n > 1).then(|| Span::styled(format!("  {} lines", number(n as u64)), t.faint()))
 }
 
 /// What a person needs of a message that was written for the model: its first sentence.
@@ -1104,7 +1173,7 @@ fn extra_rows(app: &App, e: &Extra, open: bool, w: usize) -> Vec<Row> {
             let mut body: Vec<Row> = text
                 .trim_end()
                 .lines()
-                .flat_map(|l| wrap(&styled(l, t.dim()), w, "", "", t.dim()))
+                .flat_map(|l| wrap(&super::page::coded(l, t.dim(), t), w, "", "", t.dim()))
                 .collect();
             let cut = body
                 .len()
@@ -1193,8 +1262,8 @@ fn extra_rows(app: &App, e: &Extra, open: bool, w: usize) -> Vec<Row> {
         Extra::Compacted { before, after } => {
             let line = format!(
                 "What came before is summarised for the model, {} tokens became {}. The tape still has all of it.",
-                short(*before),
-                short(*after)
+                number(*before),
+                number(*after)
             );
             wrap_plain(&line, w, t.dim())
         }
@@ -1269,7 +1338,11 @@ pub fn live_rows(app: &App, w: usize) -> Vec<Row> {
             .char_indices()
             .nth(r.shown as usize)
             .map_or(r.text.len(), |(i, _)| i);
-        let mut rows = md::render(&r.text[..end], w, t);
+        // When it stopped, whatever is there is all there is.
+        let mut rows = match r.active() {
+            true => md::render(&md::settled(&r.text[..end]), w, t),
+            false => md::render(&r.text[..end], w, t),
+        };
         if r.shown < r.chars as f32 && !app.reduced {
             fade_end(&mut rows, t);
         }
@@ -1281,7 +1354,9 @@ pub fn live_rows(app: &App, w: usize) -> Vec<Row> {
         return out;
     }
     let mut tight = false;
-    for tool in &r.tools {
+    // The list stands above the composer, and an update of it leaves nothing in the conversation either.
+    let said = |tool: &&LiveTool| tool.call.name != "todo" || tool.ended == Some(false);
+    for tool in r.tools.iter().filter(said) {
         let waits = r.state == RunState::Waiting && tool.ended.is_none();
         let rows = live_tool(app, tool, waits, w);
         let now = rows.len() == 1;

@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     app::{App, Tone},
-    clean::{fit, fit_path, width},
+    clean::{fit, fit_path, whole, width},
     popup::Kind,
     row::Row,
     theme::{Mode, Theme, mix},
@@ -308,6 +308,8 @@ fn under(app: &App, w: usize, t: &Theme) -> Row {
         .effort
         .as_ref()
         .map_or(String::new(), |e| format!(" {e}"));
+    let gap = if app.beside.is_empty() { "" } else { "  " };
+    let mut model = format!("{}{effort}{gap}{}", app.model, app.beside);
     let mut said: Vec<(String, Style)> = vec![];
     if let Some((text, tone, _)) = &app.notice {
         let color = match tone {
@@ -315,7 +317,14 @@ fn under(app: &App, w: usize, t: &Theme) -> Row {
             Tone::Good => t.hot(),
             Tone::Bad => Style::new().fg(t.gone),
         };
-        said.push((fit(text, w.saturating_sub(width(mode) + 2)), color));
+        // The longest wording beside the model. Something that cannot be shortened has the line for itself.
+        let room = w.saturating_sub(width(mode) + 4);
+        let beside = room.saturating_sub(width(&model));
+        let short = whole(text, beside).or_else(|| {
+            model.clear();
+            whole(text, room)
+        });
+        said.push((short.map_or_else(|| fit(text, room), str::to_string), color));
     } else if app.editor.raw().starts_with('!') {
         said.push(("enter runs it as a step of yours".into(), t.faint()));
     } else if app.editor.raw().starts_with("# ") {
@@ -342,8 +351,6 @@ fn under(app: &App, w: usize, t: &Theme) -> Row {
         }
     }
     let least = said.iter().map(|s| width(&s.0)).sum::<usize>();
-    let gap = if app.beside.is_empty() { "" } else { "  " };
-    let model = format!("{}{effort}{gap}{}", app.model, app.beside);
     let model = fit(&model, w.saturating_sub(width(mode) + 4 + least));
     let mut used = width(mode) + 2 + width(&model);
     let mut spans = vec![

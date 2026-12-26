@@ -4,7 +4,7 @@
 use crate::run::Run;
 use crate::text::{cut_middle, one_line, plain};
 use crate::tools::{CANCELLED, Cx};
-use crate::{Engine, Later, lock};
+use crate::{Engine, Later, Typed, lock};
 use anyhow::{Context, ensure};
 use rw_core::*;
 use rw_ext::{Moment, Prompt, Session, Verdict, allows};
@@ -23,13 +23,6 @@ pub struct Greeting {
     pub context: String,
     /// One of them wants the first run to end.
     pub stop: Option<String>,
-}
-
-/// A skill or command from a file that the user has started. Its text is made when the run has begun, as somebody may
-/// have to be asked first.
-pub struct Typed {
-    pub name: String,
-    pub args: String,
 }
 
 impl Engine {
@@ -211,8 +204,9 @@ impl Run {
         let text = crate::own::for_agent(prompt, text?);
         let engine = self.engine.clone();
         let files = engine.attach(self.tip, &text, &args).await;
-        let title = one_line(&format!("/{name} {args}"), 60);
-        self.tip = engine.add_titled(self.tip, title, text.clone(), files, self.id)?;
+        let line = Typed { name, args }.line();
+        let title = one_line(&line, 60);
+        self.tip = engine.add_said(self.tip, title, text.clone(), files, self.id, Some(line))?;
         self.from = self.tip;
         self.prompt = Some(text);
         Ok(())
@@ -245,6 +239,8 @@ impl Run {
             limits,
             layer,
             cancel: &self.cancel,
+            // These lines have no network, not even to single hosts.
+            hosts: &[],
         };
         let mut out = vec![];
         for line in lines {

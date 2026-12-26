@@ -250,8 +250,37 @@ pub fn wants(call: &ToolCall) -> &'static str {
         "workflow" => "Wants to run the workflow",
         "remember" => "Wants to remember",
         "job" => "Wants to keep running",
+        "ask" => "Asks",
         _ => "Wants to use",
     }
+}
+
+/// What came of a question, in words for the one who answered it. The model reads the same as said by the user.
+pub fn answer(text: &str) -> String {
+    let line = |l: &str| {
+        for (old, new) in [
+            ("The user chose: ", "You chose "),
+            ("The user wrote: ", "You wrote "),
+        ] {
+            if let Some(what) = l.strip_prefix(old) {
+                return format!("{new}{what}");
+            }
+        }
+        match l.starts_with("The user gave no answer.") {
+            true => "You gave no answer, so it does what seems best".into(),
+            false => l.into(),
+        }
+    };
+    text.lines().map(line).collect::<Vec<_>>().join("\n")
+}
+
+/// What a call had said until the user stopped it. None when it ended by itself.
+pub fn stopped(output: &str) -> Option<&str> {
+    let end = output.trim_end();
+    let end = end
+        .strip_suffix("[cancelled by user]")
+        .or_else(|| end.strip_suffix("cancelled by user"))?;
+    (end.is_empty() || end.ends_with('\n')).then(|| end.trim_end())
 }
 
 /// A call that was made and did not work.

@@ -601,7 +601,7 @@ async fn todos_actions_and_notices() {
     );
     ui.ended().await;
     for (name, says) in [
-        ("context", "percent"),
+        ("context", "% (estimated)"),
         ("cost", "replies"),
         ("mcp", "No MCP"),
         ("permissions", "Network"),

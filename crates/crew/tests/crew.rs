@@ -726,6 +726,7 @@ fn step(
             usage,
             at: 0,
             took_ms: 0,
+            typed: None,
         },
     }
 }
@@ -876,6 +877,7 @@ fn helpers_ask_get_answers_and_end_with_their_conversation() {
         run: 21,
         question: "Let this command use the network?".into(),
         detail: "curl x".into(),
+        more: String::new(),
     };
     feed(
         &mut crew,

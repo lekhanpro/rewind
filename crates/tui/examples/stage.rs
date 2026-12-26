@@ -79,6 +79,7 @@ fn step(
         },
         at: now_ms(),
         took_ms: 900,
+        typed: None,
     }
 }
 
@@ -351,6 +352,7 @@ async fn engine(
                 question: "Let this command use the network?".into(),
                 detail: "curl -L https://crates.io/api/v1/crates/criterion | jq .crate.max_version"
                     .into(),
+                more: String::new(),
             })
             .await
             .ok()?;

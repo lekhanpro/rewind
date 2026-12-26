@@ -668,7 +668,8 @@ impl Engine {
                 news.join("\n")
             );
             let prompt = Prompt {
-                made_from: Some((format!("News of {}", names.replace('`', "")), String::new())),
+                made_from: None,
+                title: Some(format!("News of {}", names.replace('`', ""))),
                 text,
                 typed: None,
             };

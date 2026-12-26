@@ -157,15 +157,21 @@ async fn a_guest_is_the_main_agent_and_its_work_can_be_rewound() {
         id,
         question,
         detail,
+        more,
         ..
     } = ui.until(|e| matches!(e, Event::Ask { .. })).await
     else {
         unreachable!()
     };
     assert_eq!(question, "Let Fake work in this project?");
+    // What starts, what it can reach and what it cannot, and the rest for whoever wants it.
+    let lines: Vec<&str> = detail.lines().collect();
+    assert!(lines[0].starts_with("It starts "), "{detail}");
+    assert!(lines[1].starts_with("It reaches ") && lines[1].contains("network"));
+    assert!(lines[2].starts_with("It cannot ") && lines[2].contains("/apply"));
     assert!(
-        detail.contains("network") && detail.contains("rewind"),
-        "{detail}"
+        more.contains("network") && more.contains("rewind"),
+        "{more}"
     );
     ui.send(Command::Answer { id, yes: false }).await;
     assert_eq!(ui.ended().await, RunState::Failed);

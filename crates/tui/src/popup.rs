@@ -578,6 +578,11 @@ impl App {
                 filter(query, all.chain(more), 99)
             }
             Kind::Fallback => {
+                // The one at work cannot go on for itself. It may be known without its provider.
+                let ours = |id: &str| {
+                    let id = id.strip_suffix(self.model.as_str());
+                    id.is_some_and(|rest| rest.is_empty() || rest.ends_with('/'))
+                };
                 let now = self.host.as_ref().map_or(vec![], |h| h.fallback());
                 let mut all: Vec<Pick> = now
                     .iter()
@@ -587,7 +592,7 @@ impl App {
                 let models = self.models.iter().flatten();
                 all.extend(
                     models
-                        .filter(|m| !now.contains(&m.id) && m.id != self.model)
+                        .filter(|m| !now.contains(&m.id) && !ours(&m.id))
                         .map(|m| pick(&m.id, &m.about)),
                 );
                 if !now.is_empty() {

@@ -30,6 +30,7 @@ pub struct NewStep {
     pub changes: Vec<Change>,
     pub usage: Usage,
     pub took_ms: u64,
+    pub typed: Option<String>,
 }
 
 impl Session {
@@ -107,6 +108,7 @@ impl Session {
                 usage: Usage::default(),
                 at: now_ms(),
                 took_ms: 0,
+                typed: None,
             })?;
         }
         Ok((session, damage))
@@ -125,6 +127,7 @@ impl Session {
             usage: new.usage,
             at: now_ms(),
             took_ms: new.took_ms,
+            typed: new.typed,
         })
     }
 
@@ -228,6 +231,7 @@ pub fn begin_with(session_file: &Path, talk: &[Said], note: &str) -> anyhow::Res
             usage: Usage::default(),
             at: said.at,
             took_ms: 0,
+            typed: None,
         })?;
     }
     session.close();
@@ -396,6 +400,7 @@ mod tests {
             changes: vec![],
             usage: Usage::default(),
             took_ms: 0,
+            typed: None,
         }
     }
 
@@ -421,6 +426,26 @@ mod tests {
         );
         s.close();
         assert_eq!(Session::open(&path).unwrap().0.tree.steps.len(), 2);
+    }
+
+    #[test]
+    fn the_typed_line_is_kept_and_older_files_have_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.jsonl");
+        let mut s = Session::open(&path).unwrap().0;
+        s.append(step(json!({}))).unwrap();
+        let typed = Some("/prices eggs".to_string());
+        s.append(NewStep {
+            typed: typed.clone(),
+            ..step(json!({}))
+        })
+        .unwrap();
+        s.close();
+        // As before for everything else, so a file goes both ways between versions.
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(text.matches("typed").count(), 1);
+        let steps = Session::open(&path).unwrap().0.tree.steps;
+        assert_eq!((&steps[1].typed, &steps[2].typed), (&None, &typed));
     }
 
     #[test]

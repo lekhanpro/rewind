@@ -36,6 +36,7 @@ impl Rig {
             usage: Usage::default(),
             at: T0,
             took_ms: 0,
+            typed: None,
         };
         let mut rig = Rig {
             tree: Tree { steps: vec![root] },
@@ -96,6 +97,7 @@ impl Rig {
             },
             at: self.now,
             took_ms: 50,
+            typed: None,
         };
         self.tree.steps.push(step.clone());
         self.hear(Core::StepAdded { step });
@@ -458,6 +460,7 @@ fn a_question_about_finished_work_leaves_it_finished() {
         run: 12,
         question: "Claude Code is gone. Go on with session-model?".into(),
         detail: String::new(),
+        more: String::new(),
     });
     r.has(&["orders  Claude Code is gone. Go on with session-model?"]);
     assert_eq!(r.agent("orders").state, State::Asking);

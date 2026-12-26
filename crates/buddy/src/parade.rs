@@ -10,11 +10,22 @@ use std::{collections::HashMap, time::Duration};
 /// How often a trick is shown before the one in the middle takes a rest.
 const TIMES: f64 = 6.0;
 
+/// No companion is higher than this many rows. In a large window it would be a wall and no company.
+const MOST: usize = 18;
+
+/// How large one of its pixels is for the one in the middle: as large as it goes with its neighbours whole beside it.
+fn big(w: usize, h: usize, cell: (u16, u16)) -> usize {
+    let most = MOST * cell.1 as usize / H;
+    (h / H).min(w * 10 / (W * 22)).min(most).max(1)
+}
+
 pub struct Parade {
     list: Vec<Buddy>,
     /// Who is in the middle, counted on without end, so that the row closes to a circle.
     to: i64,
     at: f64,
+    /// Steps a second.
+    speed: f64,
     /// Since when it is there.
     t: f64,
     still: bool,
@@ -40,6 +51,7 @@ impl Parade {
             list: Pet::ALL.into_iter().map(make).collect(),
             to,
             at: to as f64,
+            speed: 0.0,
             t: 0.0,
             still: reduced_motion,
             changed: true,
@@ -74,19 +86,37 @@ impl Parade {
         self.list[i].on_light(light);
         self.to += by;
         if self.still {
-            self.at = self.to as f64;
+            (self.at, self.speed) = (self.to as f64, 0.0);
         }
         self.begin(light);
+    }
+
+    /// How many rows it fills in an area of this size, so that nothing around it stands far away.
+    pub fn rows(area: (u16, u16), cell: Option<(u16, u16)>) -> u16 {
+        let Some(cell) = cell else {
+            return area.1.min((H / 2) as u16);
+        };
+        let (w, h) = (
+            area.0 as usize * cell.0 as usize,
+            area.1 as usize * cell.1 as usize,
+        );
+        // One more for the ground they stand on.
+        let high = (H + 1) * big(w, h, cell);
+        area.1.min(high.div_ceil((cell.1 as usize).max(1)) as u16)
     }
 
     /// True when it looks different now.
     pub fn tick(&mut self, dt: Duration) -> bool {
         let dt = dt.as_secs_f64();
-        let far = self.to as f64 - self.at;
+        let far = self.at - self.to as f64;
         if far != 0.0 {
-            self.at += far * (1.0 - (-dt * 10.0).exp());
-            if (self.to as f64 - self.at).abs() < 0.004 {
-                self.at = self.to as f64;
+            // A spring that never swings past: it sets off softly, also from the middle of the way, and comes to rest.
+            const PULL: f64 = 13.0;
+            let (rest, push) = ((-PULL * dt).exp(), (self.speed + PULL * far) * dt);
+            self.at = self.to as f64 + (far + push) * rest;
+            self.speed = (self.speed - PULL * push) * rest;
+            if (self.to as f64 - self.at).abs() < 0.004 && self.speed.abs() < 0.1 {
+                (self.at, self.speed) = (self.to as f64, 0.0);
             }
             self.changed = true;
         }
@@ -143,8 +173,7 @@ impl Parade {
         let mut colours: Vec<[u8; 3]> = vec![ground];
         let mut known: HashMap<[u8; 3], u8> = HashMap::new();
         let mut px = vec![0u8; w * h];
-        // Whole pixels for the one in the middle, as large as it goes with its neighbours whole beside it.
-        let big = (h / H).min(w * 10 / (W * 22)).max(1) as f64;
+        let big = big(w, h, cell) as f64;
         let mix = |a: f64, b: f64, k: f64| a + (b - a) * k;
         for s in self.seen(2.6) {
             let d = s.off.abs();

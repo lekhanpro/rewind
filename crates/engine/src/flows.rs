@@ -8,7 +8,7 @@ use crate::session::NewStep;
 use crate::text::{cut_middle, one_line};
 use crate::tools::CANCELLED;
 use crate::tools::search::quote_path;
-use crate::{Engine, Prompt, lock};
+use crate::{Engine, Prompt, Typed, lock};
 use anyhow::{Context, anyhow, bail, ensure};
 use async_trait::async_trait;
 use futures::FutureExt;
@@ -163,7 +163,7 @@ impl Engine {
             more.push(action(
                 "workflow",
                 "[name or what to do]",
-                "Have a script direct many agents, or show the workflows there are",
+                "Have a script direct many agents, or list the workflows",
             ));
             more.extend(self.flows.actions());
         }
@@ -171,7 +171,7 @@ impl Engine {
             more.push(action(
                 "guests",
                 "[name|off]",
-                "Show the other agents installed here, such as Claude Code, or let one do the work",
+                "Let another agent do the work, such as Claude Code",
             ));
         }
         for a in more {
@@ -269,11 +269,15 @@ impl Engine {
                     "Use the `workflow` tool for this: read its guide, look at what there is to do, write a script for it and \
                      start it.\n\n{args}"
                 );
-                let made_from = Some((one_line(&format!("/workflow {args}"), 60), args.into()));
+                let made_from = Some(Typed {
+                    name: "workflow".into(),
+                    args: args.into(),
+                });
                 let prompt = Prompt {
                     text,
                     made_from,
                     typed: None,
+                    title: None,
                 };
                 self.begin(jobs, at, prompt, None, VecDeque::new()).await;
             }
@@ -407,6 +411,7 @@ impl Engine {
             run,
             question,
             detail,
+            more: String::new(),
         });
         rx.await.unwrap_or(false)
     }
@@ -963,6 +968,7 @@ impl Run {
             changes,
             usage: Usage::default(),
             took_ms: started.elapsed().as_millis() as u64,
+            typed: None,
         })?;
         self.tell_ended(&mut over.live, &outcome, Some(self.tip), &taken);
         Ok(match outcome.how {
@@ -1234,6 +1240,7 @@ impl Staff {
             changes,
             usage: Usage::default(),
             took_ms: 0,
+            typed: None,
         })?;
         let flow = self.flow.load(Ordering::Relaxed);
         engine.emit(Event::WorkflowAgentRun {

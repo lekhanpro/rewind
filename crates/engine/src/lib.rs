@@ -403,10 +403,26 @@ impl Choice {
 
 struct Prompt {
     text: String,
-    /// The title and what the user typed, when `text` was made from a file.
-    made_from: Option<(String, String)>,
+    /// What the user typed, when `text` was made from a file.
+    made_from: Option<Typed>,
     /// The file that `text` is made from once the run has begun.
-    typed: Option<moments::Typed>,
+    typed: Option<Typed>,
+    /// What the step is called, when not after its text.
+    title: Option<String>,
+}
+
+/// A command with what stands after it.
+pub(crate) struct Typed {
+    pub name: String,
+    pub args: String,
+}
+
+impl Typed {
+    pub fn line(&self) -> String {
+        format!("/{} {}", self.name, self.args.trim())
+            .trim_end()
+            .into()
+    }
 }
 
 impl From<String> for Prompt {
@@ -414,6 +430,7 @@ impl From<String> for Prompt {
         Self {
             text,
             made_from: None,
+            title: None,
             typed: None,
         }
     }
@@ -818,7 +835,7 @@ impl Engine {
                 }
             }
             None => {
-                let by_hand = prompt.made_from.as_ref().map_or(&prompt.text, |m| &m.1);
+                let by_hand = prompt.made_from.as_ref().map_or(&prompt.text, |m| &m.args);
                 let files = self.attach(at, &prompt.text, by_hand).await;
                 let said = |t: &String| !t.trim().is_empty() && !context::is_added(t);
                 hooked = Some(prompt.text.clone()).filter(said);
@@ -955,7 +972,10 @@ impl Engine {
         run: RunId,
     ) -> anyhow::Result<StepId> {
         let Prompt {
-            text, made_from, ..
+            text,
+            made_from,
+            title,
+            ..
         } = prompt;
         {
             let session = lock(&self.session);
@@ -975,8 +995,13 @@ impl Engine {
                 "Say what to plan, such as: /plan add a dark theme"
             );
         }
-        let title = made_from.map_or_else(|| title::of_prompt(&text), |m| m.0);
-        self.add_titled(at, title, text, files, run)
+        let typed = made_from.map(|m| m.line());
+        let title = match &typed {
+            _ if title.is_some() => title.unwrap_or_default(),
+            Some(line) => text::one_line(line, 60),
+            None => title::of_prompt(&text),
+        };
+        self.add_said(at, title, text, files, run, typed)
     }
 
     fn add_message(&self, at: StepId, text: String, run: RunId) -> anyhow::Result<StepId> {
@@ -990,6 +1015,18 @@ impl Engine {
         text: String,
         files: Vec<Media>,
         run: RunId,
+    ) -> anyhow::Result<StepId> {
+        self.add_said(at, title, text, files, run, None)
+    }
+
+    fn add_said(
+        &self,
+        at: StepId,
+        title: String,
+        text: String,
+        files: Vec<Media>,
+        run: RunId,
+        typed: Option<String>,
     ) -> anyhow::Result<StepId> {
         let mut messages = vec![Message::User { text }];
         if !files.is_empty() {
@@ -1005,6 +1042,7 @@ impl Engine {
             changes: vec![],
             usage: Usage::default(),
             took_ms: 0,
+            typed,
         })
     }
 

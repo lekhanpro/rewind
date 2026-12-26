@@ -10,7 +10,6 @@ use crate::goal;
 use crate::guests::Seat;
 use crate::kept;
 use crate::media::{self, Shown};
-use crate::moments::Typed;
 use crate::notes::Key;
 use crate::ondemand;
 use crate::own::from_hook;
@@ -21,7 +20,7 @@ use crate::terminals;
 use crate::text::{cut_middle, one_line};
 use crate::tools::{self, CANCEL_GRACE, CANCELLED, Cx, Progress, Tool, fetch, pump, web};
 use crate::watch::{Chant, Found, Watch};
-use crate::{Engine, ExtraTools, Later, MEET, Sees, context, facts, lock, title};
+use crate::{Engine, ExtraTools, Later, MEET, Sees, Typed, context, facts, lock, title};
 use anyhow::anyhow;
 use futures::FutureExt;
 use rw_core::*;
@@ -482,6 +481,7 @@ impl Run {
             changes: vec![],
             usage: std::mem::take(&mut self.spent),
             took_ms: 0,
+            typed: None,
         });
         match added {
             Ok(id) => self.tip = id,
@@ -661,6 +661,7 @@ impl Run {
             changes,
             usage,
             took_ms: started.elapsed().as_millis() as u64,
+            typed: None,
         })?;
         self.unsaved.clear();
         self.keep_terminals();
@@ -1919,6 +1920,11 @@ impl Run {
 
     /// Puts a yes or no question to the user. None when cancelled while waiting.
     pub async fn ask(&self, question: String, detail: String) -> Option<bool> {
+        self.ask_with(question, detail, String::new()).await
+    }
+
+    /// `more` is there to read, but nobody has to.
+    pub async fn ask_with(&self, question: String, detail: String, more: String) -> Option<bool> {
         let id = self.engine.id();
         let (tx, rx) = oneshot::channel();
         lock(&self.engine.asks).insert(id, tx);
@@ -1928,6 +1934,7 @@ impl Run {
             run: self.id,
             question,
             detail,
+            more,
         });
         let answer = tokio::select! {
             _ = self.cancel.cancelled() => None,
@@ -1951,6 +1958,7 @@ impl Run {
             run: self.id,
             question: question.into(),
             detail,
+            more: String::new(),
         });
         self.engine.emit(Event::MayAlways {
             id,

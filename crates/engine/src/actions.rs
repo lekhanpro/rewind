@@ -1,8 +1,7 @@
 //! What the user can type after a slash, apart from what the interface does itself.
 
-use crate::moments::Typed;
-use crate::text::{one_line, thousands};
-use crate::{Engine, Prompt, context, lock, ondemand, solo, tools};
+use crate::text::thousands;
+use crate::{Engine, Prompt, Typed, context, lock, ondemand, solo, tools};
 use rw_core::*;
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -15,7 +14,7 @@ const BUILT_IN: [(&str, &str, &str); 18] = [
     (
         "goal",
         "[text|check: <command>|off]",
-        "Work until this is reached, or until the command succeeds",
+        "Work until this is reached, or a command succeeds",
     ),
     (
         LOOP,
@@ -45,7 +44,7 @@ const BUILT_IN: [(&str, &str, &str); 18] = [
     (
         crate::part::NAME,
         "[files]",
-        "Copy only these files to your folder, or all but those you changed too",
+        "Copy only these files, or all but those you changed",
     ),
     (
         "jobs",
@@ -187,15 +186,19 @@ impl Engine {
                         text: String::new(),
                         made_from: None,
                         typed: Some(Typed { name, args }),
+                        title: None,
                     };
                     self.begin(jobs, at, prompt, None, VecDeque::new()).await;
                 }
                 Some(Ok(text)) => {
-                    let title = one_line(&format!("/{name} {args}"), 60);
                     let prompt = Prompt {
                         text,
-                        made_from: Some((title, args.into())),
+                        made_from: Some(Typed {
+                            name: name.into(),
+                            args: args.into(),
+                        }),
                         typed: None,
+                        title: None,
                     };
                     self.begin(jobs, at, prompt, None, VecDeque::new()).await;
                 }
@@ -258,13 +261,13 @@ impl Engine {
         };
         let total: usize = rows.iter().map(|r| r.1).sum();
         let mut out = format!(
-            "About {} of {} tokens, {} percent (estimated).\n",
+            "About {} of {} tokens, {}% (estimated).\n",
             thousands(total),
             thousands(limit),
             total * 100 / limit.max(1)
         );
         for (what, n) in rows.iter().filter(|r| r.1 > 0) {
-            out.push_str(&format!("\n{n:>8}  {what}"));
+            out.push_str(&format!("\n{:>8}  {what}", thousands(*n)));
         }
         let compaction = &self.opts.compaction;
         out.push_str(&if compaction.auto {
@@ -272,7 +275,7 @@ impl Engine {
             format!(
                 "\n\nAt about {} tokens old results are shortened, and then older steps are replaced with a summary by \
                  {by}. What you said stays word for word. /compact does it now.",
-                limit / 100 * compaction.at_percent as usize
+                thousands(limit / 100 * compaction.at_percent as usize)
             )
         } else {
             "\n\nNothing is shortened or summarised by itself, as you set it. /compact makes room.".into()
@@ -293,9 +296,9 @@ impl Engine {
             "{replies} {} on all branches together\n\n{:>10}  tokens sent, {} of them from the cache\n{:>10}  \
              tokens received",
             if replies == 1 { "reply" } else { "replies" },
-            all.input,
-            all.cached,
-            all.output
+            thousands(all.input as usize),
+            thousands(all.cached as usize),
+            thousands(all.output as usize)
         )
     }
 

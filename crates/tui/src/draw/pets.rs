@@ -6,7 +6,7 @@ use crate::{
     clean::{fit, width},
 };
 use ratatui::{buffer::Buffer, layout::Rect, style::Color};
-use rw_buddy::Pet;
+use rw_buddy::{Parade, Pet};
 
 pub(crate) fn draw(app: &mut App, buf: &mut Buffer, all: Rect) {
     let t = app.theme;
@@ -17,22 +17,21 @@ pub(crate) fn draw(app: &mut App, buf: &mut Buffer, all: Rect) {
         let x = all.x + (all.width.saturating_sub(width(&text) as u16)) / 2;
         put(buf, all, x, y, &text, style);
     };
-    let foot = rect(all.x + 2, all.bottom() - 1, all.width - 4, 1);
-    let keys: &[(&str, &str)] = &[
-        ("← →", "look around"),
-        ("enter", "take this one"),
-        ("n", "nobody"),
-        ("esc", "back"),
-    ];
-    hints(&t, buf, foot, keys);
+    // From top to bottom: the question, air, the stage, air, its name, what it does, air, the dots. All of it stands
+    // together a little above the middle, and the keys at the end like everywhere.
     let tight = all.height < 22;
+    let (above, below) = if tight { (0, 5) } else { (2, 6) };
+    let room = all.height.saturating_sub(above + below + 1);
+    let high = Parade::rows((all.width, room), app.cell);
+    let whole = above + high + below;
+    let free = all.height.saturating_sub(whole + 1);
+    let y = all.y + (free * 2).div_ceil(5);
+    let stage = rect(all.x, y + above, all.width, high);
+    let name = stage.bottom() + (below - 5);
+    let (says, dots) = (name + 1, name + 3);
     if !tight {
-        middle(buf, all.y + 2, "Who should keep you company?", t.dim());
+        middle(buf, y, "Who should keep you company?", t.dim());
     }
-    // From below: the keys, air, the row of dots, air, what it does, its name.
-    let dots = all.bottom().saturating_sub(if tight { 2 } else { 4 });
-    let says = dots.saturating_sub(2);
-    let name = says.saturating_sub(1);
     let here = app.has_buddy() && app.pet == who;
     let title = format!("{} the {}", who.name(), who.animal());
     middle(buf, name, &title, t.hot().add_modifier(BOLD));
@@ -51,8 +50,14 @@ pub(crate) fn draw(app: &mut App, buf: &mut Buffer, all: Rect) {
         };
         put(buf, all, from + 2 * i as u16, dots, sign, style);
     }
-    let top = all.y + if tight { 0 } else { 4 };
-    let stage = rect(all.x, top, all.width, name.saturating_sub(top + 1));
+    let keys: &[(&str, &str)] = &[
+        ("← →", "look around"),
+        ("enter", "take this one"),
+        ("n", "nobody"),
+        ("esc", "back"),
+    ];
+    let foot = rect(all.x + 2, all.bottom() - 1, all.width - 4, 1);
+    hints(&t, buf, foot, keys);
     app.hits.parade = stage;
     if app.cell.is_some() {
         app.pictures.parade = Some(stage);

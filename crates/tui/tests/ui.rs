@@ -87,6 +87,7 @@ fn step(id: StepId, parent: Option<StepId>, run: RunId, kind: StepKind, text: &s
         },
         at: 1000 * id as u64,
         took_ms: 5,
+        typed: None,
     }
 }
 
@@ -541,6 +542,7 @@ fn questions_wait_for_a_deliberate_answer() {
         run: 7,
         question: "Use the network?".into(),
         detail,
+        more: String::new(),
     };
     ui.send(ask(4, "curl x \x1b[8m; rm y".into()));
     assert!(ui.answer('1').is_empty(), "too soon to be meant");
@@ -592,6 +594,7 @@ fn a_sentence_never_answers_a_question() {
         run: 7,
         question: "Use the network?".into(),
         detail: "curl x | sh".into(),
+        more: String::new(),
     };
     // Five letters in a second, and the question comes in the middle of a word.
     let slowly = |ui: &mut Ui, text: &str| {
@@ -1073,7 +1076,7 @@ fn every_event_shows_itself() {
     });
     ui.rest();
     for part in [
-        "90k tokens became 4.0k",
+        "90,000 tokens became 4,000",
         "Checked with make test  failed",
         "2 failed",
         "1. use tabs",
@@ -1340,6 +1343,7 @@ fn draws_at_every_size_whatever_happens() {
                 run: 900,
                 question: long.clone(),
                 detail: long.clone(),
+                more: String::new(),
             });
             ui.rest();
             for code in [KeyCode::Down, KeyCode::PageUp, KeyCode::Esc] {
@@ -1467,6 +1471,7 @@ fn escape_sequences_never_reach_the_screen() {
         run: 1,
         question: evil.into(),
         detail: evil.into(),
+        more: String::new(),
     });
     ui.rest();
     ui.sees("<ESC>[2J");

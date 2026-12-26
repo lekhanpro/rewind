@@ -58,6 +58,9 @@ pub struct Edit {
 pub struct Bash {
     pub command: String,
     timeout: Option<u64>,
+    /// Names of those that it has to reach, for the user.
+    #[serde(default)]
+    pub hosts: Vec<String>,
     #[serde(default)]
     pub network: bool,
 }
@@ -199,7 +202,13 @@ pub fn specs_with(limits: &Limits) -> Vec<ToolSpec> {
             json!({
                 "command": s("The command."),
                 "timeout": n(&timeout),
-                "network": b("Ask the user for network access. Only when the command cannot work without it."),
+                "hosts": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Hosts on the internet that it has to reach over HTTP or HTTPS, such as \
+                                    registry.npmjs.org. The user is asked for each.",
+                },
+                "network": b("Ask the user for the whole network. Only when `hosts` is not enough, such as for ssh."),
             }),
         ),
         spec(
@@ -266,6 +275,18 @@ pub fn specs_with(limits: &Limits) -> Vec<ToolSpec> {
             json!({"url": s("Full address, beginning with https:// or http://.")}),
         ),
     ]
+}
+
+/// Tells the model which hosts it need not ask for.
+pub fn name_hosts(specs: &mut [ToolSpec], hosts: &[Site]) {
+    let names: Vec<_> = hosts.iter().take(40).map(Site::to_string).collect();
+    if let Some(bash) = specs
+        .iter_mut()
+        .find(|s| s.name == "bash" && !names.is_empty())
+    {
+        let text = format!(" It always reaches these hosts: {}.", names.join(", "));
+        bash.description.push_str(&text);
+    }
 }
 
 /// Whether it leaves everything as it is, so that plan mode and explorers have it.
@@ -430,6 +451,8 @@ pub struct Cx<'a> {
     pub files: &'a dyn Files,
     pub limits: &'a Limits,
     pub layer: LayerId,
+    /// What commands without network reach all the same.
+    pub hosts: &'a [Site],
     pub cancel: &'a CancellationToken,
 }
 
@@ -447,7 +470,13 @@ impl Cx<'_> {
             timeout_secs,
             network,
         };
-        let run = self.files.exec(self.layer, cmd, tx, self.cancel.clone());
+        let (files, layer, stop) = (self.files, self.layer, self.cancel.clone());
+        let run = async {
+            match network || self.hosts.is_empty() {
+                true => files.exec(layer, cmd, tx, stop).await,
+                false => files.exec_reaching(layer, cmd, self.hosts, tx, stop).await,
+            }
+        };
         let run = async {
             tokio::select! {
                 r = run => r,
@@ -509,6 +538,7 @@ impl Tool {
         Tool::Bash(Bash {
             command,
             timeout: Some(u64::MAX),
+            hosts: vec![],
             network,
         })
     }

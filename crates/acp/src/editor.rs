@@ -267,6 +267,18 @@ impl Files for Over {
         self.files.exec(layer, cmd, out, cancel).await
     }
 
+    async fn exec_reaching(
+        &self,
+        layer: LayerId,
+        cmd: Exec,
+        hosts: &[Site],
+        out: mpsc::Sender<(Stream, String)>,
+        cancel: CancellationToken,
+    ) -> anyhow::Result<ExecResult> {
+        let run = self.files.exec_reaching(layer, cmd, hosts, out, cancel);
+        run.await
+    }
+
     async fn read(&self, layer: LayerId, path: &str) -> anyhow::Result<Option<Vec<u8>>> {
         let Some(own) = self.files.read(layer, path).await? else {
             return Ok(None);

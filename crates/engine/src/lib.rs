@@ -15,6 +15,7 @@ mod facts;
 mod flows;
 mod goal;
 mod guests;
+mod hosts;
 mod kept;
 mod media;
 mod notes;
@@ -83,6 +84,8 @@ pub struct Options {
     pub extra_instructions: String,
     /// Give commands network access without asking.
     pub auto_network: bool,
+    /// Hosts that commands always reach over HTTP and HTTPS. For others the user is asked.
+    pub hosts: Vec<Site>,
     /// The most tokens a request may have. Before it gets there, old tool outputs are shortened in it, and when that is
     /// not enough, older steps are replaced with a summary, as `compaction` says. The tree keeps everything.
     pub context_tokens: usize,
@@ -128,6 +131,7 @@ impl Options {
             max_turns: 100,
             extra_instructions: String::new(),
             auto_network: false,
+            hosts: vec![],
             context_tokens: 150_000,
             compaction: Compaction::default(),
             limits: Limits::default(),
@@ -186,6 +190,7 @@ pub fn start(
         edits: Mutex::default(),
         lost: Mutex::default(),
         any_network: AtomicBool::new(false),
+        sites: Mutex::default(),
         model: Mutex::new(Choice {
             model,
             asked: None,
@@ -270,6 +275,8 @@ struct Engine {
     lost: Mutex<Vec<(StepId, String)>>,
     /// The user has allowed the network for all commands until the engine stops.
     any_network: AtomicBool,
+    /// Hosts that they have allowed for that long.
+    sites: Mutex<std::collections::BTreeSet<Site>>,
     /// For new runs. Those under way keep theirs.
     model: Mutex<Choice>,
     opts: Options,

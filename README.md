@@ -167,14 +167,14 @@ Commands of the agent run in a sandbox made with bubblewrap. There they
 - write to layers above your project, never to the project itself,
 - see the system read-only, and an empty home folder with nothing but toolchains and caches in it,
 - see neither your other files, such as `~/.ssh` and browser profiles, nor the variables that hold your keys,
-- have no network, unless you agree to it for a command or allow it in the config,
+- have no network, unless you agree to it: [for single hosts](docs/network.md), which you can also name in the config, or for all of it,
 - have limits for processes, memory and disk.
 
 What this does **not** cover:
 
 - The agent can read everything in the project, and what it reads goes to the provider you chose. [Values that look like secrets](docs/secrets.md) are replaced with placeholders first: keys in formats that Rewind knows, private keys, and passwords and tokens beside a name that says so, as in most `.env` files. That finds many, not all. Whatever must not leave your computer does not belong in the project.
 - MCP servers, and hooks for prompts and for the end of a run, are programs of yours and run outside. You are asked before one starts for the first time.
-- A command that you gave the network can send away what it can read, which includes the project.
+- A command that you gave the network, or a single host, can send away what it can read, which includes the project.
 - What you apply is then in your folder and runs with your rights. Look at it first.
 - The sandbox shares the kernel with your system. For code that is out to break in, use a virtual machine.
 

@@ -280,8 +280,28 @@ impl Engine {
         } else if self.any_network.load(std::sync::atomic::Ordering::Relaxed) {
             "Network: commands may use it without asking until you quit, as you said."
         } else {
-            "Network: you are asked for every command that wants it."
+            "Network: you are asked for every command that wants it, or for each host that it names."
         });
+        if !self.has_network() {
+            for (hosts, how) in [
+                (
+                    self.opts.hosts.clone(),
+                    "as your settings say (allow_hosts)",
+                ),
+                (
+                    lock(&self.sites).iter().cloned().collect(),
+                    "until you quit, as you said",
+                ),
+            ] {
+                let names: Vec<_> = hosts.iter().map(Site::to_string).collect();
+                if !names.is_empty() {
+                    out.push_str(&format!(
+                        "\nHosts that commands reach {how}: {}.",
+                        names.join(", ")
+                    ));
+                }
+            }
+        }
         // Taken while a question is open, and waiting for the answer here would look like a hang.
         let Ok(approved) = self.approved.try_lock() else {
             return out + "\nA question is waiting for your answer.";

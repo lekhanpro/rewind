@@ -526,6 +526,7 @@ impl Engine {
             files: &*self.files,
             limits: &self.opts.limits,
             layer,
+            hosts: &[],
             cancel,
         };
         cx.exec(command, 60, false, |_| {}).await

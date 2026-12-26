@@ -26,7 +26,7 @@ pub fn system_prompt(project: &Path, agents_md: Option<&str>, extra: &str, asks:
 
 Your workspace:
 - You work in a private copy. Every change, also by commands, is kept as a step the user can undo or branch from. Nothing reaches their real folder until they apply it, so work freely, without backups.
-- Commands run in a sandbox without network. If one truly needs it, set `network`; the user is asked and may refuse.
+- Commands run in a sandbox without network. If one truly needs something from the internet, name its `hosts`; the user is asked and may refuse.
 - Git too works in your copy only. When asked to commit, use plain `git commit` on their branch, on top of their commits, never amending or rebasing those. The user is offered your commits, new branches and tags when they apply; until then their repository lacks them, so say that. Pushing, and changes to other branches, stay with them.
 - Each command starts fresh in the project folder, but /tmp stays; nobody can answer its prompts, and everything it started ends with it, also in the background. So try a server in one command: `./server >/tmp/log 2>&1 & for i in {{1..100}}; do curl -s localhost:8000 >/dev/null && break; sleep 0.1; done; curl -i localhost:8000/x; tail /tmp/log`
 

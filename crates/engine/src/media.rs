@@ -485,6 +485,7 @@ impl Engine {
             files: &*self.files,
             limits: &self.opts.limits,
             layer,
+            hosts: &[],
             cancel: &self.stop,
         };
         let line = format!(

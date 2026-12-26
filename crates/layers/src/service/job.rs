@@ -3,7 +3,7 @@
 //!
 //! The network is one of its own: it reaches nothing but the programs in it, so two runs can use the same port at the
 //! same time. It is kept by the two descriptors alone and is gone with this process. Nothing outside gets in, except
-//! through a port that `Net::open` offers on this machine.
+//! through a port that `Net::open` offers on this machine. Nothing gets out, except through a `gate::Door`.
 
 use super::*;
 use rustix::process::getpid;
@@ -193,6 +193,13 @@ impl Net {
             }
         }
         result
+    }
+
+    /// Listens in there at 127.0.0.1, for this process.
+    pub async fn listen(self: &Arc<Self>) -> Result<TcpListener> {
+        let socket = tokio::net::TcpSocket::from_std_stream(self.socket(false).await?.into());
+        socket.bind(([127, 0, 0, 1], 0).into())?;
+        Ok(socket.listen(128)?)
     }
 
     /// Offers `port` at 127.0.0.1, under the same number when that is free here. The caller has asked the user.

@@ -450,6 +450,7 @@ impl Job {
         let mut opts = rw_engine::Options::new(&self.project, self.session.steps());
         let s = &self.settings;
         opts.auto_network = s.user.allow_network;
+        opts.hosts = s.user.hosts()?;
         opts.extra_instructions = s.instructions.clone();
         opts.max_turns = s.max_turns.unwrap_or(opts.max_turns);
         let catalog = Catalog(s.clone());

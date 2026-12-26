@@ -29,6 +29,8 @@ pub struct FakeFiles {
     pub abandoned: Mutex<Vec<LayerId>>,
     pub conflicts: Mutex<Vec<String>>,
     pub networked: Mutex<Vec<String>>,
+    /// The hosts that commands could reach, for each that had any.
+    pub reached: Mutex<Vec<String>>,
     /// Paths that count as git-ignored.
     pub ignored: Mutex<Vec<String>>,
     /// Writing fails after so many more. None for never.
@@ -166,6 +168,19 @@ impl Files for FakeFiles {
         };
         layers.insert(layer, new);
         Ok(())
+    }
+
+    async fn exec_reaching(
+        &self,
+        layer: LayerId,
+        cmd: Exec,
+        hosts: &[Site],
+        out: mpsc::Sender<(Stream, String)>,
+        cancel: CancellationToken,
+    ) -> anyhow::Result<ExecResult> {
+        let hosts: Vec<_> = hosts.iter().map(Site::to_string).collect();
+        self.reached.lock().unwrap().push(hosts.join(" "));
+        self.exec(layer, cmd, out, cancel).await
     }
 
     /// Understands: `put FILE TEXT`, `has FILE TEXT`, `hang [FILE]`, `say TEXT`, `shout TEXT` (fails), `flood N`, `panic`, `false`.

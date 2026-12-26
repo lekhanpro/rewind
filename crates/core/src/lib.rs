@@ -11,7 +11,9 @@ use serde_json::Value;
 use std::path::PathBuf;
 use tokio::sync::mpsc;
 mod commits;
+mod sites;
 pub use commits::*;
+pub use sites::*;
 pub use tokio_util::sync::CancellationToken;
 
 pub type StepId = u32;
@@ -289,6 +291,18 @@ pub trait Files: Send + Sync {
         out: mpsc::Sender<(Stream, String)>,
         cancel: CancellationToken,
     ) -> anyhow::Result<ExecResult>;
+    /// Like `exec` without network, but programs that use the proxy in their variables reach `hosts` over HTTP and HTTPS.
+    /// The output names others that they asked for.
+    async fn exec_reaching(
+        &self,
+        _layer: LayerId,
+        _cmd: Exec,
+        _hosts: &[Site],
+        _out: mpsc::Sender<(Stream, String)>,
+        _cancel: CancellationToken,
+    ) -> anyhow::Result<ExecResult> {
+        anyhow::bail!("commands cannot have only a part of the network here")
+    }
     /// Reads as seen from `layer`, open or committed. None when missing.
     async fn read(&self, layer: LayerId, path: &str) -> anyhow::Result<Option<Vec<u8>>>;
     /// Write a whole file into the open `layer`, creating folders.

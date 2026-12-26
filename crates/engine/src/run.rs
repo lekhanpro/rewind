@@ -111,7 +111,7 @@ pub struct Run {
     /// Told to the model after the results of a step: files that will not reach the user.
     skipped: Vec<(StepId, PathBuf, String)>,
     /// Approvals the user did not give. Not asked again in this run.
-    refused: HashSet<String>,
+    pub refused: HashSet<String>,
     watch: Watch,
     /// Said to the model after the results of a step when it goes round in circles.
     warned: Vec<(StepId, String)>,
@@ -886,6 +886,7 @@ impl Run {
         let mut system =
             context::system_prompt(&opts.project, alone, &opts.extra_instructions, asks);
         self.tools = tools::specs_with(&opts.limits);
+        tools::name_hosts(&mut self.tools, &opts.hosts);
         if opts.limits.helpers == 0 {
             self.tools.retain(|t| t.name != "task");
         }
@@ -1783,10 +1784,16 @@ impl Run {
         tool: Tool,
         touched: &mut bool,
     ) -> anyhow::Result<String> {
+        let mut hosts = vec![];
+        if let Tool::Bash(bash) = &tool
+            && !bash.network
+            && !self.engine.has_network()
+        {
+            hosts = self.agree_on_hosts(&bash.hosts, &bash.command).await?;
+        }
         if let Tool::Bash(bash) = &tool
             && bash.network
-            && !self.engine.opts.auto_network
-            && !self.engine.any_network.load(Ordering::Relaxed)
+            && !self.engine.has_network()
         {
             const QUESTION: &str = "Allow network access for this command?";
             const ALWAYS: &str = "network for all commands until I quit";
@@ -1804,6 +1811,11 @@ impl Run {
             }
         }
         let tool = match tool {
+            // Whoever allowed everything has allowed these, too.
+            Tool::Bash(mut bash) if !bash.hosts.is_empty() && self.engine.has_network() => {
+                bash.network = true;
+                Tool::Bash(bash)
+            }
             Tool::Todo(list) => return Ok(self.todos(list)),
             Tool::Fetch(a) => return self.fetch(&a.url).await,
             tool => tool,
@@ -1813,6 +1825,7 @@ impl Run {
             files: &*self.engine.files,
             limits: &self.engine.opts.limits,
             layer,
+            hosts: &hosts,
             cancel: &self.cancel,
         };
         tool.run(&cx, self.live(&call.id)).await
@@ -1863,7 +1876,7 @@ impl Run {
     }
 
     /// The same, where the user can also say yes for good, which means `always`.
-    async fn ask_always(&self, question: &str, detail: String, always: &str) -> Option<Said> {
+    pub async fn ask_always(&self, question: &str, detail: String, always: &str) -> Option<Said> {
         let id = self.engine.id();
         let (tx, rx) = oneshot::channel();
         lock(&self.engine.questions).insert(id, tx);

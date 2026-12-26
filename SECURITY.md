@@ -12,6 +12,7 @@ These are promises, and breaking one of them is a security problem:
 
 - A command of the agent changes something outside its layers, or something in your folder before you applied it.
 - A command without network access reaches the network, or talks to a program outside the sandbox.
+- A command that may reach certain hosts gets a connection to a name or port that nobody agreed to, or to an address of this machine or of the networks it is in, whatever a name leads to.
 - A command reads a file of your home folder that is neither part of the project nor a toolchain nor something you exposed.
 - A command sees one of your API keys. That is also why Rewind does not work in the folder that it keeps its keys in, such as `~/.config`, and does not expose it.
 - Applying writes outside the project, for example through a link.
@@ -25,7 +26,8 @@ These are promises, and breaking one of them is a security problem:
 These are not, because Rewind does not claim them:
 
 - The model reads files of the project, `.env` included, and they go to the provider you chose. What looks like a secret is [replaced first](docs/secrets.md), but not everything is recognised. One that gets through is worth an ordinary issue, with a made-up value in the same format.
-- A command that you gave network access sends data away.
+- A command that you gave network access sends data away. That is also true for a single host: the command can send it something, under any account there.
+- A server behind a host that you allowed is asked for another site inside the encrypted connection. [docs/network.md](docs/network.md) lists what the rules for hosts do not cover.
 - Text in a project talks the model into doing something in the sandbox.
 - An attack on the Linux kernel from inside the sandbox.
 - MCP servers and hooks that you agreed to run with your rights.

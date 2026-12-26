@@ -15,6 +15,7 @@ mod commits_tests;
 mod confine;
 mod doctor;
 mod fsx;
+mod gate;
 mod git;
 mod index;
 mod limits;
@@ -33,6 +34,7 @@ mod view;
 mod yours;
 
 pub use doctor::{doctor, doctor_in};
+pub use gate::Dial;
 pub use limits::Limits;
 pub use service::{Host, Job, Moved, Net, Opened, Service, Stay};
 
@@ -58,13 +60,14 @@ use async_trait::async_trait;
 use changes::{Pair, Walk};
 use confine::Confine;
 use fsx::{Print, print};
+use gate::Door;
 use index::Index;
 use original::Original;
 use process::Launch;
 use rustix::fs::{FlockOperation, flock};
 use rw_core::{
     ApplyPlan, Brought, CancellationToken, Change, ChangeKind, CommitPlan, Exec, ExecResult, Files,
-    LayerId, Stream, Take,
+    LayerId, Site, Stream, Take,
 };
 use sandbox::{Mount, Sandbox};
 use serde::{Deserialize, Serialize};
@@ -129,6 +132,8 @@ struct Inner {
     services: Mutex<Vec<Weak<service::Running>>>,
     /// What the commands of a layer share with programs that stay.
     nets: Mutex<HashMap<LayerId, Weak<Net>>>,
+    /// How the hosts that commands may reach are found.
+    dial: Mutex<Arc<dyn Dial>>,
     /// Bytes of outputs that are kept, see `outputs`.
     outputs: AtomicU64,
     /// Only the process that holds this may clean up.
@@ -293,6 +298,7 @@ impl Layers {
             steady: Arc::default(),
             services: Mutex::default(),
             nets: Mutex::default(),
+            dial: Mutex::new(Arc::new(gate::System)),
             outputs: AtomicU64::new(0),
             lock,
         };
@@ -305,6 +311,11 @@ impl Layers {
         Ok(Layers {
             inner: Arc::new(inner),
         })
+    }
+
+    /// Look up names and connect in another way for the hosts that commands may reach. The addresses are still checked.
+    pub fn dial_with(&self, dial: Arc<dyn Dial>) {
+        *lock(&self.inner.dial) = dial;
     }
 
     /// One more than any layer on disk. Useful after a crash, when a layer may exist that no step mentions.
@@ -1270,18 +1281,12 @@ fn wrote(touched: &Touched, pair: &Pair) -> bool {
     matches!(print(&node), Print::File { hash: h, .. } if h == *hash)
 }
 
-#[async_trait]
-impl Files for Layers {
-    async fn begin(&self, layer: LayerId, parents: &[LayerId]) -> Result<()> {
-        let parents = parents.to_vec();
-        self.blocking(move |i| i.begin(layer, &parents)).await
-    }
-
-    /// A `timeout_secs` of 0 means ten minutes. The result has no exit code when `cancel` fired.
-    async fn exec(
+impl Layers {
+    async fn run(
         &self,
         layer: LayerId,
         cmd: Exec,
+        hosts: &[Site],
         out: mpsc::Sender<(Stream, String)>,
         cancel: CancellationToken,
     ) -> Result<ExecResult> {
@@ -1306,16 +1311,27 @@ impl Files for Layers {
         let prefix = limits::scope(limits).await.unwrap_or_default();
         let script = limits.script(!prefix.is_empty());
         let sandbox = &self.inner.sandbox;
+        let mut args = sandbox.args(&mount, &caches, cmd.network, &script, &cmd.command);
+        let mut net = lock(&self.inner.nets)
+            .get(&layer)
+            .and_then(Weak::upgrade)
+            .filter(|_| !cmd.network);
+        let mut door = None;
+        if !hosts.is_empty() && !cmd.network {
+            let own = match net {
+                Some(net) => net,
+                None => Net::new().await?,
+            };
+            door = Some(self.door(&own, hosts, &mut args).await?);
+            net = Some(own);
+        }
         let launch = Launch {
             prefix,
-            args: sandbox.args(&mount, &caches, cmd.network, &script, &cmd.command),
+            args,
             confine: Confine::new(cmd.network),
             nice: false,
             largest_file: disk.largest_file(),
-            net: lock(&self.inner.nets)
-                .get(&layer)
-                .and_then(Weak::upgrade)
-                .filter(|_| !cmd.network),
+            net,
         };
         let start = self.inner.clock();
         lock(&open.touched).since.get_or_insert(start);
@@ -1348,11 +1364,61 @@ impl Files for Layers {
             {
                 done.output.push_str(&format!("\n{hint}\n"));
             }
+            if let Some(refused) = door.as_ref().and_then(Door::refused) {
+                done.output.push_str(&format!("\n{refused}\n"));
+            }
         }
         if over.is_some() {
             *lock(&open.full) = over;
         }
         result
+    }
+
+    /// Lets a program in `net` reach `hosts` as long as the door lives, and tells it how.
+    async fn door(&self, net: &Arc<Net>, hosts: &[Site], args: &mut Vec<OsString>) -> Result<Door> {
+        let dial = lock(&self.inner.dial).clone();
+        let door = Door::open(net, hosts, dial).await?;
+        let mut words: Vec<OsString> = vec![];
+        for offline in ["CARGO_NET_OFFLINE", "GOPROXY"] {
+            words.extend(["--unsetenv".into(), offline.into()]);
+        }
+        for (name, value) in door.variables() {
+            words.extend(["--setenv".into(), name.into(), value.into()]);
+        }
+        let at = args.iter().position(|a| a == "--chdir");
+        let at = at.context("internal error: the sandbox has no folder")?;
+        args.splice(at..at, words);
+        Ok(door)
+    }
+}
+
+#[async_trait]
+impl Files for Layers {
+    async fn begin(&self, layer: LayerId, parents: &[LayerId]) -> Result<()> {
+        let parents = parents.to_vec();
+        self.blocking(move |i| i.begin(layer, &parents)).await
+    }
+
+    /// A `timeout_secs` of 0 means ten minutes. The result has no exit code when `cancel` fired.
+    async fn exec(
+        &self,
+        layer: LayerId,
+        cmd: Exec,
+        out: mpsc::Sender<(Stream, String)>,
+        cancel: CancellationToken,
+    ) -> Result<ExecResult> {
+        self.run(layer, cmd, &[], out, cancel).await
+    }
+
+    async fn exec_reaching(
+        &self,
+        layer: LayerId,
+        cmd: Exec,
+        hosts: &[Site],
+        out: mpsc::Sender<(Stream, String)>,
+        cancel: CancellationToken,
+    ) -> Result<ExecResult> {
+        self.run(layer, cmd, hosts, out, cancel).await
     }
 
     async fn read(&self, layer: LayerId, path: &str) -> Result<Option<Vec<u8>>> {

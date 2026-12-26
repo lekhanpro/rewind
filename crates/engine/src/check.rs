@@ -46,10 +46,12 @@ impl Engine {
     ) -> anyhow::Result<Checked> {
         let layer = self.open_layer(step).await?;
         self.share_programs(step, layer);
+        let hosts = self.reachable();
         let cx = Cx {
             files: &*self.files,
             limits: &self.opts.limits,
             layer,
+            hosts: &hosts,
             cancel,
         };
         let timeout = self.opts.check_timeout_secs;

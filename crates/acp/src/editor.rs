@@ -313,6 +313,18 @@ impl Files for Over {
         Ok(())
     }
 
+    async fn keep(
+        &self,
+        layer: LayerId,
+        name: &str,
+        data: &[u8],
+    ) -> anyhow::Result<Option<String>> {
+        self.files.keep(layer, name, data).await
+    }
+    async fn kept(&self, layer: LayerId, path: &str) -> anyhow::Result<Option<Vec<u8>>> {
+        self.files.kept(layer, path).await
+    }
+
     async fn commit(&self, layer: LayerId) -> anyhow::Result<Vec<Change>> {
         self.files.commit(layer).await
     }

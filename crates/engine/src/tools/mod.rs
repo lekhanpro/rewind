@@ -4,8 +4,9 @@ mod edit;
 pub mod fetch;
 pub mod search;
 
+use crate::kept::{self, Whole};
 use crate::settings::Limits;
-use crate::text::{cut_middle, head, tail};
+use crate::text::{cut_middle, head};
 use anyhow::{anyhow, bail, ensure};
 use rw_core::*;
 use serde::Deserialize;
@@ -15,7 +16,7 @@ use std::path::{Component, Path};
 use std::time::Duration;
 use tokio::sync::mpsc;
 
-const MAX_READ_FILE: usize = 5_000_000;
+pub const MAX_READ_FILE: usize = 5_000_000;
 const MAX_LINES: usize = 2000;
 const MAX_LINE: usize = 2000;
 /// How long a cancelled command gets to hand over its output before it is dropped.
@@ -615,47 +616,45 @@ async fn bash(
     let blind = crate::facts::unsure(&a.command);
     let timeout = a.timeout.unwrap_or(limits.command_secs);
     let timeout = timeout.clamp(1, limits.max_command_secs);
-    // Kept in case the command has to be dropped before it can return its output itself.
-    let mut seen = String::new();
+    // Also in case the command has to be dropped before it can return its output itself.
+    let mut seen = Whole::default();
     let result = cx
         .exec(a.command, timeout, a.network, |(_, chunk)| {
-            seen.push_str(&chunk);
-            if seen.len() > max * 4 {
-                seen = tail(&seen, max).to_string();
-            }
+            seen.push(&chunk);
             on_out(chunk);
         })
         .await;
-    let with = |output: String, note: String| {
-        let output = cut_middle(output, max);
-        match output.trim_end() {
-            "" => note,
-            out => format!("{out}\n{note}"),
+    let (result, output) = match result {
+        Ok(mut r) => {
+            let output = std::mem::take(&mut r.output);
+            (Ok(r), kept::shorten(cx, output, seen, max).await)
         }
+        Err(e) => (Err(e), cut_middle(seen.finish(), max)),
+    };
+    let with = |note: String| match output.trim_end() {
+        "" => note,
+        out => format!("{out}\n{note}"),
     };
     match result {
-        Ok(r) if r.timed_out => bail!(with(
-            r.output,
-            format!(
-                "[stopped after {timeout} seconds. If it needs longer, set `timeout`, {} at most. A server has to run in \
+        Ok(r) if r.timed_out => bail!(with(format!(
+            "[stopped after {timeout} seconds. If it needs longer, set `timeout`, {} at most. A server has to run in \
                  the background of the command that tests it, and nothing can wait for input.]",
-                limits.max_command_secs
-            )
-        )),
+            limits.max_command_secs
+        ))),
         Ok(r) => match r.code {
-            Some(0) if r.output.trim().is_empty() => Ok("(no output)".into()),
+            Some(0) if output.trim().is_empty() => Ok("(no output)".into()),
             Some(0) => {
                 let whose = blind.map_or(String::new(), |line| {
                     format!("[The exit code is not that of `{line}`, so look at its output.]\n")
                 });
-                Ok(with(r.output, whose + "[exit code 0]"))
+                Ok(with(whose + "[exit code 0]"))
             }
-            Some(code) => bail!(with(r.output, format!("[exit code {code}]"))),
-            None if cx.cancel.is_cancelled() => bail!(with(r.output, format!("[{CANCELLED}]"))),
-            None => bail!(with(r.output, "[killed]".into())),
+            Some(code) => bail!(with(format!("[exit code {code}]"))),
+            None if cx.cancel.is_cancelled() => bail!(with(format!("[{CANCELLED}]"))),
+            None => bail!(with("[killed]".into())),
         },
-        Err(_) if cx.cancel.is_cancelled() => bail!(with(seen, format!("[{CANCELLED}]"))),
-        Err(e) => bail!(with(seen, format!("[the command could not run: {e:#}]"))),
+        Err(_) if cx.cancel.is_cancelled() => bail!(with(format!("[{CANCELLED}]"))),
+        Err(e) => bail!(with(format!("[the command could not run: {e:#}]"))),
     }
 }
 

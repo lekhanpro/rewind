@@ -7,6 +7,7 @@ use crate::check::Checked;
 use crate::compact::{self, Note, Part};
 use crate::goal;
 use crate::guests::Seat;
+use crate::kept;
 use crate::media::{self, Shown};
 use crate::notes::Key;
 use crate::own::from_hook;
@@ -1395,6 +1396,11 @@ impl Run {
             _ => {}
         }
         if call.name == "read"
+            && let Some(output) = self.read_kept(layer, call, truncated).await?
+        {
+            return Ok(output);
+        }
+        if call.name == "read"
             && let Some(output) = self.look(layer, tools::args(call, truncated)?).await?
         {
             return Ok(output);
@@ -1423,7 +1429,7 @@ impl Run {
     /// Adds to a result. When both do not fit, the result gives way, but keeps half of the room.
     fn with_more(&self, output: String, more: String) -> String {
         let max = self.engine.opts.limits.result_bytes();
-        cut_middle(output, max.saturating_sub(more.len()).max(max / 2)) + &more
+        kept::cut(output, max.saturating_sub(more.len()).max(max / 2)) + &more
     }
 
     /// Reading a picture or PDF: one in the project, or one the user attached. None for any other file.
@@ -1487,7 +1493,7 @@ impl Run {
             Ok(output) => (true, output),
             Err(e) => (false, format!("{e:#}")),
         };
-        let output = cut_middle(output, engine.opts.limits.result_bytes());
+        let output = kept::cut(output, engine.opts.limits.result_bytes());
         engine.emit(Event::ToolEnded {
             run,
             call_id: call.id.clone(),

@@ -5,10 +5,13 @@ mod common;
 
 use common::*;
 use rw_core::*;
+use rw_engine::Options;
 use rw_layers::Layers;
 use serde_json::json;
 use std::path::Path;
 use std::sync::Arc;
+
+const DONE: RunState = RunState::Done { passed: None };
 
 fn layers(dir: &Path) -> Arc<Layers> {
     std::fs::create_dir(dir.join("project")).unwrap();
@@ -164,4 +167,82 @@ async fn a_real_pdf_becomes_text() {
     );
     // Reading it left nothing in the files of the step.
     assert_eq!(results[1].1, "a.pdf\n[exit code 0]");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_output_can_be_read_later_and_goes_back_in_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = layers(dir.path());
+    let named = |text: &str| {
+        let from = text.find("/tmp/rewind/output-")?;
+        text[from..].split(':').next().map(String::from)
+    };
+    let model = FakeModel::new(move |r| {
+        let last = last_user(r).to_string();
+        let path = r.messages.iter().find_map(|m| match m {
+            Message::Tool { output, .. } => named(output),
+            _ => None,
+        });
+        match (results(r).len(), last.split_once(' ')) {
+            (0, None) => Act::Call(vec![bash("seq 200000; exit 3")]),
+            // Somewhere in the part that was cut, by either tool.
+            (1, None) => Act::Call(vec![
+                (
+                    "read",
+                    json!({"path": path.unwrap(), "offset": 100_000, "limit": 2}),
+                ),
+                bash("grep -c . /tmp/rewind/output-*"),
+            ]),
+            (0, Some(("read", path))) => Act::Call(vec![("read", json!({"path": path}))]),
+            _ => Act::Say("Done."),
+        }
+    });
+    let mut o = Options::new(dir.path().join("project"), dir.path().join("s/steps.jsonl"));
+    o.context_tokens = 40_000;
+    let mut ui = Ui::start(&files, &model, o.clone()).await;
+    let (state, end) = ui.turn(ROOT, "count").await;
+    assert_eq!(state, DONE, "{}", ui.errors());
+    let first = outputs(&ui.tree.steps[2]).remove(0);
+    let text = &first.1;
+    assert!(!first.0 && text.starts_with("1\n2\n") && text.ends_with("\n200000\n[exit code 3]"));
+    assert!(text.len() < 31_000, "{}", text.len());
+    // 1,288,895 bytes, more than the sandbox gives back itself.
+    assert!(
+        text.contains("[... 1,258,895 bytes cut here. The whole output is in /tmp/rewind/output-")
+    );
+    assert_eq!(
+        outputs(&ui.tree.steps[3]),
+        [
+            (
+                true,
+                "100000\t100000\n100001\t100001\n[lines 100000 to 100001 of 200000. Continue with offset 100002.]"
+                    .to_string()
+            ),
+            (true, "200000\n[exit code 0]".into())
+        ]
+    );
+    // It is nothing that the user would get.
+    assert!(ui.tree.steps.iter().all(|s| s.changes.is_empty()));
+    ui.send(Command::PlanApply { step: end.id }).await;
+    let plan = ui.until(|e| matches!(e, Event::ApplyPlanned { .. })).await;
+    assert!(
+        matches!(plan, Event::ApplyPlanned { plan, .. } if plan.changes.is_empty() && plan.skipped.is_empty())
+    );
+
+    // Still there in the next session, and before that step it says plainly that it is not.
+    let path = named(text).unwrap();
+    ui.quit().await;
+    let mut ui = Ui::start(&files, &model, o).await;
+    for (at, there) in [(end.id, true), (ROOT, false)] {
+        let (state, _) = ui.turn(at, &format!("read {path}")).await;
+        assert_eq!(state, DONE, "{}", ui.errors());
+        let steps = &ui.tree.steps;
+        let (ok, text) = outputs(&steps[steps.len() - 2]).remove(0);
+        assert_eq!(ok, there, "{text}");
+        assert!(text.contains(if there {
+            "    1\t1\n"
+        } else {
+            "is not here. It belongs to a step"
+        }));
+    }
 }

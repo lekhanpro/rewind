@@ -293,6 +293,21 @@ pub trait Files: Send + Sync {
     async fn read(&self, layer: LayerId, path: &str) -> anyhow::Result<Option<Vec<u8>>>;
     /// Write a whole file into the open `layer`, creating folders.
     async fn write(&self, layer: LayerId, path: &str, data: &[u8]) -> anyhow::Result<()>;
+    /// Keep a long text for later in the temporary folder that the commands of the open `layer` see, and give its path
+    /// there. It goes where the layer goes, is never listed as a change and never applied. None when there is no such
+    /// place or no room.
+    async fn keep(
+        &self,
+        _layer: LayerId,
+        _name: &str,
+        _data: &[u8],
+    ) -> anyhow::Result<Option<String>> {
+        Ok(None)
+    }
+    /// What lies at a path that `keep` gave, as seen from `layer`. None when it is not there, or not any more.
+    async fn kept(&self, _layer: LayerId, _path: &str) -> anyhow::Result<Option<Vec<u8>>> {
+        Ok(None)
+    }
     /// Close the layer and list what changed against its parents. `.git` and ignored files are kept in the
     /// layer but not listed.
     async fn commit(&self, layer: LayerId) -> anyhow::Result<Vec<Change>>;

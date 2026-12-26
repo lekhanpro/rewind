@@ -1,6 +1,7 @@
 //! What the model is sent: the system prompt, and the conversation made to fit.
 
 use crate::compact::{Note, Part, after};
+use crate::kept;
 use crate::text::{cut_middle, head};
 use crate::watch::without_chant;
 use rw_core::{Media, Message, ToolSpec};
@@ -240,7 +241,7 @@ pub fn squeeze(messages: &mut [Message], fixed: usize, limit: usize) {
     let tools = tools(messages);
     for i in &tools[tools.len().saturating_sub(KEEP_RECENT)..] {
         if let Message::Tool { output, .. } = &mut messages[*i] {
-            *output = cut_middle(std::mem::take(output), LAST_RESORT);
+            *output = kept::cut(std::mem::take(output), LAST_RESORT);
         }
     }
 }
@@ -262,8 +263,12 @@ pub fn shortened(mut message: Message) -> Message {
     if let Message::Tool { output, .. } = &mut message
         && output.len() > SHORT * 2
     {
+        let again = match kept::path_in(output) {
+            Some(path) => format!("The whole output is in {path}."),
+            None => "Run the tool again if you need it.".into(),
+        };
         *output = format!(
-            "{}\n[... rest of this old output, {} bytes in all, left out to save space. Run the tool again if you need it.]",
+            "{}\n[... rest of this old output, {} bytes in all, left out to save space. {again}]",
             head(output, SHORT),
             output.len()
         );

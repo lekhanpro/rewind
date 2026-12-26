@@ -158,7 +158,7 @@ class Term(Session):
         """Answers the question on the screen. Keys right after it came or right after typing do not count, by design, so it waits first.
         A number marks an answer and enter gives it; in builds before 26 December a letter was enough."""
         self.run(1.1)
-        if not self.find("enter +answer"):
+        if not self.find("enter +answer|or a number to choose"):
             return self.keys("y" if yes else "n")
         self.keys(*(["1", "enter"] if yes else ["esc"]), pause=0.25)
 

@@ -143,8 +143,8 @@ impl Parade {
         let mut colours: Vec<[u8; 3]> = vec![ground];
         let mut known: HashMap<[u8; 3], u8> = HashMap::new();
         let mut px = vec![0u8; w * h];
-        // Whole pixels for the one in the middle, as large as it goes.
-        let big = ((h / H).min(w / (W + 14)).max(1)) as f64;
+        // Whole pixels for the one in the middle, as large as it goes with its neighbours whole beside it.
+        let big = (h / H).min(w * 10 / (W * 22)).max(1) as f64;
         let mix = |a: f64, b: f64, k: f64| a + (b - a) * k;
         for s in self.seen(2.6) {
             let d = s.off.abs();

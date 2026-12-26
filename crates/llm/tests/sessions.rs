@@ -99,6 +99,7 @@ async fn ask(model: &dyn Provider, messages: &[Message]) -> (anyhow::Result<Repl
                 Delta::Text(t) => heard.text += &t,
                 Delta::Thinking(t) => heard.thinking += &t,
                 Delta::Wait { seconds, reason } => heard.waits.push((seconds, reason)),
+                Delta::Handed { .. } => {}
             }
         }
         heard

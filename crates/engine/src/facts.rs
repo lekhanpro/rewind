@@ -44,7 +44,9 @@ fn check(line: &str) -> Option<(String, bool)> {
                 Some('|' | ';' | '\n') => rest.trim().is_empty(),
                 _ => !rest.contains(['|', ';', '\n']),
             };
-            found = Some((words.trim().to_string(), ends));
+            // "2>&1" was cut in the middle.
+            let words = words.trim().trim_end_matches("2>").trim_end();
+            found = Some((words.to_string(), ends));
         }
         from = to;
     }
@@ -166,7 +168,7 @@ mod tests {
         );
         yes(
             "python3 -m unittest 2>&1 | tail -5",
-            "python3 -m unittest 2>",
+            "python3 -m unittest",
             false,
         );
         yes("make || true", "make", false);

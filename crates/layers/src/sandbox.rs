@@ -225,6 +225,8 @@ impl Sandbox {
             ("HOME", home.into()),
             ("XDG_CACHE_HOME", home.join(".cache")),
             ("GIT_TERMINAL_PROMPT", "0".into()),
+            // Else every run of Python would leave files in the project that nobody wrote.
+            ("PYTHONPYCACHEPREFIX", "/tmp/pycache".into()),
             ("PAGER", "cat".into()),
             ("GIT_PAGER", "cat".into()),
             // The key is not in here. Without it a commit would fail where the project asks for a signature.

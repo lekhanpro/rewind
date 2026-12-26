@@ -19,6 +19,7 @@ mod models;
 mod place;
 mod plugin;
 mod programs;
+mod relay;
 mod rooms;
 mod run;
 mod servers;
@@ -313,7 +314,13 @@ impl Job {
         let last = last::Last::of(&settings);
         let guest = teams::take_guest(&mut settings);
         let effort = settings.user.effort.as_deref();
-        let real = || settings.server_for(None)?.provider(None, effort);
+        relay::set(relay::parse(
+            settings.user.fallback.as_deref().unwrap_or_default(),
+        ));
+        let real = || {
+            let model = settings.server_for(None)?.provider(None, effort)?;
+            anyhow::Ok(relay::wrap(&settings, None, model))
+        };
         let model = if settings.is_demo(None) {
             scripted::demo_at(pace)
         } else if guest.is_some() {

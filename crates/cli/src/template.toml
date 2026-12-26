@@ -44,6 +44,10 @@
 # seconds at most unless this says otherwise.
 #max_wait_secs = 21600
 
+# Who goes on when the chosen model has reached a limit or cannot be reached: models that are connected, first come first
+# asked. The conversation then goes to that company as well. /fallback changes it
+#fallback = "zai/glm-4.7-flash, groq/qwen/qwen3.8-27b"
+
 # Above roughly this many tokens, old command output is shortened before it is sent again.
 #context_tokens = 150000
 

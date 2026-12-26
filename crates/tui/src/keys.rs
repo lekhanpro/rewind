@@ -1003,6 +1003,7 @@ impl App {
                 self.end_theme(true);
             }
             Kind::Buddy => self.take_pet(value),
+            Kind::Fallback => self.fall_back(value),
             Kind::Model => {
                 self.wants_model = Some(value.into());
                 self.outbox.push(Command::SetModel {
@@ -1314,6 +1315,11 @@ impl App {
             }
             "theme" if args.is_empty() => self.choose_theme(),
             "theme" => self.set_look(args),
+            "fallback" if self.host.is_none() || !self.can_switch => {
+                self.say(DEMO_ONLY, Tone::Plain);
+            }
+            "fallback" if args.is_empty() => self.choose(Kind::Fallback),
+            "fallback" => self.fall_back(args),
             "buddy" if args.is_empty() => self.choose_pet(),
             "buddy" => self.take_pet(&args.to_lowercase()),
             "pet" if self.has_buddy() => {
@@ -1507,6 +1513,43 @@ impl App {
         }
     }
 
+    /// Puts a model on the list of those that go on after a limit, or takes it off.
+    fn fall_back(&mut self, id: &str) {
+        let Some(host) = self.host.clone() else {
+            return;
+        };
+        let mut list = host.fallback();
+        let on = !list.iter().any(|m| m == id);
+        if id == "off" {
+            list.clear();
+        } else if on {
+            if !id.contains('/') || !crate::popup::may_be_model(id) {
+                return self.say(
+                    "Name a model with its provider, such as groq/qwen/qwen3.8-27b",
+                    Tone::Bad,
+                );
+            }
+            list.push(id.into());
+        } else {
+            list.retain(|m| m != id);
+        }
+        let text = match list.as_slice() {
+            [] => "A limit is waited for, as nobody else goes on".into(),
+            _ if !on => format!("{} is off the list", one_line(id)),
+            [one] => format!("{} goes on when a limit is reached", one_line(one)),
+            all => format!(
+                "{} goes on after a limit, as number {} of {}",
+                one_line(id),
+                all.len(),
+                all.len()
+            ),
+        };
+        match host.set_fallback(list) {
+            Ok(()) => self.say(text, Tone::Good),
+            Err(e) => self.say(one_line(&e), Tone::Bad),
+        }
+    }
+
     fn pat(&mut self) {
         // Patted again when the last time is just over, it still enjoys it.
         self.roused = true;
@@ -1531,6 +1574,13 @@ impl App {
         };
         let lines = [
             ("Model", model),
+            (
+                "After a limit",
+                match self.host.as_ref().map_or(vec![], |h| h.fallback()) {
+                    l if l.is_empty() => "it waits, see /fallback".into(),
+                    l => format!("{} goes on", l.join(", then ")),
+                },
+            ),
             ("Mode", if self.plan { "plan" } else { "build" }.into()),
             ("Project", self.project.clone()),
             ("Session", place),

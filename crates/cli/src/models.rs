@@ -1,6 +1,6 @@
 //! The models of the user's providers: making one, what is known about it, and the list to choose from.
 
-use crate::{config::Settings, interface::chats};
+use crate::{config::Settings, interface::chats, relay};
 use anyhow::{Result, anyhow, bail, ensure};
 use rw_core::{CancellationToken, Delta, Provider, Reply, Request};
 use rw_engine::{Models, Sees};
@@ -53,7 +53,7 @@ impl Models for Catalog {
             return Ok(scripted::demo_at(Pace::Natural));
         }
         let server = self.0.server_for(model)?;
-        server.provider(None, effort)
+        Ok(relay::wrap(&self.0, model, server.provider(None, effort)?))
     }
 
     /// The configured limit, or one that leaves room for the reply in a model known to be small.
@@ -85,6 +85,12 @@ impl Models for Catalog {
         // A server without a list may still work, and one that is not there says so soon enough.
         warnings.retain(|w| !w.starts_with(rw_llm::NO_LIST));
         let name = model.or(self.0.user.model.as_deref()).unwrap_or_default();
+        // Some lists leave out what the provider's own documentation names.
+        if let Some((provider, bare)) = name.split_once('/')
+            && documented(provider, bare)
+        {
+            warnings.retain(|w| !w.starts_with("The server does not list"));
+        }
         if let Some(bare) = name.strip_prefix("local/")
             && self.0.user.provider.is_some()
             && !warnings.is_empty()
@@ -95,6 +101,14 @@ impl Models for Catalog {
         }
         warnings
     }
+}
+
+fn documented(provider: &str, model: &str) -> bool {
+    use rw_connect::catalogue::FreeModels;
+    let free = rw_connect::catalogue::provider(provider).and_then(|p| p.free.as_ref());
+    let named =
+        free.is_some_and(|f| matches!(f.models, FreeModels::Named(all) if all.contains(&model)));
+    named || (provider, model) == ("openrouter", "openrouter/free")
 }
 
 /// The providers that a model name can begin with. Those of `rewind setup`, and a server of one's own.

@@ -182,6 +182,7 @@ impl Tree {
 
 // ---------------------------------------------------------------- the model
 
+#[derive(Clone)]
 pub struct Request {
     pub system: String,
     pub messages: Vec<Message>,
@@ -197,6 +198,11 @@ pub enum Delta {
     /// The server asked for patience. Nothing is lost; the provider goes on by itself, or at once on `hurry`.
     Wait {
         seconds: u64,
+        reason: String,
+    },
+    /// Another model answers from here on, named as `SetModel` takes it. Without a reason it is the chosen one again.
+    Handed {
+        to: String,
         reason: String,
     },
 }

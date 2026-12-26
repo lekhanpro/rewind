@@ -424,7 +424,7 @@ impl Common {
     /// The failure as the user may see it. Some servers repeat the key in their error, so this is cleaned first:
     /// cutting first could leave half a key that is no longer recognised.
     fn say(&self, failure: &Failure) -> String {
-        let mut message = failure.message.clone();
+        let mut message = plain_limit(&failure.message).unwrap_or(failure.message.clone());
         let mut hint = failure.hint;
         if let Some(login) = &self.login {
             if let Some(plain) = login.explain(&message) {
@@ -1057,6 +1057,40 @@ async fn refused(mut response: Response) -> Failure {
     }
 }
 
+/// The one number that counts in the long text about a rate limit, such as "429: the limit of 7,000 tokens a minute is reached".
+fn plain_limit(said: &str) -> Option<String> {
+    let low = said.strip_prefix("429")?.to_lowercase();
+    let (unit, period) = ["request", "token"].into_iter().find_map(|unit| {
+        let (_, rest) = low.split_once(&format!("{unit}s per "))?;
+        let period = rest.split(|c: char| !c.is_alphabetic()).next()?;
+        ["second", "minute", "hour", "day", "month"]
+            .contains(&period)
+            .then_some((unit, period))
+    })?;
+    let number = low.match_indices("limit").find_map(|(i, _)| {
+        let rest = low[i + 5..].trim_start_matches([':', ' ']);
+        let digits: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_digit() || *c == ',')
+            .filter(char::is_ascii_digit)
+            .collect();
+        digits.parse::<u64>().ok().filter(|n| *n > 0)
+    })?;
+    let digits = number.to_string();
+    let mut nice = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            nice.push(',');
+        }
+        nice.push(c);
+    }
+    let s = if number == 1 { "" } else { "s" };
+    let a = if period == "hour" { "an" } else { "a" };
+    Some(format!(
+        "429: the limit of {nice} {unit}{s} {a} {period} is reached"
+    ))
+}
+
 /// What to do about refusals that many people meet.
 fn advice(said: &str) -> &'static str {
     let said = said.to_lowercase();
@@ -1076,6 +1110,9 @@ fn advice(said: &str) -> &'static str {
         "not support function",
     ]) {
         " (this model cannot call tools, which are needed to read and change files: choose another one)"
+    } else if has(&["restricted to byok"]) {
+        " (your OpenRouter workspace is set to use only keys of other companies that you stored there, so no other model \
+         works, free ones included: change that in its settings, or choose another provider with /model)"
     } else if has(&["perday"]) {
         " (the limit for today is used up; it starts anew at midnight Pacific time)"
     } else if has(&["limit: 0"]) {
@@ -1328,6 +1365,24 @@ fn short(text: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn says_limits_plainly() {
+        let groq = "429: Rate limit reached for model `qwen` in organization `org_1` service tier `on_demand` on input tokens per \
+                    minute (ITPM): Limit 7000, Used 5490, Requested 4037. Please try again in 21.66s. Need more tokens?";
+        assert_eq!(
+            plain_limit(groq).unwrap(),
+            "429: the limit of 7,000 tokens a minute is reached"
+        );
+        let gemini = "429: You exceeded your current quota. * Quota exceeded for metric: free_tier_requests, limit: 20, model: \
+                      gemini, description: Generate content requests per day limit exceeded on Free Tier.";
+        assert_eq!(
+            plain_limit(gemini).unwrap(),
+            "429: the limit of 20 requests a day is reached"
+        );
+        assert_eq!(plain_limit("429: The service may be overloaded"), None);
+        assert_eq!(plain_limit("400: 5 tokens per minute limit 3"), None);
+    }
 
     #[test]
     fn reads_errors_and_dates() {

@@ -81,6 +81,8 @@ pub struct Run {
     pub heard: Duration,
     /// Who works on it, when that is not the model of the session.
     pub who: String,
+    /// Its model as `SetModel` takes it, when that is another one, for the price.
+    pub by: Option<String>,
     pub ended: Option<Duration>,
     /// 0 to 1, how much is coming in.
     pub activity: f32,
@@ -1660,9 +1662,10 @@ impl App {
                 self.asks.retain(|q| q.id != id);
                 self.show_ask();
             }
-            Event::RunBy { run, who, .. } => {
+            Event::RunBy { run, who, name, .. } => {
                 if let Some(r) = self.runs.get_mut(&run) {
                     r.who = one_line(&who);
+                    r.by = name;
                     self.changed();
                 }
             }
@@ -1705,8 +1708,8 @@ impl App {
             }
         }
         for i in 0..self.tree.steps.len() {
-            let usage = self.tree.steps[i].usage;
-            self.add_cost(&usage);
+            let (run, usage) = (self.tree.steps[i].run, self.tree.steps[i].usage);
+            self.add_cost(run, &usage);
         }
         let last = self.tree.steps.len().saturating_sub(1) as StepId;
         (self.at, self.main) = (At::Step(last), At::Step(last));
@@ -1735,11 +1738,12 @@ impl App {
         }
     }
 
-    fn add_cost(&mut self, usage: &Usage) {
+    fn add_cost(&mut self, run: RunId, usage: &Usage) {
         if *usage == Usage::default() {
             return;
         }
-        let model = self.asked_model.as_deref();
+        let by = self.runs.get(&run).and_then(|r| r.by.as_deref());
+        let model = by.or(self.asked_model.as_deref());
         match self.host.as_ref().and_then(|h| h.cost(model, usage)) {
             Some(c) => self.spent.0 += c,
             None => self.spent.1 = false,
@@ -1935,6 +1939,7 @@ impl App {
             since: self.now,
             heard: self.now,
             who: String::new(),
+            by: None,
             ended: None,
             activity: 0.6,
             tokens: 0,
@@ -2080,7 +2085,7 @@ impl App {
         let first_child = self.tree.children(parent).next().is_none();
         let kind = step.kind;
         let usage = step.usage;
-        self.add_cost(&usage);
+        self.add_cost(run, &usage);
         self.tree.steps.push(step);
         let mut follow = self.travel.is_none()
             && self.at == At::Step(parent)

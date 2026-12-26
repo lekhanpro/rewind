@@ -154,7 +154,7 @@ impl Server {
                 match delta {
                     Delta::Text(t) => text += &t,
                     Delta::Thinking(t) => thinking += &t,
-                    Delta::Wait { .. } => {}
+                    Delta::Wait { .. } | Delta::Handed { .. } => {}
                 }
             }
             (text, thinking)

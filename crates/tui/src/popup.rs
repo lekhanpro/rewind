@@ -21,6 +21,11 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
         "Try the next prompt several times at once",
     ),
     ("model", "[name]", "Which model does the work"),
+    (
+        "fallback",
+        "[model|off]",
+        "Who goes on when the model has reached a limit",
+    ),
     ("plan", "[what]", "Plan first, without changing anything"),
     ("unapply", "", "Reverse the last apply"),
     ("connect", "", "Accounts, keys and models on this machine"),
@@ -93,6 +98,8 @@ pub(crate) const ALIASES: &[(&str, &str)] = &[
 pub enum Kind {
     /// Who keeps the user company.
     Buddy,
+    /// Models that go on after a limit.
+    Fallback,
     Command,
     File,
     /// Shell commands the user ran before. Nothing in it is marked until an arrow key says so.
@@ -327,7 +334,10 @@ impl App {
 
     /// Open a list to choose from. The composer becomes its filter until it closes.
     pub(crate) fn choose(&mut self, kind: Kind) {
-        if kind == Kind::Model && self.models.is_none() && self.host.is_some() {
+        if matches!(kind, Kind::Model | Kind::Fallback)
+            && self.models.is_none()
+            && self.host.is_some()
+        {
             self.effects.push(crate::app::Effect::ListModels);
         }
         if kind == Kind::Runner {
@@ -565,6 +575,27 @@ impl App {
                     ..pick(name, about)
                 });
                 filter(query, all.chain(more), 99)
+            }
+            Kind::Fallback => {
+                let now = self.host.as_ref().map_or(vec![], |h| h.fallback());
+                let mut all: Vec<Pick> = now
+                    .iter()
+                    .enumerate()
+                    .map(|(i, id)| pick(id, &format!("number {}, enter takes it off", i + 1)))
+                    .collect();
+                let models = self.models.iter().flatten();
+                all.extend(
+                    models
+                        .filter(|m| !now.contains(&m.id) && m.id != self.model)
+                        .map(|m| pick(&m.id, &m.about)),
+                );
+                if !now.is_empty() {
+                    all.push(Pick {
+                        value: "off".into(),
+                        ..pick("Off", "wait until the limit is over")
+                    });
+                }
+                filter(query, all.into_iter(), 300)
             }
             Kind::Model => {
                 let list = self.models.iter().flatten();

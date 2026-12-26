@@ -104,6 +104,8 @@ There are [no scores for how well it solves tasks](bench/README.md) yet, because
 
 Another model goes on with the same conversation. A Claude or Google account cannot be used this way, as those companies do not allow it. If you have their own program installed, [it can work as a guest](docs/teams.md#guests).
 
+Free offers have tight limits. `/fallback` names the models that go on when one is reached, so the work does not stop; the conversation then goes to their company as well. It is off until you choose somebody.
+
 `rewind setup` asks for all of this. By hand: name a model as `provider/model`, with `--model` or in the config, and give its key by variable or with `rewind keys add <provider>`.
 
 | Provider | Name | Key |

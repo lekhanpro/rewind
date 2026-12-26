@@ -66,6 +66,14 @@ pub trait Host: Send + Sync {
     }
     /// Does what the user asked for on the screen of `/plugins` and `/mcp`. Returns at once; `tell` gets the answers.
     fn shelf(&self, _ask: shelf::Ask, _tell: shelf::Tell) {}
+    /// The models that go on when the chosen one has reached a limit, in their order.
+    fn fallback(&self) -> Vec<String> {
+        vec![]
+    }
+    /// From now on, and remembered.
+    fn set_fallback(&self, _: Vec<String>) -> Result<(), String> {
+        Err("There are no other models here".into())
+    }
     /// Remember who keeps the user company, by its id, or "none".
     fn keep_pet(&self, _: &str) -> Result<(), String> {
         Ok(())

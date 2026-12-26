@@ -329,3 +329,30 @@ fn an_editor_hears_what_is_missing() {
     let (o, log) = w.run(&["acp", "--project", "/x"]);
     assert_eq!(o.status.code(), Some(2), "{log}");
 }
+
+#[test]
+fn another_model_goes_on_after_a_limit() {
+    let hello = || vec![Turn::say("hello")];
+    // Without somebody named for it, the limit is waited for.
+    let w = World::new(hello(), vec![Planned(1, Fault::Limit(1))]);
+    let (o, log) = w.run(&["run", "--model", "local/one", "hi"]);
+    assert!(o.status.success(), "{log}");
+    assert!(w.asked().iter().all(|b| b["model"] == "one"));
+
+    let w = World::new(hello(), vec![Planned(1, Fault::Limit(600))]);
+    w.config("fallback = \"local/two\"\n");
+    let began = std::time::Instant::now();
+    let (o, log) = w.run(&["run", "--model", "local/one", "hi"]);
+    assert!(o.status.success(), "{log}");
+    assert!(began.elapsed() < Duration::from_secs(20), "{log}");
+    assert!(log.contains("Going on with local/two"), "{log}");
+    let asked: Vec<_> = w.asked().iter().map(|b| b["model"].clone()).collect();
+    assert_eq!(asked, ["one", "two"]);
+
+    // An error that another model cannot help with stays one.
+    let w = World::new(hello(), vec![Planned(1, Fault::Status(400))]);
+    w.config("fallback = \"local/two\"\n");
+    let (o, log) = w.run(&["run", "--model", "local/one", "hi"]);
+    assert!(!o.status.success(), "{log}");
+    assert!(w.asked().iter().all(|b| b["model"] == "one"));
+}

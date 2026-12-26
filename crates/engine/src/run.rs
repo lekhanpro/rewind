@@ -927,6 +927,18 @@ impl Run {
         });
     }
 
+    fn handed(&self, to: String, reason: String) {
+        if !reason.is_empty() {
+            self.engine.notice(format!("Going on with {to}"), reason);
+        }
+        self.engine.emit(Event::RunBy {
+            run: self.id,
+            who: to.split_once('/').map_or(&*to, |t| t.1).into(),
+            name: Some(to),
+            guest: false,
+        });
+    }
+
     async fn request(&mut self, layer: LayerId, parts: &[Part]) -> anyhow::Result<Option<Reply>> {
         let system = match &self.system {
             Some(s) => s.clone(),
@@ -965,7 +977,7 @@ impl Run {
         let mut length = 0;
         let (mut waited, mut began) = (false, false);
         let reply = pump(reply, rx, |delta| {
-            let waits = matches!(delta, Delta::Wait { .. });
+            let waits = matches!(delta, Delta::Wait { .. } | Delta::Handed { .. });
             if waited && !waits {
                 self.asks(&model);
             }
@@ -982,6 +994,7 @@ impl Run {
             }
             match delta {
                 Delta::Wait { seconds, reason } => self.waits(seconds, reason),
+                Delta::Handed { to, reason } => self.handed(to, reason),
                 Delta::Text(text) => {
                     self.unsaved.push_str(&text);
                     if chant.hears(&text) {
@@ -1197,10 +1210,10 @@ impl Run {
                 let (tx, rx) = mpsc::channel(64);
                 self.asks(&model);
                 let reply = model.reply(request, tx, self.cancel.clone());
-                let reply = pump(reply, rx, |delta| {
-                    if let Delta::Wait { seconds, reason } = delta {
-                        self.waits(seconds, reason);
-                    }
+                let reply = pump(reply, rx, |delta| match delta {
+                    Delta::Wait { seconds, reason } => self.waits(seconds, reason),
+                    Delta::Handed { to, reason } => self.handed(to, reason),
+                    Delta::Text(_) | Delta::Thinking(_) => {}
                 });
                 let written = reply.await.and_then(|reply| {
                     spent += reply.usage;

@@ -2428,6 +2428,7 @@ dependencies = [
  "clap",
  "clap_complete",
  "futures",
+ "httpdate",
  "jiff",
  "reqwest",
  "rustix",

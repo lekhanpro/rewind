@@ -63,6 +63,8 @@ pub struct User {
     pub effort: Option<String>,
     /// The longest to wait for one reply when the provider says that a limit is used up.
     pub max_wait_secs: Option<u64>,
+    /// Models that go on when the chosen one has reached a limit, with commas between them.
+    pub fallback: Option<String>,
     /// Who keeps the user company, by name, or "none".
     pub companion: Option<String>,
     /// When to ring and to tell the desktop that something is finished or waits.
@@ -205,6 +207,7 @@ const USER_KEYS: &[&str] = &[
     "context_tokens",
     "effort",
     "max_wait_secs",
+    "fallback",
     "companion",
     "notify",
     "keys",

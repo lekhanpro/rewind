@@ -154,6 +154,12 @@ fn placeholder(app: &App) -> String {
                 return "Which model? Asking what there is".into();
             }
             Kind::Model => return "Which model?".into(),
+            Kind::Fallback if app.models.is_none() && app.host.is_some() => {
+                return "Who goes on after a limit? Asking what there is".into();
+            }
+            Kind::Fallback => {
+                return "Who goes on after a limit? The conversation then goes there".into();
+            }
             Kind::Session => return "Which session?".into(),
             Kind::Jobs if app.jobs.is_none() => return "Asking what runs".into(),
             Kind::Jobs => return "enter opens it in your browser, ctrl+x stops it".into(),
@@ -724,7 +730,10 @@ fn status_line(app: &App, buf: &mut Buffer, area: Rect) -> Option<Rect> {
         Some(race) => race.runs.iter().filter_map(|r| app.runs.get(r)).any(waits),
         None => matches!(app.at, At::Live(id) if app.runs.get(&id).is_some_and(waits)),
     };
-    let stop = if waits && app.editor.is_empty() && app.queued.is_empty() {
+    let alone = app.can_switch && app.host.as_ref().is_some_and(|h| h.fallback().is_empty());
+    let stop = if waits && app.editor.is_empty() && alone && area.width >= 100 {
+        "  enter tries now  /fallback goes on elsewhere  esc to stop"
+    } else if waits && app.editor.is_empty() && app.queued.is_empty() {
         "  enter tries now  esc to stop"
     } else if race.is_none() && matches!(app.at, At::Step(_)) {
         ""

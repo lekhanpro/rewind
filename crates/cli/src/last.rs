@@ -95,6 +95,25 @@ impl Last {
     }
 }
 
+/// What went wrong, so that it can still be looked up when the window is closed.
+fn write_down(session: &Path, text: &str) {
+    use std::{io::Write, os::unix::fs::OpenOptionsExt};
+    const MOST: u64 = 1 << 20;
+    let file = session.join("errors.log");
+    if fs::metadata(&file).is_ok_and(|m| m.len() > MOST) {
+        return;
+    }
+    let log = fs::File::options()
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        .open(file);
+    if let Ok(mut log) = log {
+        let now = httpdate::fmt_http_date(std::time::SystemTime::now());
+        let _ = writeln!(log, "{now}  {}", text.replace('\n', "\n    "));
+    }
+}
+
 type Pipes = (mpsc::Sender<Command>, mpsc::Receiver<Event>);
 
 /// Sits between the engine and whoever uses it, and writes down each change of the model.
@@ -129,6 +148,9 @@ pub fn note(settings: Settings, last: Option<Last>, session: PathBuf, engine: Pi
                     last.write(&session);
                     now = Some(last);
                 }
+            }
+            if let Event::Error { text, .. } = &event {
+                write_down(&session, text);
             }
             if events.send(event).await.is_err() {
                 break;

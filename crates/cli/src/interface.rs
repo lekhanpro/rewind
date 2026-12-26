@@ -442,6 +442,21 @@ impl Host for World {
         }
     }
 
+    fn fallback(&self) -> Vec<String> {
+        crate::relay::list()
+    }
+
+    fn set_fallback(&self, list: Vec<String>) -> Result<(), String> {
+        for name in &list {
+            self.settings
+                .server_for(Some(name))
+                .map_err(|e| format!("{name} cannot be used: {e:#}"))?;
+        }
+        config::keep(&[("fallback", &list.join(", "))]).map_err(|e| format!("{e:#}"))?;
+        crate::relay::set(list);
+        Ok(())
+    }
+
     fn keep_pet(&self, id: &str) -> Result<(), String> {
         config::keep(&[("companion", id)]).map_err(|e| format!("{e:#}"))
     }

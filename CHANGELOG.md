@@ -11,6 +11,7 @@ The first version.
 - Commits, new branches and tags of the agent can come along when you apply, with a page that lists them, and `/unapply` takes them back.
 - A sandbox for all commands, without network unless you agree.
 - The agent can keep programs running, such as a development server, while it works. They see its changes, each lane of a race has its own, and `/jobs` lists them, opens them in your browser and stops them.
+- `/fallback`: another of your models goes on when the chosen one has reached a limit or cannot be reached, in the middle of the work if need be.
 - Races of several attempts with a check that decides, automatic checks, and bisect.
 - Anthropic, OpenAI, OpenRouter, DeepSeek, Google Gemini, Groq, Ollama, and any server with one of their formats.
 - `/connect`, `/model` and `rewind connect`: sign in with ChatGPT or OpenRouter, add keys for 18 providers, and use models on this machine, with what each costs and does with your content.

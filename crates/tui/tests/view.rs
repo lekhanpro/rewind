@@ -150,6 +150,7 @@ fn add(
         usage: Usage::default(),
         at: 0,
         took_ms: 0,
+        typed: None,
     });
 }
 
@@ -633,6 +634,7 @@ fn raced(w: u16, h: u16, n: u32, winner: Option<u32>) -> Ui {
         usage: Usage::default(),
         at: 0,
         took_ms: 0,
+        typed: None,
     };
     let said = vec![Message::User {
         text: "Faster, please".into(),

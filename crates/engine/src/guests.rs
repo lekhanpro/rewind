@@ -713,6 +713,7 @@ impl Run {
                     changes: draft.changes,
                     usage,
                     took_ms: draft.took_ms,
+                    typed: None,
                 })?;
                 self.tell_use();
             }

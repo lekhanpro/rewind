@@ -68,9 +68,14 @@ fn write(out: &mut String, step: &Step) {
                 }
             }
             Message::User { text } => {
-                let quoted = clean(text);
+                // What the user typed, and below it what the model got for that.
+                let typed = step.typed.as_ref().filter(|_| *m == step.messages[0]);
+                let quoted = match typed {
+                    Some(line) => format!("{}\n\n{}", clean(line), clean(text)),
+                    None => clean(text),
+                };
                 let quoted: Vec<_> = quoted.trim().lines().map(|l| format!("> {l}")).collect();
-                let who = if crate::place::by_user(text) {
+                let who = if rw_core::by_user(text) {
                     "You"
                 } else {
                     "Told to the model"
@@ -209,6 +214,7 @@ mod tests {
             usage: Usage::default(),
             at: 0,
             took_ms: 0,
+            typed: None,
         };
         let mut model = step(
             2,

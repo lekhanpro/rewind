@@ -361,8 +361,22 @@ impl Choice {
 
 struct Prompt {
     text: String,
-    /// The title and what the user typed, when `text` was made from a file.
-    made_from: Option<(String, String)>,
+    /// What the user typed, when `text` was made from a file.
+    made_from: Option<Typed>,
+}
+
+/// A command with what stands after it.
+struct Typed {
+    name: String,
+    args: String,
+}
+
+impl Typed {
+    fn line(&self) -> String {
+        format!("/{} {}", self.name, self.args.trim())
+            .trim_end()
+            .into()
+    }
 }
 
 impl From<String> for Prompt {
@@ -698,7 +712,7 @@ impl Engine {
                 return false;
             }
         };
-        let typed = prompt.made_from.as_ref().map_or(&prompt.text, |m| &m.1);
+        let typed = prompt.made_from.as_ref().map_or(&prompt.text, |m| &m.args);
         let files = self.attach(at, &prompt.text, typed).await;
         let first = self.next_run.fetch_add(lanes, Ordering::Relaxed);
         let hooked = Some(prompt.text.clone()).filter(|t| !t.trim().is_empty());
@@ -848,8 +862,12 @@ impl Engine {
                 "Say what to plan, such as: /plan add a dark theme"
             );
         }
-        let title = made_from.map_or_else(|| title::of_prompt(&text), |m| m.0);
-        self.add_titled(at, title, text, files, run)
+        let typed = made_from.map(|m| m.line());
+        let title = match &typed {
+            Some(line) => text::one_line(line, 60),
+            None => title::of_prompt(&text),
+        };
+        self.add_said(at, title, text, files, run, typed)
     }
 
     fn add_message(&self, at: StepId, text: String, run: RunId) -> anyhow::Result<StepId> {
@@ -863,6 +881,18 @@ impl Engine {
         text: String,
         files: Vec<Media>,
         run: RunId,
+    ) -> anyhow::Result<StepId> {
+        self.add_said(at, title, text, files, run, None)
+    }
+
+    fn add_said(
+        &self,
+        at: StepId,
+        title: String,
+        text: String,
+        files: Vec<Media>,
+        run: RunId,
+        typed: Option<String>,
     ) -> anyhow::Result<StepId> {
         let mut messages = vec![Message::User { text }];
         if !files.is_empty() {
@@ -878,6 +908,7 @@ impl Engine {
             changes: vec![],
             usage: Usage::default(),
             took_ms: 0,
+            typed,
         })
     }
 

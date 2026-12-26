@@ -54,6 +54,7 @@ pub fn bench() -> Bench {
         usage: Usage::default(),
         at: 0,
         took_ms: 0,
+        typed: None,
     };
     Bench {
         temp,
@@ -216,6 +217,7 @@ impl Bench {
             usage: Usage::default(),
             at: 0,
             took_ms: 0,
+            typed: None,
         });
         id
     }

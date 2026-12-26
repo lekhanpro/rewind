@@ -225,6 +225,7 @@ mod tests {
             usage: Usage::default(),
             at: 0,
             took_ms: 0,
+            typed: None,
         }
     }
 

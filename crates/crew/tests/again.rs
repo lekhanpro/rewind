@@ -36,6 +36,7 @@ impl Rig {
             usage: Usage::default(),
             at: T0,
             took_ms: 0,
+            typed: None,
         };
         let mut rig = Rig {
             tree: Tree { steps: vec![root] },
@@ -96,6 +97,7 @@ impl Rig {
             },
             at: self.now,
             took_ms: 50,
+            typed: None,
         };
         self.tree.steps.push(step.clone());
         self.hear(Core::StepAdded { step });

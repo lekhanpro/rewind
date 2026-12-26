@@ -28,8 +28,7 @@ const DOUBLE: Duration = ms(400);
 
 /// What the engine said to send the model back to work, and not the user.
 fn sent_on(step: &Step) -> bool {
-    let first = step.messages.first();
-    matches!(first, Some(Message::User { text }) if text.starts_with("[Rewind: goal, "))
+    step.asked().is_some_and(|t| !rw_core::by_user(t))
 }
 
 /// What a key means to a question.
@@ -1760,10 +1759,8 @@ impl App {
             return self.say("There is nothing to undo", Tone::Plain);
         };
         let s = &self.tree.steps[id as usize];
-        let text = match s.messages.first() {
-            Some(Message::User { text }) if s.layer.is_none() => text.clone(),
-            _ => String::new(),
-        };
+        let text = s.asked().filter(|_| s.layer.is_none());
+        let text = text.unwrap_or_default().to_string();
         self.travel = Some(self.at);
         self.select(At::Step(parent));
         self.end_travel(true);

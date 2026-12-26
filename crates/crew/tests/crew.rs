@@ -726,6 +726,7 @@ fn step(
             usage,
             at: 0,
             took_ms: 0,
+            typed: None,
         },
     }
 }

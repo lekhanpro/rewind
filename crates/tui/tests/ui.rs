@@ -87,6 +87,7 @@ fn step(id: StepId, parent: Option<StepId>, run: RunId, kind: StepKind, text: &s
         },
         at: 1000 * id as u64,
         took_ms: 5,
+        typed: None,
     }
 }
 

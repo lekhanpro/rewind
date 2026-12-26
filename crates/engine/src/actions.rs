@@ -1,7 +1,7 @@
 //! What the user can type after a slash, apart from what the interface does itself.
 
-use crate::text::{one_line, thousands};
-use crate::{Engine, Prompt, context, lock, ondemand, solo, tools};
+use crate::text::thousands;
+use crate::{Engine, Prompt, Typed, context, lock, ondemand, solo, tools};
 use rw_core::*;
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -164,10 +164,12 @@ impl Engine {
             }
             _ => match self.own_action(name, args) {
                 Some(Ok(text)) => {
-                    let title = one_line(&format!("/{name} {args}"), 60);
                     let prompt = Prompt {
                         text,
-                        made_from: Some((title, args.into())),
+                        made_from: Some(Typed {
+                            name: name.into(),
+                            args: args.into(),
+                        }),
                     };
                     self.begin(jobs, at, prompt, None, VecDeque::new()).await;
                 }

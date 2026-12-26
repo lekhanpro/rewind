@@ -79,6 +79,7 @@ fn step(
         },
         at: now_ms(),
         took_ms: 900,
+        typed: None,
     }
 }
 

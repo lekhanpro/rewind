@@ -100,6 +100,7 @@ impl Run {
             changes,
             usage: Usage::default(),
             took_ms: started.elapsed().as_millis() as u64,
+            typed: None,
         })?;
         self.keep_programs(true).await;
         Ok(if self.cancel.is_cancelled() {

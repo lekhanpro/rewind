@@ -8,7 +8,7 @@ use crate::session::NewStep;
 use crate::text::{cut_middle, one_line};
 use crate::tools::CANCELLED;
 use crate::tools::search::quote_path;
-use crate::{Engine, Prompt, lock};
+use crate::{Engine, Prompt, Typed, lock};
 use anyhow::{Context, anyhow, bail, ensure};
 use async_trait::async_trait;
 use futures::FutureExt;
@@ -269,7 +269,10 @@ impl Engine {
                     "Use the `workflow` tool for this: read its guide, look at what there is to do, write a script for it and \
                      start it.\n\n{args}"
                 );
-                let made_from = Some((one_line(&format!("/workflow {args}"), 60), args.into()));
+                let made_from = Some(Typed {
+                    name: "workflow".into(),
+                    args: args.into(),
+                });
                 let prompt = Prompt { text, made_from };
                 self.begin(jobs, at, prompt, None, VecDeque::new()).await;
             }
@@ -958,6 +961,7 @@ impl Run {
             changes,
             usage: Usage::default(),
             took_ms: started.elapsed().as_millis() as u64,
+            typed: None,
         })?;
         self.tell_ended(&mut over.live, &outcome, Some(self.tip), &taken);
         Ok(match outcome.how {
@@ -1229,6 +1233,7 @@ impl Staff {
             changes,
             usage: Usage::default(),
             took_ms: 0,
+            typed: None,
         })?;
         let flow = self.flow.load(Ordering::Relaxed);
         engine.emit(Event::WorkflowAgentRun {

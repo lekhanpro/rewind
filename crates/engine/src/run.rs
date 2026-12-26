@@ -455,6 +455,7 @@ impl Run {
             changes: vec![],
             usage: std::mem::take(&mut self.spent),
             took_ms: 0,
+            typed: None,
         });
         match added {
             Ok(id) => self.tip = id,
@@ -632,6 +633,7 @@ impl Run {
             changes,
             usage,
             took_ms: started.elapsed().as_millis() as u64,
+            typed: None,
         })?;
         self.unsaved.clear();
         self.keep_programs(changed || draft.touched).await;

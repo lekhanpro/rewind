@@ -1750,10 +1750,8 @@ impl App {
             .iter()
             .filter(|s| s.kind == StepKind::User && s.layer.is_none())
         {
-            for m in &s.messages {
-                if let Message::User { text } = m {
-                    self.editor.remember_prompt(text);
-                }
+            if let Some(text) = s.asked().filter(|t| rw_core::by_user(t)) {
+                self.editor.remember_prompt(text);
             }
         }
         for i in 0..self.tree.steps.len() {
@@ -2855,6 +2853,7 @@ mod tests {
             usage: Usage::default(),
             at: 0,
             took_ms: 0,
+            typed: None,
         };
         let tree = Tree {
             steps: vec![

@@ -10,7 +10,7 @@
 
 use crate::config::{data_dir, home};
 use anyhow::{Context, Result, bail, ensure};
-use rw_core::{Message, ROOT, Step, StepKind, Tree};
+use rw_core::{ROOT, Step, StepKind, Tree, by_user};
 use std::{
     collections::HashSet,
     ffi::OsStr,
@@ -122,12 +122,6 @@ pub struct Seen {
     pub steps: usize,
     /// What the user said, oldest first.
     pub prompts: Vec<String>,
-}
-
-/// The engine and hooks speak to the model in messages of the user, too.
-pub fn by_user(text: &str) -> bool {
-    let others = ["[Not from the user: ", "[Added by a hook]", "[Rewind: "];
-    !others.iter().any(|o| text.starts_with(o))
 }
 
 fn short(text: &str) -> String {
@@ -462,10 +456,10 @@ impl Store {
                 continue;
             }
             if step.layer.is_none()
-                && let Some(Message::User { text }) = step.messages.first()
+                && let Some(text) = step.asked()
                 && by_user(text)
             {
-                seen.prompts.push(text.clone());
+                seen.prompts.push(text.into());
             }
             if step.parent == Some(ROOT) {
                 let steps = vec![step.clone()];

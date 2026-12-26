@@ -41,6 +41,7 @@ fn step(
         usage: Usage::default(),
         at: 0,
         took_ms: 0,
+        typed: None,
     }
 }
 
@@ -296,6 +297,46 @@ fn what_was_answered_stays_in_view() {
     let ui = Ui::new(tree);
     ui.sees("Asked Which database?");
     ui.sees("The user chose: SQLite");
+}
+
+#[test]
+fn a_command_of_ones_own_shows_what_was_typed() {
+    let mut tree = root();
+    let text = "Look over the prices of eggs.\n\nSay what you found.".to_string();
+    let mut asked = step(
+        1,
+        Some(0),
+        StepKind::User,
+        vec![Message::User { text }],
+        &[],
+    );
+    asked.typed = Some("/prices eggs".into());
+    tree.steps.push(asked);
+    let mut ui = Ui::new(tree);
+    ui.sees("/prices eggs");
+    ui.lacks("Say what you found.");
+    ui.press(KeyCode::Char('o'), CTRL);
+    ui.sees("/prices eggs");
+    ui.sees("Say what you found.");
+    ui.press(KeyCode::Char('o'), CTRL);
+    ui.say("/undo");
+    assert_eq!(ui.app.editor.text(), "/prices eggs");
+}
+
+#[test]
+fn what_the_engine_tells_the_model_is_no_prompt() {
+    let mut tree = worked();
+    let text = "[Rewind: goal, round 2 of 10]\nYou stopped too early.".to_string();
+    let round = vec![Message::User { text }];
+    let mut round = step(3, Some(2), StepKind::User, round, &[]);
+    round.title = "Goal, round 2 of 10".into();
+    tree.steps.push(round);
+    let mut ui = Ui::new(tree);
+    ui.sees("  Goal, round 2 of 10");
+    ui.lacks("▸ Goal, round 2");
+    ui.lacks("You stopped too early.");
+    ui.press(KeyCode::Char('o'), CTRL);
+    ui.sees("You stopped too early.");
 }
 
 fn goal(round: u32) -> Event {

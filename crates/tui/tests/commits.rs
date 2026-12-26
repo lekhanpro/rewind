@@ -49,6 +49,7 @@ impl Ui {
             usage: Usage::default(),
             at: 0,
             took_ms: 0,
+            typed: None,
         };
         let mut app = opts.app();
         app.update(Event::Ready {

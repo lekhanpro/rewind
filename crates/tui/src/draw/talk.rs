@@ -165,6 +165,8 @@ enum Item<'a> {
     Said(StepId),
     Shell(StepId),
     Text(StepId, usize),
+    /// What the engine or a hook told the model.
+    Added(StepId, usize),
     Attached(StepId, usize),
     Quiet(Vec<(StepId, &'a ToolCall)>),
     Tool(StepId, usize, usize),
@@ -201,7 +203,9 @@ pub fn lay_out(app: &mut App, w: usize) {
             continue;
         }
         let loud = matches!(&item, Item::Extra(i) if matches!(app.extras[*i].1, Extra::Error(_)));
-        let now_tight = rows.len() == 1 && !loud && !matches!(item, Item::Said(_) | Item::Text(..));
+        let now_tight = rows.len() == 1
+            && !loud
+            && !matches!(item, Item::Said(_) | Item::Added(..) | Item::Text(..));
         // Lines about what was done stand together; everything else gets air.
         let gap = !blocks.is_empty() && !(tight && now_tight);
         at += gap as usize;
@@ -243,6 +247,7 @@ fn step_of(app: &App, item: &Item) -> StepId {
         Item::Said(s)
         | Item::Shell(s)
         | Item::Text(s, _)
+        | Item::Added(s, _)
         | Item::Attached(s, _)
         | Item::Tool(s, ..)
         | Item::Loose(s) => *s,
@@ -273,6 +278,10 @@ fn items(app: &App) -> Vec<Item<'_>> {
             match m {
                 Message::Files { .. } => out.push(Item::Attached(id, mi)),
                 Message::User { .. } if step.layer.is_some() => out.push(Item::Shell(id)),
+                // Hooks and the engine speak in between, and that is no prompt.
+                Message::User { text } if mi > 0 || !by_user(text) => {
+                    out.push(Item::Added(id, mi));
+                }
                 Message::User { .. } => out.push(Item::Said(id)),
                 Message::Assistant { text, calls, .. } => {
                     if !text.trim().is_empty() {
@@ -367,6 +376,7 @@ fn identity(app: &App, item: &Item) -> (u64, u64, Option<StepId>) {
     let (id, state, wants) = match item {
         Item::Said(s) => (key((1, s)), 0, None),
         Item::Text(s, m) => (key((2, s, m)), 0, None),
+        Item::Added(s, m) => (key((10, s, m)), 0, None),
         Item::Attached(s, m) => (key((9, s, m)), 0, None),
         Item::Quiet(l) => (key((3, l[0].0, &l[0].1.id)), key(l.len()), None),
         Item::Tool(s, m, c) => {
@@ -397,13 +407,23 @@ fn rows(app: &App, item: &Item, toggle: u64, w: usize) -> Vec<Row> {
     let mut out = match item {
         Item::Said(s) => match app.tree.steps[*s as usize].messages.first() {
             Some(Message::User { text }) => {
-                let mut rows = said(&clean(text), w, t);
-                let at = app.tree.steps[*s as usize].at;
+                let step = &app.tree.steps[*s as usize];
+                let typed = step.typed.as_ref();
+                let mut rows = said(&clean(typed.unwrap_or(text)), w, t);
+                let at = step.at;
                 if let Some(first) = rows.first_mut().filter(|_| at > 0 && w >= TIMED) {
                     first.right = Some((time_of(at), t.faint()));
                 }
                 if let Some(last) = fold(&mut rows, open, t) {
                     rows[last].act = Some(Act::Toggle(toggle));
+                }
+                if typed.is_some() {
+                    // What the command stands for. The model got only that.
+                    if open {
+                        rows.push(Row::default());
+                        rows.extend(wrap_plain(clean(text).trim_end(), w, t.dim()));
+                    }
+                    rows[0].act = Some(Act::Toggle(toggle));
                 }
                 rows
             }
@@ -411,6 +431,10 @@ fn rows(app: &App, item: &Item, toggle: u64, w: usize) -> Vec<Row> {
         },
         Item::Text(s, m) => match &app.tree.steps[*s as usize].messages[*m] {
             Message::Assistant { text, .. } => md::render(&clean(text), w, t),
+            _ => vec![],
+        },
+        Item::Added(s, m) => match &app.tree.steps[*s as usize].messages[*m] {
+            Message::User { text } => added(&app.tree.steps[*s as usize], *m, text, open, w, t),
             _ => vec![],
         },
         Item::Attached(s, m) => match &app.tree.steps[*s as usize].messages[*m] {
@@ -438,6 +462,23 @@ fn rows(app: &App, item: &Item, toggle: u64, w: usize) -> Vec<Row> {
         if r.act.is_none() && !matches!(item, Item::Said(_) | Item::Text(..)) {
             r.act = Some(Act::Toggle(toggle));
         }
+    }
+    out
+}
+
+/// What the engine or a hook told the model, in a few words. All of it when it is opened.
+fn added(step: &Step, m: usize, text: &str, open: bool, w: usize, t: &Theme) -> Vec<Row> {
+    let text = clean(text);
+    let (first, rest) = text.split_once('\n').unwrap_or((&text, ""));
+    let name = match first.trim_matches(['[', ']']) {
+        // The title of a step is about its first message.
+        _ if m == 0 && !step.title.starts_with('[') => &step.title,
+        name => name.trim_start_matches("Rewind: "),
+    };
+    let mut out = vec![Row::text(fit(name, w), t.dim())];
+    if open {
+        let rest = wrap_plain(rest.trim(), w.saturating_sub(2), t.faint());
+        out.extend(rest.into_iter().map(|r| r.indent(2)));
     }
     out
 }

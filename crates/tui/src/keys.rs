@@ -85,7 +85,12 @@ impl App {
 
     pub fn on_paste(&mut self, text: &str) -> Vec<Command> {
         self.wake();
-        if self.desk.open {
+        if self.answers_in_words() {
+            let text = one_line(text);
+            if let Some(o) = self.asks.front_mut().and_then(|q| q.open.as_mut()) {
+                o.text.get_or_insert_default().push_str(&text);
+            }
+        } else if self.desk.open {
             self.desk.view.paste(text);
         } else if self.sits() {
             self.seat_paste(text);
@@ -95,7 +100,7 @@ impl App {
             self.connect_paste(text);
         } else if self.on_shelf() && self.asks.is_empty() && self.confirm.is_none() {
             self.shelf_paste(text);
-        } else if self.asks.front().is_some_and(|q| q.open.is_none()) {
+        } else if !self.asks.is_empty() {
             // It belongs to what is being written, and not to the question.
             self.wrote = Some(self.now);
             if self.drafts() {
@@ -125,6 +130,9 @@ impl App {
     pub fn on_clip(&mut self, clip: crate::Clip) -> Vec<Command> {
         match clip {
             crate::Clip::Text(text) => return self.on_paste(&text),
+            crate::Clip::Picture(_) if self.answers_in_words() => {
+                self.say("Only text can be an answer", Tone::Bad);
+            }
             crate::Clip::Picture(path) => {
                 self.wrote = Some(self.now);
                 self.editor
@@ -159,6 +167,9 @@ impl App {
             } else {
                 self.interrupt()
             };
+        }
+        if ctrl && key.code == KeyCode::Char('v') && self.answers_in_words() {
+            return self.effects.push(Effect::Clipboard);
         }
         if self.desk.open {
             return if self.outside_ask() {
@@ -503,6 +514,26 @@ impl App {
         !self.desk.open && !matches!(self.page, Some(Page::Connect(_) | Page::Shelf(_)))
     }
 
+    /// Whether the question in front is being answered in words, or would be with the next letter.
+    fn answers_in_words(&mut self) -> bool {
+        if self.desk.open && !self.outside_ask() {
+            return false;
+        }
+        let writing = self.wrote.is_some_and(|t| self.now < t + ASK_QUIET);
+        let busy = writing || self.drafts() && !self.editor.is_empty();
+        let Some(q) = self.asks.front() else {
+            return false;
+        };
+        let armed = q.shown.is_some_and(|s| self.now >= s + ASK_ARMS);
+        let open = q.open.as_ref();
+        open.is_some_and(|o| o.text.is_some() || o.choices.is_empty() && armed && !busy)
+    }
+
+    /// Never further than what is shown at once, or lines would go by unread.
+    fn ask_step(&self) -> usize {
+        self.hits.ask_rows.clamp(1, 4)
+    }
+
     /// What a key means to a question with `n` answers. An answer is marked first, by an arrow or its number, and only
     /// enter gives it. Letters are never one: they belong to what the user is writing, and are kept there.
     fn answer_key(
@@ -520,7 +551,7 @@ impl App {
         let busy = writing || writes && !self.editor.is_empty();
         let more = self.hits.ask_more;
         match code {
-            KeyCode::Char(' ') if more && !busy => self.ask_scroll += 4,
+            KeyCode::Char(' ') if more && !busy => self.ask_scroll += self.ask_step(),
             KeyCode::Char(' ') if !busy && self.unfold() => {}
             KeyCode::Char(c) if plain => {
                 let digit = c
@@ -548,14 +579,16 @@ impl App {
                 self.mark = None;
                 self.editor.backspace();
             }
-            KeyCode::PageUp => self.ask_scroll = self.ask_scroll.saturating_sub(4),
+            KeyCode::PageUp => self.ask_scroll = self.ask_scroll.saturating_sub(self.ask_step()),
             KeyCode::PageDown if !more && self.unfold() => {}
-            KeyCode::PageDown if more => self.ask_scroll += 4,
+            KeyCode::PageDown if more => self.ask_scroll += self.ask_step(),
             KeyCode::Enter if !armed => (self.mark, self.digit) = (None, None),
             _ if !armed => {}
             KeyCode::Esc => return Meant::No,
-            KeyCode::Up if more => self.ask_scroll = self.ask_scroll.saturating_sub(4),
-            KeyCode::Down if more => self.ask_scroll += 4,
+            KeyCode::Up if more => {
+                self.ask_scroll = self.ask_scroll.saturating_sub(self.ask_step())
+            }
+            KeyCode::Down if more => self.ask_scroll += self.ask_step(),
             KeyCode::Down | KeyCode::Tab => {
                 self.mark = Some(self.mark.map_or(0, |m| (m + 1) % n));
                 self.digit = None;
@@ -584,7 +617,7 @@ impl App {
             return false;
         };
         if std::mem::replace(&mut q.unfolded, true) {
-            self.ask_scroll += 4;
+            self.ask_scroll += self.ask_step();
         }
         true
     }
@@ -600,7 +633,7 @@ impl App {
             // The no is the last one, after both ways to agree.
             let no = 1 + always as usize;
             if self.hits.ask_more && matches!(meant, Meant::Answer(i) if i < no) {
-                self.ask_scroll += 4;
+                self.ask_scroll += self.ask_step();
                 return;
             }
             match meant {
@@ -623,7 +656,7 @@ impl App {
 
     /// The keys of a question that wants one of several answers, or words. None: nothing is decided yet.
     fn open_key(&mut self, code: KeyCode, plain: bool) -> Option<Command> {
-        let (now, drafts) = (self.now, self.drafts());
+        let (now, drafts, step) = (self.now, self.drafts(), self.ask_step());
         let q = self.asks.front_mut()?;
         let (id, shown) = (q.id, q.shown);
         let o = q.open.as_mut()?;
@@ -641,6 +674,8 @@ impl App {
                 }
                 KeyCode::Esc if n == 0 => return Some(Command::Answer { id, yes: false }),
                 KeyCode::Esc => o.text = None,
+                KeyCode::PageUp => self.ask_scroll = self.ask_scroll.saturating_sub(step),
+                KeyCode::PageDown => self.ask_scroll += step,
                 _ => {}
             }
             return None;
@@ -1948,7 +1983,7 @@ impl App {
                 self.touch();
                 let up = matches!(m.kind, MouseEventKind::ScrollUp);
                 let by: isize = if up { -3 } else { 3 };
-                if self.page.is_some() {
+                if self.page_shows() {
                     self.page_scroll = self.page_scroll.saturating_add_signed(by);
                 } else if self.popup.is_some() && contains(self.hits.popup, x, y) {
                     self.popup_move(by.signum());
@@ -2015,7 +2050,7 @@ impl App {
                     } else {
                         0
                     };
-                    if by != 0 && self.page.is_none() {
+                    if by != 0 && !self.page_shows() {
                         self.talk.jump_by(by);
                     }
                     let at = self.text_at(x, y);

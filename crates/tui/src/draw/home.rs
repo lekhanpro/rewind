@@ -34,7 +34,8 @@ pub fn draw(app: &mut App, buf: &mut Buffer, all: Rect) -> Option<Position> {
     // A little above the middle looks like the middle.
     let y = all.y + ((all.height - full) * 2).div_ceil(5);
     let x = all.x + (all.width - w) / 2;
-    let place = rect(x, y + 2, w, band.height().min(all.height));
+    let height = band.height().min(all.height);
+    let place = rect(x, (y + 2).min(all.bottom() - height), w, height);
     if gone > 0.0 {
         leave(app, buf, all, place, band, gone);
         // Nothing is typed anywhere until the composer stands still.
@@ -58,7 +59,7 @@ pub fn draw(app: &mut App, buf: &mut Buffer, all: Rect) -> Option<Position> {
     if below.y < bottom.y {
         facts(app, buf, below);
     }
-    if !app.label.is_empty() {
+    if !app.label.is_empty() && place.bottom() <= bottom.y {
         put_right(buf, bottom, bottom.y, &app.label, t.faint());
     }
     band::popup(app, buf, place, all, 0);

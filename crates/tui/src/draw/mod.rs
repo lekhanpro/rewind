@@ -57,6 +57,8 @@ pub struct Hits {
     pub(crate) strip: Rect,
     /// The question has more to read below.
     pub(crate) ask_more: bool,
+    /// How many lines of its details are shown at once.
+    pub(crate) ask_rows: usize,
 }
 
 pub(crate) fn contains(r: Rect, x: u16, y: u16) -> bool {
@@ -216,7 +218,7 @@ pub fn draw(app: &mut App, frame: &mut Frame) {
         None
     } else if app.sits() {
         crate::seat::draw(app, buf, all)
-    } else if app.page.is_some()
+    } else if app.page_shows()
         && !matches!(app.page, Some(Page::Pets | Page::Terminal(_)))
         && !app.on_connect()
         && !app.on_shelf()
@@ -492,13 +494,19 @@ fn page_view(app: &mut App, buf: &mut Buffer, all: Rect) -> Option<Position> {
         _ => 120,
     });
     let ask = band::page_question(app, w as usize);
-    let ask_rows = ask.len() as u16 + if ask.is_empty() { 0 } else { 2 };
+    // The answers matter more than the air around them.
+    let air = (all.height as usize >= ask.len() + 6) as u16;
+    let ask_rows = match ask.len() as u16 {
+        0 => 0,
+        n => (n + 2 * air).min(all.height - 1),
+    };
+    let gap = if ask.is_empty() { 1 } else { air };
     let top = (all.height >= 16) as u16;
     let text = rect(
         all.x + 2,
         all.y + top,
         w,
-        all.height.saturating_sub(top + 2 + ask_rows),
+        all.height.saturating_sub(top + 1 + gap + ask_rows),
     );
     app.bring_comments();
     let key = talk::key((
@@ -543,14 +551,14 @@ fn page_view(app: &mut App, buf: &mut Buffer, all: Rect) -> Option<Position> {
     let p = app.since(Some(app.page_opened), ms(160));
     dim(buf, text, &t, (1.0 - out_cubic(p)) * 0.8);
     if !ask.is_empty() {
-        let band = rect(all.x, text.bottom() + 1, all.width, ask_rows);
+        let band = rect(all.x, text.bottom() + gap, all.width, ask_rows);
         fill(buf, band, t.fill);
         for (i, r) in ask.iter().enumerate() {
             put_row(
                 buf,
                 band,
                 rect(text.x, band.y, text.width, band.height),
-                band.y + 1 + i as u16,
+                band.y + air + i as u16,
                 r,
             );
         }
@@ -559,7 +567,7 @@ fn page_view(app: &mut App, buf: &mut Buffer, all: Rect) -> Option<Position> {
     let foot = rect(all.x + 2, all.bottom() - 1, all.width - 4, 1);
     let below = last - app.page_scroll;
     let cursor = app.draw_field(buf, foot);
-    if !app.foot_taken() {
+    if !app.foot_taken() && !band::notice(app, buf, foot) {
         band::page_keys(app, buf, foot, below);
     }
     cursor
@@ -603,7 +611,7 @@ fn highlight(app: &App, buf: &mut Buffer) {
 }
 
 fn row_at(app: &App, n: usize) -> Option<&Row> {
-    if app.page.is_some() {
+    if app.page_shows() {
         return app.page_rows.as_ref()?.1.get(n);
     }
     match n.checked_sub(app.talk.total) {

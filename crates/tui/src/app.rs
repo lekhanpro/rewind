@@ -236,6 +236,7 @@ pub struct Armed {
 }
 
 /// Things in the conversation that are not steps. Each stands after a step.
+#[derive(Debug)]
 pub enum Extra {
     Notice {
         title: String,
@@ -2385,7 +2386,9 @@ impl App {
             self.travel = Some(self.at);
             self.notice = None;
             self.race_view = None;
-            self.popup = None;
+            if self.popup.is_some() {
+                self.close_popup();
+            }
             self.moving(GROW);
             self.changed();
         }
@@ -2612,7 +2615,9 @@ impl App {
             q.shown = Some(now);
             self.ask_scroll = 0;
             (self.mark, self.digit) = (None, None);
-            self.popup = None;
+            if self.popup.is_some() {
+                self.close_popup();
+            }
             self.notice = None;
             self.moving(GROW);
         }
@@ -2726,7 +2731,9 @@ impl App {
         }
         self.ask_anew();
         self.page = Some(page);
-        self.popup = None;
+        if self.popup.is_some() {
+            self.close_popup();
+        }
         self.page_scroll = 0;
         self.page_opened = self.now;
         self.selection = None;
@@ -2739,6 +2746,11 @@ impl App {
         {
             self.stale.extend(p.clear());
         }
+    }
+
+    /// A question stands in the conversation, and the page comes back after it.
+    pub(crate) fn page_shows(&self) -> bool {
+        self.page.is_some() && self.asks.is_empty() && self.confirm.is_none()
     }
 
     pub(crate) fn close_page(&mut self) {

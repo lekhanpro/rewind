@@ -40,8 +40,11 @@ pub type Line = Vec<(char, bool)>;
 impl Editor {
     /// With folded pastes in full.
     pub fn text(&self) -> String {
-        let mut out = String::with_capacity(self.text.len());
-        for c in self.text.chars() {
+        self.whole(&self.text)
+    }
+    fn whole(&self, text: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        for c in text.chars() {
             match self.fold(c) {
                 Some(p) => out.push_str(p),
                 None => out.push(c),
@@ -115,7 +118,11 @@ impl Editor {
     /// Replace the last `n` bytes before the cursor, as completion does.
     pub fn replace_before(&mut self, n: usize, text: &str) {
         self.remember();
-        self.cut(self.at - n, self.at);
+        // What was cut before stays, to be put back.
+        let from = self.at - n;
+        self.text.replace_range(from..self.at, "");
+        self.at = from;
+        self.browsing = None;
         self.put(text);
     }
     /// Empties the composer and remembers what it held.
@@ -251,7 +258,7 @@ impl Editor {
     }
     fn cut(&mut self, from: usize, to: usize) {
         if from < to {
-            self.yank = self.text[from..to].to_string();
+            self.yank = self.whole(&self.text[from..to]);
             self.text.replace_range(from..to, "");
         }
         self.at = from;
@@ -283,8 +290,7 @@ impl Editor {
     }
     pub fn paste_yank(&mut self) {
         self.remember();
-        self.text.insert_str(self.at, &self.yank);
-        self.at += self.yank.len();
+        self.put(&self.yank.clone());
     }
 
     /// Up a line, or into history from the first one.
@@ -355,7 +361,7 @@ impl Editor {
                 c if c == first => {
                     let (a, b) = (self.line_start(), self.line_end());
                     if first == 'y' {
-                        self.yank = self.text[a..b].to_string();
+                        self.yank = self.whole(&self.text[a..b]);
                     } else if first == 'd' {
                         let b = if b < self.text.len() { b + 1 } else { b };
                         self.delete_range(a, b);
@@ -376,7 +382,7 @@ impl Editor {
                     self.delete_range(a, b);
                     self.vim = Vim::Insert;
                 }
-                'y' => self.yank = self.text[a..b].to_string(),
+                'y' => self.yank = self.whole(&self.text[a..b]),
                 _ => {}
             }
             return true;

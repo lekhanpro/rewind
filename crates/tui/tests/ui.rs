@@ -807,6 +807,16 @@ fn a_rejected_prompt_comes_back() {
 }
 
 #[test]
+fn the_demo_says_where_connecting_works() {
+    for command in ["/connect", "/plugins"] {
+        let mut ui = Ui::with(120, 40, tree(4), options());
+        ui.say(command);
+        ui.rest();
+        ui.sees("Start plain rewind for this");
+    }
+}
+
+#[test]
 fn lists_filter_and_run() {
     let mut opts = options();
     opts.can_switch = true;

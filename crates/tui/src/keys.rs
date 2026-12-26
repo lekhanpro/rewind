@@ -35,6 +35,9 @@ enum Meant {
     No,
 }
 
+/// What the demo answers to commands that would reach accounts or plugins. It also says where they work.
+const DEMO_ONLY: &str = "Not in the demo. Start plain rewind for this";
+
 impl App {
     pub fn on_key(&mut self, key: KeyEvent) -> Vec<Command> {
         if key.kind != KeyEventKind::Release {
@@ -1297,10 +1300,10 @@ impl App {
             }
             "model" => self.chosen(Kind::Model, args),
             "plugins" | "plugin" if self.open_shelf(crate::shelf::Kind::Plugins) => {}
-            "plugins" | "plugin" => self.say("There are no plugins here", Tone::Plain),
+            "plugins" | "plugin" => self.say(DEMO_ONLY, Tone::Plain),
             "mcp" if args.is_empty() && self.open_shelf(crate::shelf::Kind::Servers) => {}
             "connect" if self.open_connect(true) => {}
-            "connect" => self.say("Nothing can be connected here", Tone::Plain),
+            "connect" => self.say(DEMO_ONLY, Tone::Plain),
             "effort" if args.is_empty() => self.choose(Kind::Effort),
             "effort" => self.chosen(Kind::Effort, args),
             "theme" if args.is_empty() && self.theme.flat() => {

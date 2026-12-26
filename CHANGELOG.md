@@ -20,6 +20,7 @@ Notable changes for people who use Rewind. Versions follow [Semantic Versioning]
 - Hooks can run when a session starts and ends, before older steps are summarised, when you are needed and when a helper is done: `SessionStart`, `SessionEnd`, `PreCompact`, `Notification` and `SubagentStop`, as in Claude Code.
 - ``!`command` `` lines in skills and commands run in the sandbox before the model reads the text, once you have agreed, and `allowed-tools` lets a skill use web pages, web search and MCP tools without a question for one turn.
 - `/loop 10m check the build` sends a prompt every 10 minutes while the session is open, 24 times unless you say otherwise. It says when the next round is, waits for work that is under way, and ends with esc or `/loop off`.
+- When a program that the agent keeps running ends, or prints a line that the agent asked about, the agent hears of it at its next turn. If it asked to be woken and nothing is at work, that turn begins by itself, once.
 
 ## 0.1.0 (2026-12-26)
 

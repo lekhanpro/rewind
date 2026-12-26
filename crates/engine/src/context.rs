@@ -110,9 +110,14 @@ const CUT_OFF: &str = "[This reply was cut off before it was complete.]";
 
 /// Whether the engine or a hook has added this, and not the user.
 pub fn is_added(text: &str) -> bool {
-    [crate::edits::MARK, crate::own::FROM_HOOK, crate::goal::MARK]
-        .iter()
-        .any(|mark| text.starts_with(mark))
+    [
+        crate::edits::MARK,
+        crate::own::FROM_HOOK,
+        crate::goal::MARK,
+        crate::programs::MARK,
+    ]
+    .iter()
+    .any(|mark| text.starts_with(mark))
 }
 
 /// Kept with a reply that broke off, so that the model can be told.

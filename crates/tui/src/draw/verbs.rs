@@ -120,6 +120,7 @@ pub fn words(call: &ToolCall) -> (&'static str, &'static str, String) {
                 ),
                 "stop" => ("Stopping", "Stopped", what),
                 "output" => ("Reading the output of", "Read the output of", what),
+                "watch" => ("Watching", "Watches", what),
                 _ => ("Looking at what runs", "Looked at what runs", String::new()),
             }
         }

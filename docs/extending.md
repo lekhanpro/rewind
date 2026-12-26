@@ -86,6 +86,12 @@ You are asked first, see [Trust](#trust). Without a yes, and in a script where n
 
 `/loop` alone shows what is on. There can be one at a time, and a session that you open again has none. Questions of the agent wait for you as always, so a round that asks holds up the next. There is no `/loop` in editors, since they only show what belongs to a prompt.
 
+## Programs that keep running
+
+With its tool `job` the agent starts a program that runs on while it works, such as a development server or a long build. It hears at its next turn when one has ended by itself. With `tell`, a regular expression, it also hears of lines that match, at most the 10 newest at once.
+
+With `wake` it does not have to look again and again: it finishes its answer, and when such a line comes or the program ends, a turn begins by itself, where the last work with that program ended. That happens once for each time it asks. It waits until nothing of yours is at work, and never comes after you have stopped the agent. Going on from a step before the program was started ends the program, as always. Editors and `rewind run` have no `wake`, since nobody would see that turn.
+
 ## Instructions
 
 In each folder Rewind reads `AGENTS.override.md` or else `AGENTS.md`, then `CLAUDE.md` or else `.claude/CLAUDE.md`, then `AGENTS.local.md` and `CLAUDE.local.md`. A file that says the same as another, or is a link to it, counts once.

@@ -29,7 +29,7 @@ const DOUBLE: Duration = ms(400);
 /// What the engine said to send the model back to work, and not the user.
 fn sent_on(step: &Step) -> bool {
     let first = step.messages.first();
-    matches!(first, Some(Message::User { text }) if text.starts_with("[Rewind: goal, "))
+    matches!(first, Some(Message::User { text }) if text.starts_with("[Rewind: goal, ") || text.starts_with("[Rewind: a program "))
 }
 
 /// What a key means to a question.

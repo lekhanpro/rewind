@@ -397,6 +397,9 @@ impl Run {
         let engine = self.engine.clone();
         *lock(&engine.owed) += std::mem::take(&mut self.spent);
         lock(&engine.ended).insert(self.id, self.tip);
+        if state == RunState::Cancelled {
+            self.stay_asleep();
+        }
         self.leave_programs();
         engine.end_goal(self.id, state);
         let live = lock(&engine.runs).remove(&self.id);
@@ -696,7 +699,11 @@ impl Run {
                 let messages: Vec<_> = messages.collect();
                 let said = messages.iter().filter_map(|m| match m {
                     // Those of the user, but not what sent it back to work.
-                    Message::User { text } if !text.starts_with(goal::MARK) => Some(text.clone()),
+                    Message::User { text }
+                        if !text.starts_with(goal::MARK) && !text.starts_with(programs::MARK) =>
+                    {
+                        Some(text.clone())
+                    }
                     _ => None,
                 });
                 let said = said.chain(answers::answered(&messages));

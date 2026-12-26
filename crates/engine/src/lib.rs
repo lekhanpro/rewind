@@ -442,6 +442,8 @@ enum Later {
         id: u32,
         text: String,
     },
+    /// A program has something that the agent wants to be woken for.
+    News,
     /// A run of the user is over.
     Over {
         run: RunId,
@@ -511,12 +513,15 @@ impl Engine {
         // When hooks hear that nothing goes on.
         let mut idle: Option<tokio::time::Instant> = None;
         let mut left = false;
+        // When the agent is woken for news of its programs.
+        let mut wake: Option<tokio::time::Instant> = None;
         loop {
             let until = async |at: Option<tokio::time::Instant>| match at {
                 Some(at) => tokio::time::sleep_until(at).await,
                 None => std::future::pending().await,
             };
             let (quiet, round) = (until(idle), until(self.next_round_at()));
+            let news = until(wake.filter(|_| lock(&self.open).is_empty()));
             tokio::select! {
                 _ = self.stop.cancelled() => break,
                 _ = quiet => {
@@ -524,6 +529,10 @@ impl Engine {
                     self.tell_idle();
                 }
                 _ = round => self.begin_round(&mut jobs).await,
+                _ = news => {
+                    wake = None;
+                    self.wake(&mut jobs).await;
+                }
                 c = commands.recv() => match c {
                     None => break,
                     Some(Command::Quit) => {
@@ -554,10 +563,12 @@ impl Engine {
                         None => self.prompts(&mut jobs, at, texts).await,
                     },
                     Later::Check { step, line } => self.check_step(&mut jobs, step, line),
+                    Later::News => wake = wake.or_else(|| self.wake_at()),
                     Later::Asked { id, text } => self.tell_question(id, text),
                     Later::Over { run } => {
                         lock(&self.open).remove(&run);
                         self.let_user_first();
+                        wake = self.wake_at();
                         idle = self.idle_from_now();
                     }
                 },
@@ -786,7 +797,8 @@ impl Engine {
             None => {
                 let by_hand = prompt.made_from.as_ref().map_or(&prompt.text, |m| &m.1);
                 let files = self.attach(at, &prompt.text, by_hand).await;
-                hooked = Some(prompt.text.clone()).filter(|t| !t.trim().is_empty());
+                let said = |t: &String| !t.trim().is_empty() && !context::is_added(t);
+                hooked = Some(prompt.text.clone()).filter(said);
                 self.add_prompt(at, prompt, files, first)
             }
         };

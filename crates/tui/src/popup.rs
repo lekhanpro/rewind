@@ -14,6 +14,7 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
         "Review the changes, then put them into your folder",
     ),
     ("undo", "", "Back to before your last prompt"),
+    ("rewind", "", "Go back in time, to any step"),
     (
         "race",
         "[lanes] [check]",
@@ -37,7 +38,15 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
     ("export", "[file]", "Write this conversation to a file"),
     ("copy", "", "Copy the last answer"),
     ("cost", "", "Tokens and money so far"),
-    ("buddy", "", "Hide or show Hue, your companion"),
+    ("status", "", "Model, project and what is switched on"),
+    ("find", "[word]", "Find something in this conversation"),
+    ("history", "", "Your earlier prompts, to send one again"),
+    (
+        "buddy",
+        "[name|hide|show]",
+        "Choose who keeps you company: a cat, a dog, a ghost ...",
+    ),
+    ("pet", "", "Pat your companion"),
     (
         "theme",
         "[name]",
@@ -65,8 +74,25 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
     ("quit", "", "Leave"),
 ];
 
+/// Names that people know from elsewhere, and what they are called here.
+pub(crate) const ALIASES: &[(&str, &str)] = &[
+    ("clear", "new"),
+    ("resume", "sessions"),
+    ("exit", "quit"),
+    ("login", "connect"),
+    ("usage", "cost"),
+    ("keys", "help"),
+    ("commands", "help"),
+    ("themes", "theme"),
+    ("models", "model"),
+    ("companion", "buddy"),
+    ("pets", "buddy"),
+];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
+    /// Who keeps the user company.
+    Buddy,
     Command,
     File,
     /// Shell commands the user ran before. Nothing in it is marked until an arrow key says so.
@@ -261,6 +287,13 @@ impl App {
             let first = first.value.clone();
             self.try_theme(&first);
         }
+        if let Some(first) = list
+            .first()
+            .filter(|_| kind == Kind::Buddy && !query.trim().is_empty())
+        {
+            let first = first.value.clone();
+            self.try_pet(&first);
+        }
         if list.is_empty() && matches!(kind, Kind::Command | Kind::File | Kind::Shell) {
             return self.drop_popup();
         }
@@ -321,6 +354,7 @@ impl App {
 
     pub(crate) fn close_popup(&mut self) {
         self.end_theme(false);
+        self.end_pet(false);
         if let Some(p) = self.popup.take()
             && let Some(d) = p.draft
         {
@@ -355,7 +389,14 @@ impl App {
                         },
                         ..pick(&a.name, "")
                     });
-                filter(query, mine.chain(theirs), 200)
+                // Only for those who type them, so that nothing is there twice.
+                let also = ALIASES
+                    .iter()
+                    .filter(|(n, _)| {
+                        !query.is_empty() && !self.actions.iter().any(|a| a.name == *n)
+                    })
+                    .map(|(n, of)| pick(n, &format!("The same as /{of}")));
+                filter(query, mine.chain(theirs).chain(also), 200)
             }
             Kind::File => {
                 let newest = self.changed_files();
@@ -498,6 +539,17 @@ impl App {
                 });
                 filter(query, all, 200)
             }
+            Kind::Buddy => {
+                let all = rw_buddy::Pet::ALL.into_iter().map(|p| Pick {
+                    value: p.id().into(),
+                    ..pick(p.name(), &format!("the {}", p.animal()))
+                });
+                let nobody = Pick {
+                    value: "none".into(),
+                    ..pick("Nobody", "work alone")
+                };
+                filter(query, all.chain([nobody]), 99)
+            }
             Kind::Theme => {
                 let all = rw_buddy::gallery::entries().into_iter().map(|e| Pick {
                     value: e.id.into(),
@@ -569,6 +621,9 @@ impl App {
             if p.kind == Kind::Theme {
                 let id = p.list[p.at].value.clone();
                 self.try_theme(&id);
+            } else if p.kind == Kind::Buddy {
+                let id = p.list[p.at].value.clone();
+                self.try_pet(&id);
             }
         }
         self.look_at_find();
@@ -584,7 +639,7 @@ impl App {
     }
 
     /// Files changed on the way to what is in view, by the newest change of each, and whether they are still there.
-    fn changed_files(&self) -> Vec<(String, bool)> {
+    pub(crate) fn changed_files(&self) -> Vec<(String, bool)> {
         let path = self.tree.path(self.anchor());
         let changes = path
             .iter()

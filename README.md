@@ -47,7 +47,7 @@ cd my-project
 rewind
 ```
 
-`/` lists all commands, `@` finds files, `!` runs a command of yours as a step.
+`/` lists all commands, `@` finds files, `!` runs a command of yours as a step. `/buddy` lets you choose who keeps you company: a chameleon, a cat, a dog, a penguin, an octopus, an axolotl or a ghost.
 
 `rewind -c` goes on where you stopped, with the same model, and `rewind sessions` lists what there is. Sessions stay with their project when you move or rename its folder.
 

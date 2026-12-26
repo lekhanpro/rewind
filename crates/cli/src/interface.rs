@@ -110,6 +110,11 @@ fn options(job: &Job, home: bool, servers: &Arc<mcp::Servers>) -> UiOptions {
             user.companion.as_deref().map(str::trim),
             Some("none" | "off" | "")
         ),
+        pet: user
+            .companion
+            .as_deref()
+            .and_then(rw_tui::Pet::find)
+            .unwrap_or_default(),
         notify: match user.notify {
             config::Notify::Away => rw_tui::Notify::Away,
             config::Notify::Always => rw_tui::Notify::Always,
@@ -435,6 +440,10 @@ impl Host for World {
         if let Some(shelf) = &self.shelf {
             shelf.clone().serve(ask, tell);
         }
+    }
+
+    fn keep_pet(&self, id: &str) -> Result<(), String> {
+        config::keep(&[("companion", id)]).map_err(|e| format!("{e:#}"))
     }
 
     fn keep(&self, look: &HomeLook) -> Result<(), String> {

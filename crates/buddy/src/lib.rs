@@ -1,4 +1,4 @@
-//! Everything drawn that is not text: Hue, the companion, and the living picture of the home screen, whose themes come from `rw_themes`.
+//! Everything drawn that is not text: the companions, of whom Hue was the first, and the living picture of the home screen, whose themes come from `rw_themes`.
 //!
 //! Both draw either with real pixels (the kitty graphics protocol) or with characters. `cell` is the size of one character cell in screen
 //! pixels, or None where the terminal has no graphics; `kitty::ask` finds out. With pixels leave the cells blank and write the bytes of
@@ -7,6 +7,7 @@
 pub mod gallery;
 mod glass;
 mod hue;
+mod kind;
 pub mod kitty;
 mod panel;
 mod pet;
@@ -17,6 +18,7 @@ mod scene;
 mod touch;
 
 pub use hue::{Act, Buddy};
+pub use kind::Pet;
 pub use panel::{Bell, Panel};
 pub use rw_themes::{Look, Rgb};
 

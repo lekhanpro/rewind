@@ -66,11 +66,17 @@ pub trait Host: Send + Sync {
     }
     /// Does what the user asked for on the screen of `/plugins` and `/mcp`. Returns at once; `tell` gets the answers.
     fn shelf(&self, _ask: shelf::Ask, _tell: shelf::Tell) {}
+    /// Remember who keeps the user company, by its id, or "none".
+    fn keep_pet(&self, _: &str) -> Result<(), String> {
+        Ok(())
+    }
     /// Remember how the user wants the home screen, for the next start. The error is for the user.
     fn keep(&self, _: &HomeLook) -> Result<(), String> {
         Ok(())
     }
 }
+
+pub use rw_buddy::Pet;
 
 /// When the user is told that something is finished or waits for an answer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -149,8 +155,10 @@ pub struct UiOptions {
     pub project: Option<std::path::PathBuf>,
     pub model: String,
     pub version: String,
-    /// Whether Hue is there.
+    /// Whether the companion is there.
     pub companion: bool,
+    /// Who that is.
+    pub pet: rw_buddy::Pet,
     pub vim: bool,
     /// When to ring and to tell the desktop.
     pub notify: Notify,
@@ -190,6 +198,7 @@ impl Default for UiOptions {
             model: String::new(),
             version: String::new(),
             companion: true,
+            pet: rw_buddy::Pet::Hue,
             vim: false,
             notify: Notify::default(),
             keys: Bindings::default(),

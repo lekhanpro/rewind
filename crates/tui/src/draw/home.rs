@@ -62,7 +62,27 @@ pub fn draw(app: &mut App, buf: &mut Buffer, all: Rect) -> Option<Position> {
         put_right(buf, bottom, bottom.y, &app.label, t.faint());
     }
     band::popup(app, buf, place, all, 0);
+    visit(app, buf, all, place);
     cursor
+}
+
+/// The companion stands on the composer while it is being chosen or patted.
+fn visit(app: &mut App, buf: &mut Buffer, all: Rect, place: Rect) {
+    let Some(b) = app.buddy.as_ref().filter(|_| app.visits()) else {
+        return;
+    };
+    let (w, h) = b.size(app.cell);
+    let Some(y) = place.y.checked_sub(h).filter(|&y| y >= all.y) else {
+        return;
+    };
+    // Before the end, which is round where the composer is glass.
+    let at = rect((place.right().saturating_sub(w + 5)).max(place.x), y, w, h);
+    app.hits.buddy = Some(at);
+    if app.cell.is_none() {
+        b.render(at, buf, app.depth());
+    } else {
+        app.pictures.buddy = Some(at);
+    }
 }
 
 /// The composer as it stands here: with a line about mode and model, and what waits for the next prompt above it.
@@ -136,6 +156,7 @@ fn living(app: &mut App, buf: &mut Buffer, all: Rect) -> Option<Position> {
         put_right(buf, foot, foot.y, &app.label, dim);
     }
     let list = band::popup(app, buf, place, all, 0);
+    visit(app, buf, all, place);
     if let Some(p) = app.panel().filter(|_| glass) {
         if let Some(l) = list {
             p.stretch(l);

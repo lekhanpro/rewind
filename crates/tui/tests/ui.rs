@@ -817,6 +817,75 @@ fn the_demo_says_where_connecting_works() {
 }
 
 #[test]
+fn the_companion_is_chosen_from_a_list() {
+    let mut ui = Ui::with(120, 40, tree(4), options());
+    ui.say("/buddy");
+    ui.rest();
+    for name in [
+        "Hue", "Mochi", "Biscuit", "Pip", "Tako", "Axo", "Boo", "Nobody",
+    ] {
+        ui.sees(name);
+    }
+    // Looking is not choosing.
+    ui.key(KeyCode::Down);
+    ui.key(KeyCode::Esc);
+    ui.rest();
+    assert!(ui.app.has_buddy());
+    ui.say("/status");
+    ui.rest();
+    ui.sees("Hue the chameleon");
+    ui.key(KeyCode::Esc);
+    ui.say("/buddy");
+    ui.key(KeyCode::Down);
+    ui.key(KeyCode::Enter);
+    ui.rest();
+    ui.sees("Mochi the cat keeps you company");
+    // By name, or by what it is.
+    ui.say("/buddy ghost");
+    ui.rest();
+    ui.sees("Boo the ghost keeps you company");
+    ui.say("/pet");
+    ui.rest();
+    ui.sees("Boo likes that");
+    ui.say("/buddy hide");
+    assert!(!ui.app.has_buddy());
+    // It is looked at again, but nobody was there before.
+    ui.say("/buddy");
+    assert!(ui.app.has_buddy());
+    ui.key(KeyCode::Esc);
+    ui.rest();
+    assert!(!ui.app.has_buddy());
+    ui.say("/pet");
+    ui.rest();
+    ui.sees("Nobody is here");
+    ui.say("/buddy show");
+    ui.rest();
+    ui.sees("Boo the ghost");
+    ui.say("/buddy dragon");
+    ui.rest();
+    ui.sees("Nobody here is called dragon");
+}
+
+#[test]
+fn names_from_elsewhere_work() {
+    let mut ui = Ui::with(120, 40, tree(4), options());
+    ui.write("/usa");
+    ui.rest();
+    ui.sees("The same as /cost");
+    ui.key(KeyCode::Enter);
+    ui.rest();
+    ui.sees("on all branches together");
+    ui.key(KeyCode::Esc);
+    ui.say("/rewind");
+    ui.rest();
+    ui.sees("Time travel");
+    ui.key(KeyCode::Esc);
+    ui.say("/find zzz");
+    ui.rest();
+    assert_eq!(ui.app.editor.text(), "zzz");
+}
+
+#[test]
 fn lists_filter_and_run() {
     let mut opts = options();
     opts.can_switch = true;

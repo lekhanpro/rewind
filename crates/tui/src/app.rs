@@ -13,7 +13,7 @@ use crate::{
     theme::{Mode, Theme},
 };
 use ratatui::{buffer::Buffer, layout::Rect, style::Color};
-use rw_buddy::{Act, Bell, Buddy, Depth, Panel, gallery};
+use rw_buddy::{Act, Bell, Buddy, Depth, Panel, Pet, gallery};
 use rw_core::*;
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
@@ -279,6 +279,7 @@ pub enum Effect {
     Shelf(crate::shelf::Ask),
     /// Write down how the home screen is to look.
     Keep(HomeLook),
+    KeepPet(String),
     /// Read the clipboard, for a picture above all.
     Clipboard,
     /// Open the editor of the user with this text, and take back what it saves.
@@ -364,13 +365,16 @@ pub struct App {
     pub(crate) look: HomeLook,
     /// How it was before the list of themes opened.
     pub(crate) old_look: Option<HomeLook>,
+    pub(crate) pet: Pet,
+    /// Who was there, and whether it was to be seen, while the list of companions is open.
+    pub(crate) old_pet: Option<(Pet, bool)>,
     pub(crate) welcome: bool,
     bell: Option<Bell>,
     /// The size of a cell in pixels, on terminals that can show pictures.
     pub(crate) cell: Option<(u16, u16)>,
     pub(crate) act: Option<(Act, Duration)>,
     posed: Act,
-    roused: bool,
+    pub(crate) roused: bool,
     pub(crate) pictures: Pictures,
     /// Bytes that take images away whose owner is gone.
     stale: Vec<u8>,
@@ -521,10 +525,12 @@ impl App {
             name: opts.name.clone(),
             label: opts.version.clone(),
             mode: opts.theme,
-            buddy: opts.companion.then(|| Buddy::new(reduced, 7)),
+            buddy: opts.companion.then(|| Buddy::new(opts.pet, reduced, 7)),
             home: None,
             look: opts.look.clone(),
             old_look: None,
+            pet: opts.pet,
+            old_pet: None,
             welcome: opts.welcome,
             bell: None,
             cell: None,
@@ -625,10 +631,108 @@ impl App {
             gone.iter_mut().for_each(|b| self.stale.extend(b.clear()));
         }
         if on {
-            self.buddy = Some(Buddy::new(self.reduced, 7));
+            self.buddy = Some(Buddy::new(self.pet, self.reduced, 7));
             self.acts(Act::Wave, ms(2600));
         }
         self.changed();
+    }
+
+    pub(crate) fn set_pet(&mut self, who: Pet) {
+        self.pet = who;
+        let copies = self.runs.values_mut().filter_map(|r| r.buddy.as_mut());
+        self.buddy
+            .iter_mut()
+            .chain(copies)
+            .for_each(|b| b.become_pet(who));
+        self.changed();
+    }
+
+    pub(crate) fn choose_pet(&mut self) {
+        self.old_pet = Some((self.pet, self.has_buddy()));
+        self.choose(crate::popup::Kind::Buddy);
+        // Somebody who was away comes in to be looked at.
+        let now = self.pet.id();
+        if let Some(p) = &mut self.popup {
+            p.at = p.list.iter().position(|i| i.value == now).unwrap_or(0);
+        }
+        self.try_pet(now);
+    }
+
+    /// Show a companion while the list is open.
+    pub(crate) fn try_pet(&mut self, id: &str) {
+        let Some(who) = Pet::find(id) else {
+            return self.show_buddy(false);
+        };
+        self.set_pet(who);
+        self.show_buddy(true);
+        self.acts(Act::Wave, ms(2600));
+    }
+
+    /// The list of companions has closed: keep who is there, or bring back who was.
+    pub(crate) fn end_pet(&mut self, keep: bool) {
+        let Some((pet, shown)) = self.old_pet.take() else {
+            return;
+        };
+        if !keep {
+            self.set_pet(pet);
+            return self.show_buddy(shown);
+        }
+        if (pet, shown) != (self.pet, self.has_buddy()) {
+            let id = if self.has_buddy() {
+                self.pet.id()
+            } else {
+                "none"
+            };
+            self.effects.push(Effect::KeepPet(id.into()));
+        }
+    }
+
+    /// `/buddy` with a word, or a choice from its list.
+    pub(crate) fn take_pet(&mut self, word: &str) {
+        self.old_pet.get_or_insert((self.pet, self.has_buddy()));
+        let name = match word {
+            "hide" | "off" | "none" => {
+                // The one that was marked on the way there was only looked at.
+                let old = self.old_pet.map_or(self.pet, |o| o.0);
+                self.set_pet(old);
+                self.show_buddy(false);
+                self.end_pet(true);
+                return self.say(
+                    format!("{} went for a walk. /buddy show calls it back", old.name()),
+                    Tone::Plain,
+                );
+            }
+            "show" | "on" => self.pet.id(),
+            w => w,
+        };
+        if Pet::find(name).is_none() {
+            self.end_pet(false);
+            return self.say(
+                format!(
+                    "Nobody here is called {}. /buddy shows who is",
+                    crate::clean::one_line(word)
+                ),
+                Tone::Bad,
+            );
+        }
+        self.try_pet(name);
+        self.end_pet(true);
+        self.say(
+            format!(
+                "{} the {} keeps you company",
+                self.pet.name(),
+                self.pet.animal()
+            ),
+            Tone::Good,
+        );
+    }
+
+    /// The companion shows up on the home screen when it is chosen, or when somebody pats it.
+    pub(crate) fn visits(&self) -> bool {
+        self.popup
+            .as_ref()
+            .is_some_and(|p| p.kind == crate::popup::Kind::Buddy)
+            || matches!(self.act, Some((Act::Love | Act::Wave, _)))
     }
 
     /// The theme to show now, or None without a picture.
@@ -812,9 +916,17 @@ impl App {
             // Something else came in between.
             self.end_theme(false);
         }
+        if self.old_pet.is_some()
+            && self
+                .popup
+                .as_ref()
+                .is_none_or(|p| p.kind != crate::popup::Kind::Buddy)
+        {
+            self.end_pet(false);
+        }
         let blank = self.blank();
         let now = self.now;
-        let still = self.reduced;
+        let (still, pet) = (self.reduced, self.pet);
         if let Some(h) = &mut self.home
             && !blank
             && !h.preview
@@ -851,7 +963,9 @@ impl App {
                     Some(false) => Act::Fail,
                     None => Act::Idle,
                 });
-                let b = r.buddy.get_or_insert_with(|| Buddy::new(still, id as u64));
+                let b = r
+                    .buddy
+                    .get_or_insert_with(|| Buddy::new(pet, still, id as u64));
                 b.on_light(light);
                 if r.posed != Some(act) {
                     r.posed = Some(act);

@@ -193,6 +193,31 @@ def run(report, shop):
             m.run(1)
             c.need(m.pictures > n, "a key wakes it", f"{m.pictures - n} pictures in a second")
 
+    for name, graphics in (("a companion is chosen here", "shared"), ("a companion is chosen without pictures", "")):
+        with report.check("home", name) as c:
+            with Term(args, shop, graphics=graphics) as s:
+                c.term = s
+                c.shows(s, HOME_WORDS)
+                s.run(2)
+                before = len(s.term.shown())
+                s.type("/buddy", enter=True)
+                c.shows(s, r"Mochi\s+the cat")
+                s.type("moch")
+                s.run(1)
+                c.see(s, "choosing")
+                s.keys("enter", pause=1)
+                c.shows(s, r"Mochi the cat keeps you company")
+                c.see(s, "chosen")
+                s.run(3)
+                c.need(len(s.term.shown()) == before, "it leaves the picture alone afterwards", f"{before} pictures before, {len(s.term.shown())} after")
+                c.see(s, "afterwards")
+                c.need(not s.term.wrong(), "a real terminal would accept every picture command", s.term.wrong()[:2] or "all accepted")
+                c.need(s.leave() == 0, "it leaves with code 0")
+            with Term(args, shop, graphics=graphics) as s:
+                c.shows(s, HOME_WORDS)
+                s.run(1)
+                s.type("/status", enter=True)
+                c.shows(s, r"Companion\s+Mochi the cat", "it is still there after a new start")
     for name, graphics, dark, size in (("dark terminal", "shared", True, SIZE), ("light terminal", "shared", False, SIZE),
                                        ("over SSH, pictures in the stream", "direct", True, (120, 35)),
                                        ("no pictures, characters only", "", True, SIZE), ("a small window", "shared", True, (80, 24)),

@@ -1,12 +1,12 @@
-//! Hue on a grid of flat pixels, as a function of the act and the time in it. The design is `docs/design/buddy/pet.js`; every shape and
-//! colour here is from there. Only the motion has more frames: things ease in, lean, lag behind and settle, always by whole pixels.
+//! The companions on a grid of flat pixels, as a function of the act and the time in it. The design is `docs/design/buddy/pet.js`; every shape and
+//! colour of Hue is from there; what the others have of their own is in `kind`. Only the motion has more frames: things ease in, lean, lag behind and settle, always by whole pixels.
 
-use crate::Act;
+use crate::{Act, Pet};
 
 pub const W: usize = 30;
 /// The feet stand on the last row.
 pub const H: usize = 22;
-const FLOOR: i32 = H as i32;
+pub const FLOOR: i32 = H as i32;
 
 /// 0 is empty; the letters are those of the design.
 pub const COLOURS: [[u8; 3]; 18] = [
@@ -27,33 +27,36 @@ pub const COLOURS: [[u8; 3]; 18] = [
     [0xc9, 0xf0, 0xff], // glass
     [0xc9, 0xce, 0xd9], // steam
     [0xff, 0xe2, 0x9a], // light on the helmet
-    [0, 0, 0],
+    [0xff, 0x7f, 0x7a], // the mark: a colour only one of them has
 ];
+pub const HUE: [[u8; 3]; 3] = [COLOURS[1], COLOURS[2], COLOURS[3]];
 /// The same for a light terminal, where white things would vanish: paper, bubbles and steam get a little darker.
-pub fn colours(light: bool) -> [[u8; 3]; 18] {
+pub fn colours(who: Pet, light: bool) -> [[u8; 3]; 18] {
     let mut c = COLOURS;
+    [c[1], c[2], c[3], c[MARK as usize]] = who.coat(light);
     if light {
         c[WHITE as usize] = [0xc6, 0xcb, 0xda];
         c[STEAM as usize] = [0xb0, 0xb6, 0xc6];
     }
     c
 }
-const BODY: u8 = 1;
-const DARK: u8 = 2;
-const LIGHT: u8 = 3;
+pub const BODY: u8 = 1;
+pub const DARK: u8 = 2;
+pub const LIGHT: u8 = 3;
 pub const INK: u8 = 4;
 pub const RED: u8 = 5;
-const YELLOW: u8 = 6;
-const WHITE: u8 = 7;
+pub const YELLOW: u8 = 6;
+pub const WHITE: u8 = 7;
 const GREY: u8 = 8;
 pub const SLATE: u8 = 9;
 const SKY: u8 = 10;
 const LILAC: u8 = 11;
-const WOOD: u8 = 12;
+pub const WOOD: u8 = 12;
 pub const PRINT: u8 = 13;
 pub const GLASS: u8 = 14;
 const STEAM: u8 = 15;
 const SHINE: u8 = 16;
+pub const MARK: u8 = 17;
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Pixels(pub [u8; W * H]);
@@ -62,12 +65,12 @@ impl Pixels {
     pub fn at(&self, x: usize, y: usize) -> u8 {
         self.0[y * W + x]
     }
-    fn px(&mut self, x: i32, y: i32, c: u8) {
+    pub fn px(&mut self, x: i32, y: i32, c: u8) {
         if (0..W as i32).contains(&x) && (0..FLOOR).contains(&y) {
             self.0[y as usize * W + x as usize] = c;
         }
     }
-    fn rect(&mut self, x: i32, y: i32, w: i32, h: i32, c: u8) {
+    pub fn rect(&mut self, x: i32, y: i32, w: i32, h: i32, c: u8) {
         for j in 0..h {
             for i in 0..w {
                 self.px(x + i, y + j, c);
@@ -77,7 +80,7 @@ impl Pixels {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Eyes {
+pub enum Eyes {
     Open,
     Half,
     Shut,
@@ -86,7 +89,7 @@ enum Eyes {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Legs {
+pub enum Legs {
     Stand,
     /// A four-phase step; two legs are half a cycle behind the other two.
     Step(i32),
@@ -222,24 +225,24 @@ fn blink(t: f64) -> Option<Eyes> {
         .or_else(|| lid(t % 7.4 - 5.5))
 }
 
-struct Pose {
-    x: i32,
-    y: i32,
-    h: i32,
-    look: i32,
-    up: i32,
-    eyes: Eyes,
-    legs: Legs,
+pub struct Pose {
+    pub x: i32,
+    pub y: i32,
+    pub h: i32,
+    pub look: i32,
+    pub up: i32,
+    pub eyes: Eyes,
+    pub legs: Legs,
     /// 0 rests, 1 lifted a little, 2 up, 3 half up, 4 up and out, 9 hidden behind a prop.
-    arms: [i32; 2],
-    tail: usize,
+    pub arms: [i32; 2],
+    pub tail: usize,
     /// The body gives way by this much.
-    squash: i32,
+    pub squash: i32,
     /// The crest follows late: 1 longer, -1 flat.
-    crest: i32,
+    pub crest: i32,
 }
 
-pub fn pet(act: Act, t: f64, seed: u64) -> Pixels {
+pub fn pet(who: Pet, act: Act, t: f64, seed: u64) -> Pixels {
     let mut p = Pixels([0; W * H]);
     let mut q = Pose {
         x: 8,
@@ -397,6 +400,21 @@ pub fn pet(act: Act, t: f64, seed: u64) -> Pixels {
                 0
             };
         }
+        Act::Love => {
+            // Leans into the hand, and hops once.
+            q.eyes = Eyes::Happy;
+            (q.y, q.legs, q.crest) = match t {
+                t if (0.9..1.08).contains(&t) => (9, Legs::Tucked, 0),
+                t if (1.08..1.16).contains(&t) => (10, Legs::Tucked, 1),
+                _ => (11, Legs::Stand, 0),
+            };
+            q.squash = match t {
+                t if t < 0.8 => seq(t, 5.0, &[1, 1, 0, 0]),
+                t if (1.16..1.26).contains(&t) => 1,
+                _ => 0,
+            };
+            q.tail = seq(t, 11.0, &[0, 1, 2, 1, 0, 5, 4, 5]);
+        }
         Act::Bug => {
             q.look = 1;
             match t {
@@ -441,14 +459,14 @@ pub fn pet(act: Act, t: f64, seed: u64) -> Pixels {
     if t < 0.085
         && !matches!(
             act,
-            Act::Idle | Act::Sleep | Act::Fail | Act::Wave | Act::Pass
+            Act::Idle | Act::Sleep | Act::Fail | Act::Wave | Act::Pass | Act::Love
         )
     {
         q.squash = q.squash.max(1);
         shut(&mut q, Eyes::Half);
     }
-    body(&mut p, &mut q);
-    props(&mut p, act, t, &q);
+    body(&mut p, who, &mut q);
+    props(&mut p, who, act, t, &q);
     p
 }
 
@@ -501,14 +519,15 @@ fn idle(q: &mut Pose, t: f64, seed: u64) {
     }
 }
 
-fn body(p: &mut Pixels, q: &mut Pose) {
-    q.y += q.squash;
-    q.h -= q.squash;
-    let (x, y, h) = (q.x, q.y, q.h);
-    let under = y + h;
+/// The curled tail of a chameleon.
+pub fn tail(p: &mut Pixels, q: &Pose) {
     for &(a, b) in TAILS[q.tail % TAILS.len()] {
-        p.px(a + x - 8, under + b, DARK);
+        p.px(a + q.x - 8, q.y + q.h + b, DARK);
     }
+}
+
+pub fn legs(p: &mut Pixels, q: &Pose, colour: u8, paw: u8) {
+    let (x, under) = (q.x, q.y + q.h);
     for (i, lx) in [1, 4, 9, 12].into_iter().enumerate() {
         let (mut dx, mut lift) = (0, 0);
         match q.legs {
@@ -524,16 +543,17 @@ fn body(p: &mut Pixels, q: &mut Pose) {
         } else {
             (FLOOR - under - lift).max(1)
         };
-        p.rect(x + lx + dx, under, 2, len, DARK);
+        p.rect(x + lx + dx, under, 2, len, colour);
+        p.rect(x + lx + dx, under + len - 1, 2, 1, paw);
     }
-    // Square, with two clipped corners, one light row and one dark one.
-    p.rect(x + 1, y, 13, 1, LIGHT);
-    p.rect(x, y + 1, 15, h - 2, BODY);
-    p.rect(x, under - 1, 15, 1, DARK);
-    let c = q.crest;
-    p.rect(x + 4, y - 1 - c, 2, 1 + c, DARK);
-    p.rect(x + 7, y - 2 - c, 2, 2 + c, DARK);
-    p.rect(x + 10, y - 1 - c, 2, 1 + c, DARK);
+}
+
+fn body(p: &mut Pixels, who: Pet, q: &mut Pose) {
+    q.y += q.squash;
+    q.h -= q.squash;
+    let (x, y) = (q.x, q.y);
+    who.behind(p, q);
+    who.trunk(p, q);
     for (side, arm) in [(-1, q.arms[0]), (1, q.arms[1])] {
         let ax = if side < 0 { x - 2 } else { x + 15 };
         let hand = |p: &mut Pixels, up, dx, dy| {
@@ -549,6 +569,7 @@ fn body(p: &mut Pixels, q: &mut Pose) {
             _ => {}
         }
     }
+    who.face(p, q);
     let ey = y + 2 - q.up;
     for (i, ex) in [x + 3 + q.look, x + 10 + q.look].into_iter().enumerate() {
         match q.eyes {
@@ -570,7 +591,7 @@ fn body(p: &mut Pixels, q: &mut Pose) {
     }
 }
 
-fn props(p: &mut Pixels, act: Act, t: f64, q: &Pose) {
+fn props(p: &mut Pixels, who: Pet, act: Act, t: f64, q: &Pose) {
     let (x, y) = (q.x, q.y);
     // Where the top would be if it stood still: things it does not wear do not jump with it.
     let still = 11;
@@ -761,7 +782,22 @@ fn props(p: &mut Pixels, act: Act, t: f64, q: &Pose) {
             p.px(26, y - 2, RED);
             p.px(26, y, RED);
         }
+        Act::Love => {
+            for i in 0..4 {
+                let age = t - 0.15 - f64::from(i) * 0.42;
+                if (0.0..1.15).contains(&age) {
+                    let hx = [23, 2, 25, 5][i as usize] + round((age * 5.0).sin());
+                    let hy = round(9.0 - age * 9.0);
+                    p.px(hx, hy, RED);
+                    p.px(hx + 2, hy, RED);
+                    p.rect(hx, hy + 1, 3, 1, RED);
+                    p.px(hx + 1, hy + 2, RED);
+                }
+            }
+        }
         Act::Bug => {
+            // Only a chameleon has such a tongue. The others stretch out a paw.
+            let reaching = if who == Pet::Hue { RED } else { BODY };
             let mouth = (x + 14, still + 5);
             // Comes in from the right, loops, and dips once too low.
             let in_ = ease(t, 0.0, 0.5);
@@ -783,7 +819,7 @@ fn props(p: &mut Pixels, act: Act, t: f64, q: &Pose) {
                     p.px(
                         mouth.0 + round((tx * i) as f64 / n as f64),
                         mouth.1 + round((ty * i) as f64 / n as f64),
-                        RED,
+                        reaching,
                     );
                 }
                 if t >= 1.22 {

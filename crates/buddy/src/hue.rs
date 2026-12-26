@@ -1,7 +1,7 @@
-//! Hue, the companion: what it does by itself, and how it gets onto the screen.
+//! The companion: what it does by itself, and how it gets onto the screen.
 
 use crate::{
-    Depth, kitty,
+    Depth, Pet, kitty,
     pet::{GLASS, H, INK, PRINT, Pixels, RED, SLATE, W, colours, pet},
 };
 use ratatui::{
@@ -29,10 +29,12 @@ pub enum Act {
     Block,
     Coffee,
     Sleep,
+    /// Somebody pats it.
+    Love,
 }
 
 impl Act {
-    pub const ALL: [Act; 16] = [
+    pub const ALL: [Act; 17] = [
         Act::Idle,
         Act::Walk,
         Act::Wave,
@@ -49,6 +51,7 @@ impl Act {
         Act::Block,
         Act::Coffee,
         Act::Sleep,
+        Act::Love,
     ];
 
     /// Some acts are moments. They end by themselves, and then it idles.
@@ -59,6 +62,7 @@ impl Act {
             Act::Fail => 6.0,
             Act::Bug => 2.6,
             Act::Block => 4.5,
+            Act::Love => 2.6,
             _ => return None,
         })
     }
@@ -69,6 +73,7 @@ impl Act {
             Act::Wave => 0.62,
             Act::Think => 1.9,
             Act::Pass => 0.35,
+            Act::Love => 1.0,
             Act::Fail => 1.2,
             Act::Bug => 1.24,
             Act::Run => 1.35,
@@ -95,6 +100,7 @@ const QUARTERS: [&str; 16] = [
 ];
 
 pub struct Buddy {
+    who: Pet,
     act: Act,
     /// Seconds in this act.
     t: f64,
@@ -105,22 +111,23 @@ pub struct Buddy {
     next: Option<f64>,
     kept: HashMap<Pixels, u32>,
     /// How large the kept pictures are, and for which ground.
-    kept_for: (u32, bool),
+    kept_for: (u32, bool, Pet),
     shown: Option<(u32, Rect, (u16, u16))>,
 }
 
 impl Buddy {
-    pub fn new(reduced_motion: bool, seed: u64) -> Self {
+    pub fn new(who: Pet, reduced_motion: bool, seed: u64) -> Self {
         let mut b = Self {
+            who,
             act: Act::Idle,
             t: 0.0,
             seed,
             still: reduced_motion,
             light: false,
-            pixels: pet(Act::Idle, 0.0, seed),
+            pixels: pet(who, Act::Idle, 0.0, seed),
             next: None,
             kept: HashMap::new(),
-            kept_for: (0, false),
+            kept_for: (0, false, who),
             shown: None,
         };
         b.look();
@@ -137,6 +144,18 @@ impl Buddy {
         }
         (self.act, self.t) = (act, 0.0);
         self.look();
+    }
+
+    /// Somebody else takes its place, in the middle of the same act.
+    pub fn become_pet(&mut self, who: Pet) {
+        if self.who != who {
+            self.who = who;
+            self.look();
+        }
+    }
+
+    pub fn who(&self) -> Pet {
+        self.who
     }
 
     /// Tells it that the terminal has a light background.
@@ -190,13 +209,13 @@ impl Buddy {
     fn picture(&self, frame: i64) -> Pixels {
         let t = frame as f64 / FPS;
         if self.still {
-            return pet(self.act, self.act.still(), self.seed);
+            return pet(self.who, self.act, self.act.still(), self.seed);
         }
         let (act, u) = self.moment(t);
         if self.moment(t).0 == Act::Walk && self.act != Act::Walk {
-            return stroll(u, self.seed);
+            return stroll(self.who, u, self.seed);
         }
-        pet(act, u, self.seed)
+        pet(self.who, act, u, self.seed)
     }
 
     /// Draws this moment and finds out when it will look different.
@@ -226,7 +245,7 @@ impl Buddy {
 
     /// Its pixels as they are, row by row, `None` where the ground shows. For tests and tools.
     pub fn dots(&self) -> (usize, Vec<Option<[u8; 3]>>) {
-        let of = colours(self.light);
+        let of = colours(self.who, self.light);
         (
             W,
             self.pixels
@@ -267,7 +286,13 @@ impl Buddy {
                 let (x, up) = (2 * (left + col as usize), 2 * (h - 1 - row) as usize);
                 let four = [(0, 1), (1, 1), (0, 0), (1, 0)].map(|(i, j)| at(x + i, up + j));
                 let cell = &mut buf[(area.right() - w + col, area.bottom() - h + row)];
-                quarters(cell, four, depth, self.act == Act::Ask, self.light);
+                quarters(
+                    cell,
+                    four,
+                    depth,
+                    self.act == Act::Ask,
+                    &colours(self.who, self.light),
+                );
             }
         }
     }
@@ -277,9 +302,9 @@ impl Buddy {
     pub fn image(&mut self, area: Rect, cell: (u16, u16)) -> Vec<u8> {
         let mut out = kitty::Out::new();
         let s = scale(cell);
-        if self.kept_for != (s, self.light) || self.kept.len() >= KEEP {
+        if self.kept_for != (s, self.light, self.who) || self.kept.len() >= KEEP {
             self.forget(&mut out);
-            self.kept_for = (s, self.light);
+            self.kept_for = (s, self.light, self.who);
         }
         let id = self.kept.get(&self.pixels).copied();
         let same_place = self.shown.is_some_and(|(_, a, c)| (a, c) == (area, cell));
@@ -317,7 +342,7 @@ impl Buddy {
         });
         if fresh {
             let (w, h) = (pw + gx, ph + gy);
-            let png = kitty::png(w, h, &colours(self.light), true, |y, row| {
+            let png = kitty::png(w, h, &colours(self.who, self.light), true, |y, row| {
                 if y >= gy {
                     for (x, chunk) in row[gx as usize..].chunks_exact_mut(s as usize).enumerate() {
                         chunk.fill(self.pixels.at(x, ((y - gy) / s) as usize));
@@ -358,7 +383,7 @@ impl Buddy {
 }
 
 /// A few steps to the right, a look around, and backwards to where it came from.
-fn stroll(u: f64, seed: u64) -> Pixels {
+fn stroll(who: Pet, u: f64, seed: u64) -> Pixels {
     const WAY: f64 = 4.0;
     let (act, t, x) = match u {
         u if u < 2.4 => (Act::Walk, u, u / 2.4 * WAY),
@@ -366,7 +391,7 @@ fn stroll(u: f64, seed: u64) -> Pixels {
         u if u < 6.6 => (Act::Rewind, u, WAY - (u - 4.6) / 2.0 * WAY),
         _ => (Act::Idle, 0.0, 0.0),
     };
-    let (p, dx) = (pet(act, t, seed), x.round() as usize);
+    let (p, dx) = (pet(who, act, t, seed), x.round() as usize);
     let mut q = p.clone();
     for y in 0..H {
         for x in 0..W {
@@ -387,7 +412,7 @@ fn quarters(
     four: [u8; 4],
     depth: Depth,
     asks: bool,
-    light: bool,
+    colours: &[[u8; 3]; 18],
 ) {
     if four == [0; 4] {
         return;
@@ -410,7 +435,6 @@ fn quarters(
             .set_style(Style::new().fg(Color::Reset).add_modifier(dim));
         return;
     }
-    let colours = colours(light);
     let colour = |c: u8| crate::paint(colours[c as usize], depth);
     let count = |c: u8| four.iter().filter(|&&f| f == c).count();
     // The most common one first. Among equals the eyes win, or it would go blind now and then.

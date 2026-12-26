@@ -1,13 +1,13 @@
 //! Writes everything this crate draws as contact sheets and videos, through the real bytes and cells.
 //!
-//! cargo run --release -p rw-buddy --example sheet -- target/buddy/shots [acts|speed|video|bytes|ask]...
+//! cargo run --release -p rw-buddy --example sheet -- target/buddy/shots [acts|pets|speed|video|bytes|ask]...
 
 #[path = "../tests/common/mod.rs"]
 mod common;
 
 use common::{Image, Terminal, cells, video};
 use ratatui::{buffer::Buffer, layout::Rect};
-use rw_buddy::{Act, Buddy, Depth, Panel};
+use rw_buddy::{Act, Buddy, Depth, Panel, Pet};
 use std::{
     path::PathBuf,
     time::{Duration, Instant},
@@ -42,6 +42,9 @@ fn main() {
     if only.iter().any(|o| o == "bytes") {
         bytes(&out);
     }
+    if want("pets") {
+        pets(&out);
+    }
     if want("video") {
         videos(&out);
     }
@@ -60,14 +63,46 @@ fn hue(b: &mut Buddy, term: &mut Terminal, cell: (u16, u16), ground: [u8; 3]) ->
     i
 }
 
+/// Everybody in every act, on dark and light, and without graphics.
+fn pets(out: &std::path::Path) {
+    let (w, h) = (30 * 5, 22 * 5 + 12);
+    for (name, ground, light) in [("pets.png", NIGHT, false), ("pets-light.png", PAPER, true)] {
+        let mut sheet = Image::new(Act::ALL.len() * w, Pet::ALL.len() * h, ground);
+        for (row, who) in Pet::ALL.into_iter().enumerate() {
+            for (col, act) in Act::ALL.into_iter().enumerate() {
+                let mut b = Buddy::new(who, true, 1);
+                b.on_light(light);
+                b.set(act);
+                let mut term = Terminal::new((30 * 5, 28));
+                let i = hue(&mut b, &mut term, (30 * 5, 28), ground);
+                sheet.paste(&i, col * w, row * h + 6, 1);
+            }
+        }
+        sheet.save(out.join(name));
+    }
+    let mut buf = Buffer::empty(Rect::new(0, 0, 7 * 18, 3 * 8));
+    for (col, who) in Pet::ALL.into_iter().enumerate() {
+        for (row, act) in [Act::Idle, Act::Type, Act::Love].into_iter().enumerate() {
+            let mut b = Buddy::new(who, true, 1);
+            b.set(act);
+            b.render(
+                Rect::new(col as u16 * 18 + 2, row as u16 * 8 + 1, 14, 6),
+                &mut buf,
+                Depth::True,
+            );
+        }
+    }
+    cells(&buf, (10, 20), [220; 3], NIGHT).save(out.join("pets-cells.png"));
+}
+
 fn acts(out: &std::path::Path) {
     // Every act, twelve moments each, a frame or a few apart.
     let cell = (10, 20);
-    let (w, h) = Buddy::new(false, 1).size(Some(cell));
+    let (w, h) = Buddy::new(Pet::Hue, false, 1).size(Some(cell));
     let (w, h) = (w as usize * 10 + 6, h as usize * 20 + 10);
     let mut sheet = Image::new(16 * w, 16 * h, NIGHT);
     for (row, act) in Act::ALL.into_iter().enumerate() {
-        let mut b = Buddy::new(false, 1);
+        let mut b = Buddy::new(Pet::Hue, false, 1);
         let mut term = Terminal::new(cell);
         b.set(act);
         for col in 0..16 {
@@ -86,7 +121,7 @@ fn acts(out: &std::path::Path) {
         let (w, h) = (30 * 8, 22 * 8 + 30);
         let mut sheet = Image::new(8 * w, 2 * h, ground);
         for (i, act) in Act::ALL.into_iter().enumerate() {
-            let mut b = Buddy::new(true, 1);
+            let mut b = Buddy::new(Pet::Hue, true, 1);
             b.set(act);
             let cell = (30 * 8, 44);
             let mut term = Terminal::new(cell);
@@ -106,7 +141,7 @@ fn acts(out: &std::path::Path) {
     ] {
         let mut buf = Buffer::empty(Rect::new(0, 0, 8 * 32, 2 * 12));
         for (i, act) in Act::ALL.into_iter().enumerate() {
-            let mut b = Buddy::new(true, 1);
+            let mut b = Buddy::new(Pet::Hue, true, 1);
             b.set(act);
             let (w, h) = b.size(None);
             b.render(
@@ -130,7 +165,7 @@ fn speed() {
         println!("this is a debug build; the times mean nothing");
     }
     for act in Act::ALL {
-        let mut b = Buddy::new(false, 3);
+        let mut b = Buddy::new(Pet::Hue, false, 3);
         b.set(act);
         let (cell, mut term) = ((10, 20), Terminal::new((10, 20)));
         let (w, h) = b.size(Some(cell));
@@ -160,7 +195,7 @@ fn videos(out: &std::path::Path) {
     let mut all: Vec<_> = Act::ALL
         .into_iter()
         .map(|a| {
-            let mut b = Buddy::new(false, 1);
+            let mut b = Buddy::new(Pet::Hue, false, 1);
             b.set(a);
             (b, Terminal::new(cell))
         })
@@ -180,7 +215,7 @@ fn videos(out: &std::path::Path) {
     });
     video(&out.join("hue.mp4"), 24, frames);
     // A day at the office, in one place, so that the changes between acts can be seen.
-    let mut b = Buddy::new(false, 1);
+    let mut b = Buddy::new(Pet::Hue, false, 1);
     let mut term = Terminal::new(cell);
     let script = [
         (Act::Wave, 3.4),
@@ -229,7 +264,7 @@ fn bytes(out: &std::path::Path) {
                 p.tick(Duration::from_secs_f64(1.0 / 15.0), true);
             }
         }
-        let mut b = Buddy::new(false, 1);
+        let mut b = Buddy::new(Pet::Hue, false, 1);
         b.set(Act::Pass);
         let (bw, bh) = b.size(Some(cell));
         for _ in 0..40 {

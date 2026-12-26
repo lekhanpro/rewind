@@ -908,6 +908,16 @@ fn carry_out(
                 });
             }
         }
+        Effect::KeepPet(id) => {
+            if let Some(h) = opts.host.clone() {
+                let tell = tell.clone();
+                tokio::task::spawn_blocking(move || {
+                    if let Err(e) = h.keep_pet(&id) {
+                        let _ = tell.send(News::Kept(e));
+                    }
+                });
+            }
+        }
         Effect::ListSessions => {
             if let Some(h) = &opts.host {
                 let (past, tell) = (h.past(), tell.clone());

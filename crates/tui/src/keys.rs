@@ -1002,6 +1002,7 @@ impl App {
                 self.look.theme = value.into();
                 self.end_theme(true);
             }
+            Kind::Buddy => self.take_pet(value),
             Kind::Model => {
                 self.wants_model = Some(value.into());
                 self.outbox.push(Command::SetModel {
@@ -1156,10 +1157,8 @@ impl App {
     /// Whether there is such a command, here or in the engine.
     fn knows(&self, name: &str) -> bool {
         crate::popup::COMMANDS.iter().any(|c| c.0 == name)
+            || crate::popup::ALIASES.iter().any(|a| a.0 == name)
             || [
-                "clear",
-                "exit",
-                "resume",
                 "memory",
                 "agents",
                 "hooks",
@@ -1284,9 +1283,13 @@ impl App {
     pub(crate) fn command(&mut self, name: &str, args: &str) {
         let at = self.anchor();
         let some = |s: &str| Some(s.to_string()).filter(|s| !s.is_empty());
+        // A command of the project with that name comes first.
+        let own = self.actions.iter().any(|a| a.name == name);
+        let other = crate::popup::ALIASES.iter().find(|a| a.0 == name && !own);
+        let name = other.map_or(name, |a| a.1);
         match name {
             "help" => self.open_page(Page::Help),
-            "quit" | "exit" => {
+            "quit" => {
                 self.outbox.push(Command::Quit);
                 self.quit = true;
             }
@@ -1311,35 +1314,43 @@ impl App {
             }
             "theme" if args.is_empty() => self.choose_theme(),
             "theme" => self.set_look(args),
-            "buddy" if args == "desk" => self.say(
-                "Hue cannot leave the terminal in this version yet",
-                Tone::Plain,
-            ),
-            "buddy" => {
-                let on = match args {
-                    "show" | "on" => true,
-                    "hide" | "off" | "none" => false,
-                    _ => !self.has_buddy(),
-                };
-                self.show_buddy(on);
-                self.say(
-                    if on {
-                        "Hue is back"
-                    } else {
-                        "Hue went for a walk. /buddy calls it back"
-                    },
-                    Tone::Plain,
-                );
+            "buddy" if args.is_empty() => self.choose_pet(),
+            "buddy" => self.take_pet(&args.to_lowercase()),
+            "pet" if self.has_buddy() => {
+                self.pat();
+                self.say(format!("{} likes that", self.pet.name()), Tone::Good);
             }
+            "pet" => self.say("Nobody is here. /buddy show calls somebody", Tone::Plain),
+            "status" => {
+                let text = self.about_all();
+                self.report("Status".into(), text);
+            }
+            "find" if self.talk.total == 0 || self.at_home() => {
+                self.say("There is nothing to look through yet", Tone::Plain);
+            }
+            "find" => {
+                self.choose(Kind::Find);
+                self.editor.set(args);
+                self.refresh_popup();
+            }
+            "history" if self.editor.history().is_empty() => {
+                self.say("You have not asked anything yet", Tone::Plain);
+            }
+            "history" => self.choose(Kind::History),
+            "rewind" if self.tree.steps.len() > 1 || self.live().next().is_some() => {
+                self.enter_travel();
+                self.back();
+            }
+            "rewind" => self.say("There is nothing to go back to yet", Tone::Plain),
             "cost" => {
                 let text = self.about_cost();
                 self.report("Cost".into(), text);
             }
             "jobs" if args.is_empty() => self.show_jobs(),
-            "sessions" | "resume" if self.sessions.is_empty() => {
+            "sessions" if self.sessions.is_empty() => {
                 self.say("This is the first session here", Tone::Plain);
             }
-            "sessions" | "resume" => self.choose(Kind::Session),
+            "sessions" => self.choose(Kind::Session),
             "plan" if args.is_empty() => {
                 self.plan = !self.plan;
                 self.say(
@@ -1368,7 +1379,7 @@ impl App {
                 None => self.say("Nothing from this session is in your folder", Tone::Plain),
             },
             "undo" => self.undo(),
-            "new" | "clear" => {
+            "new" => {
                 if let At::Live(_) = self.at {
                     return self.say("Stop this first with esc", Tone::Plain);
                 }
@@ -1494,6 +1505,57 @@ impl App {
                 });
             }
         }
+    }
+
+    fn pat(&mut self) {
+        // Patted again when the last time is just over, it still enjoys it.
+        self.roused = true;
+        self.acts(Pose::Love, ms(2600));
+        self.changed();
+    }
+
+    /// What is set and where one is, in one place.
+    fn about_all(&self) -> String {
+        let (steps, files) = (self.tree.steps.len() - 1, self.changed_files().len());
+        let model = match &self.effort {
+            Some(e) => format!("{}, effort {e}", self.model),
+            None => self.model.clone(),
+        };
+        let place = match self.anchor() {
+            ROOT => "at the beginning".into(),
+            at => format!("step {at} of {steps}"),
+        };
+        let buddy = match self.has_buddy() {
+            true => format!("{} the {}", self.pet.name(), self.pet.animal()),
+            false => "nobody".into(),
+        };
+        let lines = [
+            ("Model", model),
+            ("Mode", if self.plan { "plan" } else { "build" }.into()),
+            ("Project", self.project.clone()),
+            ("Session", place),
+            (
+                "Changed files",
+                match files {
+                    0 => "none up to here".into(),
+                    n => format!("{n} up to here, see /diff"),
+                },
+            ),
+            (
+                "Test after changes",
+                self.auto_check
+                    .as_deref()
+                    .map_or("off, see /autocheck".into(), one_line),
+            ),
+            ("Theme", self.look.theme.clone()),
+            ("Companion", buddy),
+            ("Version", self.label.clone()),
+        ];
+        let lines = lines.into_iter().filter(|l| !l.1.is_empty());
+        lines
+            .map(|(what, is)| format!("{what:<20}{is}"))
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     /// `/theme` with words: a theme, a version or a layout, in any order.
@@ -1680,7 +1742,7 @@ impl App {
                         self.pick(true);
                     }
                 } else if self.hits.buddy.is_some_and(|b| contains(b, x, y)) {
-                    self.acts(Pose::Bug, ms(2600));
+                    self.pat();
                 } else if contains(self.hits.text, x, y) {
                     let at = self.text_at(x, y);
                     let before = self.clicked.replace((self.now, x, y));

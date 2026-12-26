@@ -19,6 +19,8 @@ The first version.
 - Workflows: scripts that direct many agents, in the format of Claude Code's, with a plan beforehand and a way to go on after a stop. `review`, `migrate` and `research` come with it.
 - The crew, `alt+c`: every agent at work with its time, tokens and conversation, to steer, stop or start over.
 - Guests: Claude Code, Codex, Antigravity, OpenCode and Qoder can do the work in the sandbox, as their own programs. Not tried with the real programs yet.
+- Seven companions, each with sixteen things it does while the agent works: `/buddy` chooses with a look at each, `/pet` pats it.
+- `/status`, `/rewind`, `/find` and `/history`, and the names people know from other agents, such as `/clear` and `/resume`.
 - Keys of your own, a bell and desktop message that `notify` controls, the time beside each prompt, and ignored files with `@`.
 - `rewind setup`, `rewind keys`, `rewind doctor`, completions for shells and a manual page.
 - `rewind run` for scripts, with JSON events and exit codes. It can go on in an earlier session.

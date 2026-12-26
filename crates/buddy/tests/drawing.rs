@@ -2,7 +2,7 @@ mod common;
 
 use common::{Image, Terminal};
 use ratatui::{buffer::Buffer, layout::Rect, style::Color};
-use rw_buddy::{Act, Buddy, Depth, Panel, gallery};
+use rw_buddy::{Act, Buddy, Depth, Panel, Pet, gallery};
 use std::time::Duration;
 
 const CELL: (u16, u16) = (10, 20);
@@ -26,7 +26,7 @@ fn pixels(b: &Buddy) -> Vec<[u8; 3]> {
 
 #[test]
 fn without_graphics_hue_is_small_and_whole() {
-    let mut b = Buddy::new(true, 0);
+    let mut b = Buddy::new(Pet::Hue, true, 0);
     let (w, h) = b.size(None);
     assert!(w <= 14 && h <= 6, "{w}x{h}");
     for act in Act::ALL {
@@ -72,7 +72,7 @@ fn hue_is_the_design() {
             .collect();
         let mut best = usize::MAX;
         for seed in 0..3 {
-            let mut b = Buddy::new(false, seed);
+            let mut b = Buddy::new(Pet::Hue, false, seed);
             b.set(act);
             for _ in 0..30 * 24 {
                 best = best.min(pixels(&b).iter().zip(&want).filter(|(a, b)| a != b).count());
@@ -101,7 +101,7 @@ fn hue_is_the_design() {
 #[test]
 fn both_ways_show_the_same_hue() {
     for act in Act::ALL {
-        let mut b = Buddy::new(false, 5);
+        let mut b = Buddy::new(Pet::Hue, false, 5);
         b.set(act);
         b.tick(ms(700));
         let mut term = Terminal::new(CELL);
@@ -129,7 +129,7 @@ fn both_ways_show_the_same_hue() {
 
 #[test]
 fn hue_is_sent_once_and_leaves_nothing() {
-    let mut b = Buddy::new(false, 1);
+    let mut b = Buddy::new(Pet::Hue, false, 1);
     b.set(Act::Walk);
     let area = spot(b.size(Some(CELL)));
     let mut term = Terminal::new(CELL);
@@ -176,7 +176,7 @@ fn hue_is_sent_once_and_leaves_nothing() {
 
 #[test]
 fn hue_lives_and_sleeps() {
-    let mut b = Buddy::new(false, 2);
+    let mut b = Buddy::new(Pet::Hue, false, 2);
     // Idle draws little: about two frames a second, treats included.
     let (mut t, mut frames) = (0.0, 0);
     while let Some(d) = b.next_frame() {
@@ -209,7 +209,7 @@ fn hue_lives_and_sleeps() {
 
 #[test]
 fn reduced_motion_is_still() {
-    let mut b = Buddy::new(true, 1);
+    let mut b = Buddy::new(Pet::Hue, true, 1);
     for act in Act::ALL {
         b.set(act);
         assert_eq!(b.next_frame(), None);
@@ -519,4 +519,56 @@ fn a_frame_is_cheap() {
     let best = (0..8).map(|_| round(&mut p)).min().unwrap();
     println!("a second of pictures at 1600x900 takes {best:?}");
     assert!(cfg!(debug_assertions) || best < ms(700), "{best:?}");
+}
+
+#[test]
+fn everybody_is_somebody() {
+    use std::collections::HashSet;
+    for act in [Act::Idle, Act::Type, Act::Sleep] {
+        let looks: HashSet<_> = Pet::ALL
+            .into_iter()
+            .map(|who| {
+                let mut b = Buddy::new(who, true, 0);
+                b.set(act);
+                // The shape alone, whatever the colours.
+                b.dots().1.iter().map(Option::is_some).collect::<Vec<_>>()
+            })
+            .collect();
+        assert_eq!(looks.len(), Pet::ALL.len(), "{act:?}");
+    }
+    for who in Pet::ALL {
+        assert_eq!(Pet::find(who.id()), Some(who));
+        assert_eq!(Pet::find(&who.animal().to_uppercase()), Some(who));
+        // Left alone, each comes to rest, and then costs nothing.
+        let mut b = Buddy::new(who, false, 1);
+        let mut left = 200_000;
+        while let Some(d) = b.next_frame() {
+            b.tick(d);
+            left -= 1;
+            assert!(left > 0, "{who:?} never rests");
+        }
+    }
+    assert_eq!(Pet::find("dragon"), None);
+}
+
+#[test]
+fn a_new_companion_takes_the_place_of_the_old_one() {
+    let mut b = Buddy::new(Pet::Hue, true, 0);
+    let mut term = Terminal::new(CELL);
+    let at = spot(b.size(Some(CELL)));
+    term.feed(&b.image(at, CELL));
+    b.become_pet(Pet::Boo);
+    term.feed(&b.image(at, CELL));
+    let mut now = Image::new(400, 200, [0; 3]);
+    term.show(&mut now);
+    let mut fresh = Buddy::new(Pet::Boo, true, 0);
+    let mut other = Terminal::new(CELL);
+    other.feed(&fresh.image(at, CELL));
+    let mut want = Image::new(400, 200, [0; 3]);
+    other.show(&mut want);
+    for y in 0..200 {
+        for x in 0..400 {
+            assert_eq!(now.get(x, y), want.get(x, y));
+        }
+    }
 }

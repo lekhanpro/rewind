@@ -18,13 +18,19 @@ use crossterm::event::{
 };
 use ratatui::layout::Rect;
 use rw_buddy::Act as Pose;
-use rw_core::{Command, Message, ROOT, StepKind};
+use rw_core::{Command, Message, ROOT, Step, StepKind};
 use std::time::Duration;
 
 /// As many as the engine runs side by side.
 pub(crate) const MOST_LANES: usize = 16;
 /// Two clicks on one place within this time are a double one.
 const DOUBLE: Duration = ms(400);
+
+/// What the engine said to send the model back to work, and not the user.
+fn sent_on(step: &Step) -> bool {
+    let first = step.messages.first();
+    matches!(first, Some(Message::User { text }) if text.starts_with("[Rewind: goal, "))
+}
 
 /// What a key means to a question.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1392,6 +1398,19 @@ impl App {
             }
             "btw" => self.ask_aside(args),
             "jobs" if args.is_empty() => self.show_jobs(),
+            "goal" if matches!(args, "" | "off") => {
+                self.asked_report = true;
+                let (name, args) = (name.into(), args.into());
+                self.outbox.push(Command::Action { at, name, args });
+            }
+            "goal" if matches!(self.at, At::Live(_)) => {
+                self.say("Wait for this to finish, or stop it with esc", Tone::Plain);
+            }
+            "goal" => {
+                self.sent = Some((String::new(), None));
+                let (name, args) = (name.into(), args.into());
+                self.outbox.push(Command::Action { at, name, args });
+            }
             "sessions" if self.sessions.is_empty() => {
                 self.say("This is the first session here", Tone::Plain);
             }
@@ -1680,6 +1699,13 @@ impl App {
                     .as_deref()
                     .map_or("off, see /autocheck".into(), one_line),
             ),
+            (
+                "Goal",
+                self.goal.as_ref().map_or("none, see /goal".into(), |g| {
+                    let text = one_line(&g.text);
+                    format!("{text}, round {} of {}", g.round, g.rounds)
+                }),
+            ),
             ("Theme", self.look.theme.clone()),
             ("Companion", buddy),
             ("Version", self.label.clone()),
@@ -1729,7 +1755,7 @@ impl App {
             .iter()
             .rev()
             .filter_map(|&s| self.tree.get(s))
-            .find(|s| s.kind == StepKind::User);
+            .find(|s| s.kind == StepKind::User && !sent_on(s));
         let Some((id, parent)) = last.map(|s| (s.id, s.parent.unwrap_or(ROOT))) else {
             return self.say("There is nothing to undo", Tone::Plain);
         };

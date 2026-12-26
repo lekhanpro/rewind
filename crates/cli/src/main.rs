@@ -608,7 +608,11 @@ fn private_dir(dir: &Path) -> std::io::Result<()> {
 }
 
 fn prepare_run(common: &Common, args: &RunArgs) -> Result<(Job, run::Job)> {
-    let mut prompt = args.prompt.clone();
+    let mut prompt = match &args.goal {
+        Some(goal) if goal.trim().is_empty() => bail!("the goal is empty"),
+        Some(goal) => format!("/goal {goal}"),
+        None => args.prompt.clone().unwrap_or_default(),
+    };
     if prompt == "-" {
         prompt.clear();
         std::io::stdin()

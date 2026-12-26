@@ -293,6 +293,21 @@ pub trait Files: Send + Sync {
     async fn read(&self, layer: LayerId, path: &str) -> anyhow::Result<Option<Vec<u8>>>;
     /// Write a whole file into the open `layer`, creating folders.
     async fn write(&self, layer: LayerId, path: &str, data: &[u8]) -> anyhow::Result<()>;
+    /// Keep a long text for later in the temporary folder that the commands of the open `layer` see, and give its path
+    /// there. It goes where the layer goes, is never listed as a change and never applied. None when there is no such
+    /// place or no room.
+    async fn keep(
+        &self,
+        _layer: LayerId,
+        _name: &str,
+        _data: &[u8],
+    ) -> anyhow::Result<Option<String>> {
+        Ok(None)
+    }
+    /// What lies at a path that `keep` gave, as seen from `layer`. None when it is not there, or not any more.
+    async fn kept(&self, _layer: LayerId, _path: &str) -> anyhow::Result<Option<Vec<u8>>> {
+        Ok(None)
+    }
     /// Close the layer and list what changed against its parents. `.git` and ignored files are kept in the
     /// layer but not listed.
     async fn commit(&self, layer: LayerId) -> anyhow::Result<Vec<Change>>;
@@ -649,6 +664,10 @@ pub enum Event {
         model: Option<String>,
         usage: Usage,
     },
+    /// The goal that a run works on until it holds, sent when it is set and before each round. None when it is over.
+    Goal {
+        goal: Option<GoalInfo>,
+    },
     /// All programs that keep running, complete each time. Sent when one starts, ends or is opened, and after `ListJobs`.
     Jobs {
         list: Vec<JobInfo>,
@@ -844,6 +863,19 @@ pub struct Diagnostic {
     pub message: String,
     /// Such as "rustc" or "pyright".
     pub source: String,
+}
+
+/// What a run is sent back to work for, as set with `/goal`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoalInfo {
+    pub run: RunId,
+    /// In the user's words, or the command that decides.
+    pub text: String,
+    /// `text` is a command, and its exit code decides.
+    pub check: bool,
+    /// From 1.
+    pub round: u32,
+    pub rounds: u32,
 }
 
 /// A program that keeps running while work goes on, such as a development server.

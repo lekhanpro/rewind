@@ -1,6 +1,7 @@
 //! What the model is sent: the system prompt, and the conversation made to fit.
 
 use crate::compact::{Note, Part, after};
+use crate::kept;
 use crate::text::{cut_middle, head};
 use crate::watch::without_chant;
 use rw_core::{Media, Message, ToolSpec};
@@ -14,7 +15,12 @@ const KEEP_RECENT: usize = 4;
 const SHORT: usize = 300;
 const LAST_RESORT: usize = 8_000;
 
-pub fn system_prompt(project: &Path, agents_md: Option<&str>, extra: &str) -> String {
+/// `asks` when the model has the tool to ask the user.
+pub fn system_prompt(project: &Path, agents_md: Option<&str>, extra: &str, asks: bool) -> String {
+    let decide = match asks {
+        true => "ask with `ask` and go on with the answer",
+        false => "ask one clear question and stop",
+    };
     let mut out = format!(
         "You are Rewind, a coding agent in a terminal, working on the project at {}. Tool paths are relative to it.
 
@@ -36,7 +42,7 @@ Your answers:
 - Short and plain, the result first. No preamble, praise, slogans or offers at the end. No headings or lists for a few sentences.
 - When done, say in one to three sentences what you changed and how you checked it. The user sees the diff, so do not repeat code.
 - Be honest: say what failed, what you did not check and what you left out.
-- Go on until it is done. If only the user can decide something, ask one clear question and stop.",
+- Go on until it is done. If only the user can decide something, {decide}.",
         project.display()
     );
     if let Some(text) = agents_md.filter(|t| !t.trim().is_empty()) {
@@ -68,13 +74,18 @@ general advice. If AGENTS.md exists, improve it and keep what is still right.";
 fn command(text: &str) -> Option<(&str, &str)> {
     let text = text.trim();
     let (name, rest) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
-    ["/plan", "/init"]
+    ["/plan", "/init", "/goal"]
         .contains(&name)
         .then_some((name, rest.trim()))
 }
 
 pub fn wants_plan(text: &str) -> bool {
     command(text).is_some_and(|c| c.0 == "/plan")
+}
+
+/// What a prompt that sets a goal has after `/goal`.
+pub fn goal(text: &str) -> Option<&str> {
+    command(text).filter(|c| c.0 == "/goal").map(|c| c.1)
 }
 
 /// Nothing to plan.
@@ -88,6 +99,7 @@ fn expand(text: String) -> String {
         Some(("/plan", what)) => {
             format!("Make a plan for the following, without changing anything yet:\n\n{what}")
         }
+        Some(("/goal", what)) => crate::goal::for_model(what),
         Some((_, "")) => INIT.into(),
         Some((_, more)) => format!("{INIT}\n\n{more}"),
         None => text,
@@ -98,7 +110,9 @@ const CUT_OFF: &str = "[This reply was cut off before it was complete.]";
 
 /// Whether the engine or a hook has added this, and not the user.
 pub fn is_added(text: &str) -> bool {
-    text.starts_with(crate::edits::MARK) || text.starts_with(crate::own::FROM_HOOK)
+    [crate::edits::MARK, crate::own::FROM_HOOK, crate::goal::MARK]
+        .iter()
+        .any(|mark| text.starts_with(mark))
 }
 
 /// Kept with a reply that broke off, so that the model can be told.
@@ -227,7 +241,7 @@ pub fn squeeze(messages: &mut [Message], fixed: usize, limit: usize) {
     let tools = tools(messages);
     for i in &tools[tools.len().saturating_sub(KEEP_RECENT)..] {
         if let Message::Tool { output, .. } = &mut messages[*i] {
-            *output = cut_middle(std::mem::take(output), LAST_RESORT);
+            *output = kept::cut(std::mem::take(output), LAST_RESORT);
         }
     }
 }
@@ -249,8 +263,12 @@ pub fn shortened(mut message: Message) -> Message {
     if let Message::Tool { output, .. } = &mut message
         && output.len() > SHORT * 2
     {
+        let again = match kept::path_in(output) {
+            Some(path) => format!("The whole output is in {path}."),
+            None => "Run the tool again if you need it.".into(),
+        };
         *output = format!(
-            "{}\n[... rest of this old output, {} bytes in all, left out to save space. Run the tool again if you need it.]",
+            "{}\n[... rest of this old output, {} bytes in all, left out to save space. {again}]",
             head(output, SHORT),
             output.len()
         );
@@ -366,7 +384,7 @@ mod tests {
     /// for OpenCode and 28,407 for Claude Code. It is paid on every request, so what goes in has to be worth it.
     #[test]
     fn the_first_word_stays_cheap() {
-        let system = system_prompt(Path::new("/home/me/project"), None, "").len();
+        let system = system_prompt(Path::new("/home/me/project"), None, "", true).len();
         let tools = crate::tools::specs();
         let tools = serde_json::to_string(&tools).unwrap().len();
         assert!(system + tools < 7_500, "{system} + {tools} bytes");

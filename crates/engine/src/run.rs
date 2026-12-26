@@ -2,10 +2,12 @@
 //! several runs from the same step.
 
 use crate::agents::Brief;
-use crate::answers::Said;
+use crate::answers::{self, Said};
 use crate::check::Checked;
 use crate::compact::{self, Note, Part};
+use crate::goal;
 use crate::guests::Seat;
+use crate::kept;
 use crate::media::{self, Shown};
 use crate::notes::Key;
 use crate::ondemand;
@@ -60,6 +62,10 @@ pub struct Run {
     pub sees: Sees,
     pub max_turns: u32,
     pub context_tokens: usize,
+    /// The next request must be smaller than that, as the last one was refused.
+    tight: Option<usize>,
+    /// How many tokens the last request had, by our guess.
+    sent: usize,
     /// What the user has just said, for the hooks on it.
     pub prompt: Option<String>,
     /// What was found in files when this run began.
@@ -115,6 +121,8 @@ pub struct Run {
     pub problems: Problems,
     /// Those that keep running beside it.
     pub programs: Option<Arc<Group>>,
+    /// It has a goal and says itself when that is reached.
+    pub judges: bool,
 }
 
 pub enum End {
@@ -179,7 +187,9 @@ impl Run {
             let wish = (now.asked.clone(), now.effort.clone());
             (now.model.clone(), now.context_tokens, now.sees, guest, wish)
         };
-        let sees = engine.learned(&*model).sees.unwrap_or(sees);
+        let learned = engine.learned(&*model);
+        let sees = learned.sees.unwrap_or(sees);
+        let context_tokens = learned.at_most(context_tokens);
         let max_turns = engine.opts.max_turns;
         Self {
             engine,
@@ -192,6 +202,8 @@ impl Run {
             sees,
             max_turns,
             context_tokens,
+            tight: None,
+            sent: 0,
             prompt: None,
             follows: false,
             wish,
@@ -220,11 +232,14 @@ impl Run {
             list: (0, 0),
             problems: Problems::default(),
             programs: None,
+            judges: false,
         }
     }
 
     pub fn set_model(&mut self, model: Arc<dyn Provider>) {
-        self.sees = self.engine.learned(&*model).sees.unwrap_or(self.sees);
+        let learned = self.engine.learned(&*model);
+        self.sees = learned.sees.unwrap_or(self.sees);
+        self.context_tokens = learned.at_most(self.context_tokens);
         self.model = model;
     }
 
@@ -326,7 +341,7 @@ impl Run {
     }
 
     /// What is on record about this run, for the user.
-    fn facts(&self) -> String {
+    pub fn facts(&self) -> String {
         if self.agent.is_some() {
             return String::new();
         }
@@ -368,6 +383,7 @@ impl Run {
         *lock(&engine.owed) += std::mem::take(&mut self.spent);
         lock(&engine.ended).insert(self.id, self.tip);
         self.leave_programs();
+        engine.end_goal(self.id, state);
         let live = lock(&engine.runs).remove(&self.id);
         self.state(state, note);
         if let Some(live) = live {
@@ -456,8 +472,9 @@ impl Run {
         }
         self.meet_model().await;
         self.begin_own().await?;
-        let mut breaks = 0;
-        for _ in 0..self.max_turns {
+        let (mut breaks, mut turns) = (0, 0);
+        while turns < self.max_turns {
+            turns += 1;
             if self.cancel.is_cancelled() {
                 return Ok(End::Cancelled);
             }
@@ -486,6 +503,14 @@ impl Run {
                     if self.take_steers().await?
                         || self.finish_problems().await?
                         || self.finish_hooks().await? => {}
+                Some(End::Done(_)) => match self.finish_goal().await? {
+                    Some(end) => return Ok(end),
+                    None => {
+                        // Each round may take as long as a run.
+                        turns = 0;
+                        self.watch.reset();
+                    }
+                },
                 Some(end) => return Ok(end),
                 None => {
                     if let Some(why) = self.stop.take() {
@@ -537,8 +562,9 @@ impl Run {
         }
         let now = lock(&self.engine.model);
         if Arc::ptr_eq(&now.model, &self.model) {
-            self.context_tokens = now.context_tokens;
-            self.sees = self.engine.learned(&*self.model).sees.unwrap_or(now.sees);
+            let learned = self.engine.learned(&*self.model);
+            self.context_tokens = learned.at_most(now.context_tokens);
+            self.sees = learned.sees.unwrap_or(now.sees);
         }
     }
 
@@ -591,6 +617,9 @@ impl Run {
             Some(_) => None,
         };
         let changed = !changes.is_empty();
+        if changed {
+            self.goal_stale();
+        }
         let mut usage = draft.usage;
         usage += std::mem::take(&mut self.spent);
         self.tip = engine.add_step(NewStep {
@@ -644,9 +673,11 @@ impl Run {
                 let messages = s.messages.iter().cloned().map(context::for_model);
                 let messages: Vec<_> = messages.collect();
                 let said = messages.iter().filter_map(|m| match m {
-                    Message::User { text } => Some(text.clone()),
+                    // Those of the user, but not what sent it back to work.
+                    Message::User { text } if !text.starts_with(goal::MARK) => Some(text.clone()),
                     _ => None,
                 });
+                let said = said.chain(answers::answered(&messages));
                 let changed = s.changes.iter().map(|c| c.path.display().to_string());
                 Part {
                     step: s.id,
@@ -851,7 +882,9 @@ impl Run {
         let opts = &engine.opts;
         // With other files to read, this one is among them.
         let alone = agents.as_deref().filter(|_| engine.own.is_none());
-        let mut system = context::system_prompt(&opts.project, alone, &opts.extra_instructions);
+        let asks = self.may_ask();
+        let mut system =
+            context::system_prompt(&opts.project, alone, &opts.extra_instructions, asks);
         self.tools = tools::specs_with(&opts.limits);
         if opts.limits.helpers == 0 {
             self.tools.retain(|t| t.name != "task");
@@ -859,6 +892,8 @@ impl Run {
         if opts.web_search.is_some() {
             self.tools.push(web::spec());
         }
+        self.offer_ask();
+        self.offer_goal();
         self.plan = self.agent.is_none() && {
             // The latest thing the user said, as they typed it.
             let session = lock(&engine.session);
@@ -876,8 +911,9 @@ impl Run {
             system.push_str(&agent.about);
         }
         if self.plan {
-            self.tools
-                .retain(|t| tools::only_looks(&t.name) || ["task", "skill"].contains(&&*t.name));
+            self.tools.retain(|t| {
+                tools::only_looks(&t.name) || ["task", "skill", answers::TOOL].contains(&&*t.name)
+            });
             system.push_str(context::PLAN_MODE);
         } else if self.agent.as_ref().is_some_and(|a| a.looks) {
             // What tools from outside do cannot be told, so an explorer does not get them.
@@ -906,6 +942,19 @@ impl Run {
             Err(e) if self.unsaved.is_empty() => e,
             other => return other,
         };
+        if let Some(long) = error.downcast_ref::<rw_llm::TooLong>() {
+            let limit = long.limit;
+            return match self.make_room(parts, limit).await? {
+                None => Ok(None),
+                Some(false) => Err(error),
+                // Once. When that is refused as well, the user has to decide.
+                Some(true) => {
+                    let reply = self.request(layer, parts).await;
+                    self.tight = None;
+                    reply
+                }
+            };
+        }
         // Some models cannot look at files, and only an error tells. Without another way, every later request would
         // fail in the same place.
         let Some(sees) = turned_down(parts, &error) else {
@@ -934,6 +983,50 @@ impl Run {
         });
         let parts = self.present(parts.collect());
         self.request(layer, &parts).await
+    }
+
+    /// The server says that the last request was too long: makes the conversation shorter than we thought it had to be.
+    /// False when that is not possible, None when cancelled.
+    async fn make_room(
+        &mut self,
+        parts: &[Part],
+        limit: Option<usize>,
+    ) -> anyhow::Result<Option<bool>> {
+        let engine = self.engine.clone();
+        let system = self.system.as_ref().map_or(0, |s| s.len());
+        let fixed = context::estimate(system) + context::specs_size(&self.tools);
+        if !engine.opts.compaction.auto || self.sent <= fixed {
+            return Ok(Some(false));
+        }
+        let name = self.model.name();
+        let scale = engine.learned(&*self.model).scale.unwrap_or(1.0);
+        let sent = (self.sent as f64 * scale) as usize;
+        // The reply needs room, too, and all of this is a guess.
+        let most = limit.map_or(usize::MAX, |l| l / 10 * 9).min(sent / 10 * 9);
+        let old = self.context_tokens;
+        self.context_tokens = most.min(old);
+        self.tight = Some(match limit {
+            Some(_) => most.min(sent / 4 * 3),
+            // Half of what can be made shorter.
+            None => ((fixed + self.sent) as f64 / 2.0 * scale) as usize,
+        });
+        let Some(messages) = self.fitting(parts, fixed).await? else {
+            return Ok(None);
+        };
+        if fixed + context::size(&messages) >= self.sent {
+            // The last message alone is too long.
+            (self.context_tokens, self.tight) = (old, None);
+            return Ok(Some(false));
+        }
+        lock(&engine.learned).entry(name.clone()).or_default().most = Some(self.context_tokens);
+        engine.notice(
+            "Made room",
+            format!(
+                "The conversation was too long for {name}, so its older parts were shortened, and it is asked again. The \
+                 session keeps all of it."
+            ),
+        );
+        Ok(Some(true))
     }
 
     /// Tells who is answering, so that a wait can be cut short there.
@@ -990,6 +1083,7 @@ impl Run {
             return Ok(None);
         };
         let estimate = fixed + context::size(&messages);
+        self.sent = estimate;
         let request = Request {
             system,
             messages,
@@ -1108,7 +1202,10 @@ impl Run {
             );
             return Ok(Some(messages));
         }
-        let share = self.context_tokens as f64 * compaction.at_percent as f64 / 100.0;
+        let share = match self.tight {
+            Some(tight) => tight as f64,
+            None => self.context_tokens as f64 * compaction.at_percent as f64 / 100.0,
+        };
         let limit = (share / scale) as usize;
         let budget = limit.saturating_sub(fixed) / 100 * compaction.keep_percent as usize;
         let mut before = None;
@@ -1408,6 +1505,8 @@ impl Run {
         match call.name.as_str() {
             "skill" => return self.skill(tools::args(call, truncated)?).await,
             "remember" => return self.remember(&tools::args(call, truncated)?).await,
+            goal::TOOL => return self.say_goal(call, truncated),
+            answers::TOOL => return self.ask_user(call, truncated).await,
             programs::TOOL => {
                 let args = tools::args(call, truncated)?;
                 return self.job(layer, call, args, *touched).await;
@@ -1419,6 +1518,11 @@ impl Run {
             ondemand::TOOL => return self.load_tools(&tools::args(call, truncated)?),
             web::TOOL => return self.search_web(&tools::args(call, truncated)?).await,
             _ => {}
+        }
+        if call.name == "read"
+            && let Some(output) = self.read_kept(layer, call, truncated).await?
+        {
+            return Ok(output);
         }
         if call.name == "read"
             && let Some(output) = self.look(layer, tools::args(call, truncated)?).await?
@@ -1449,7 +1553,7 @@ impl Run {
     /// Adds to a result. When both do not fit, the result gives way, but keeps half of the room.
     fn with_more(&self, output: String, more: String) -> String {
         let max = self.engine.opts.limits.result_bytes();
-        cut_middle(output, max.saturating_sub(more.len()).max(max / 2)) + &more
+        kept::cut(output, max.saturating_sub(more.len()).max(max / 2)) + &more
     }
 
     /// Reading a picture or PDF: one in the project, or one the user attached. None for any other file.
@@ -1513,7 +1617,7 @@ impl Run {
             Ok(output) => (true, output),
             Err(e) => (false, format!("{e:#}")),
         };
-        let output = cut_middle(output, engine.opts.limits.result_bytes());
+        let output = kept::cut(output, engine.opts.limits.result_bytes());
         engine.emit(Event::ToolEnded {
             run,
             call_id: call.id.clone(),
@@ -1531,6 +1635,8 @@ impl Run {
             // Those of MCP servers have the name of their server before their own.
             || name == ondemand::TOOL
             || name == web::TOOL && self.engine.opts.web_search.is_some()
+            || name == answers::TOOL && self.may_ask()
+            || name == goal::TOOL && self.judges
             || tools::specs().iter().any(|t| t.name == name);
         if self.tools.iter().any(|t| t.name == name) {
             let extra = self.engine.opts.extra_tools.clone();
@@ -1785,9 +1891,25 @@ impl Run {
 
     /// The check looks like a tool call to the interface, but is not part of the conversation.
     async fn show_check(&self, command: String) -> Checked {
+        self.run_check(command).await.unwrap_or_else(|e| {
+            let note = format!("The check could not run: {e:#}");
+            if !self.cancel.is_cancelled() {
+                self.engine.error(Some(self.id), &note);
+            }
+            Checked {
+                passed: false,
+                output: note.clone(),
+                note,
+            }
+        })
+    }
+
+    /// The same, with an error when it could not run.
+    pub async fn run_check(&self, command: String) -> anyhow::Result<Checked> {
         let run = self.id;
         let call = ToolCall {
-            id: format!("check_{run}"),
+            // There can be one for each round of a goal.
+            id: format!("check_{run}_{}", self.tip),
             name: "check".into(),
             args: json!({"command": command}),
         };
@@ -1799,22 +1921,15 @@ impl Run {
         let checked = AssertUnwindSafe(checked).catch_unwind();
         let checked = checked.await;
         let checked = checked.unwrap_or_else(|_| Err(anyhow!("internal error: the check crashed")));
-        let checked = checked.unwrap_or_else(|e| {
-            let note = format!("The check could not run: {e:#}");
-            if !self.cancel.is_cancelled() {
-                self.engine.error(Some(run), &note);
-            }
-            Checked {
-                passed: false,
-                output: note.clone(),
-                note,
-            }
-        });
+        let (ok, output) = match &checked {
+            Ok(checked) => (checked.passed, checked.output.clone()),
+            Err(e) => (false, format!("The check could not run: {e:#}")),
+        };
         self.engine.emit(Event::ToolEnded {
             run,
             call_id,
-            ok: checked.passed,
-            output: checked.output.clone(),
+            ok,
+            output,
         });
         checked
     }
@@ -1890,6 +2005,12 @@ fn turned_down(parts: &[Part], error: &anyhow::Error) -> Option<Sees> {
         pictures: Some(false),
         pdfs: Some(false),
     })
+}
+
+impl crate::Learned {
+    fn at_most(&self, tokens: usize) -> usize {
+        self.most.map_or(tokens, |most| most.min(tokens))
+    }
 }
 
 impl Engine {

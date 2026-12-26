@@ -501,6 +501,106 @@ async fn unsafe_folders_are_refused() {
 }
 
 #[tokio::test]
+async fn kept_outputs_go_where_their_step_goes() {
+    let b = bench();
+    let before = b.snapshot();
+    b.layers.begin(1, &[]).await.unwrap();
+    let keep = async |layer, name: &str, data: &[u8]| b.layers.keep(layer, name, data).await;
+    // Also before any command has run.
+    let path = keep(1, "output-1.txt", b"all of it\n").await.unwrap();
+    let path = path.unwrap();
+    assert_eq!(path, "/tmp/rewind/output-1.txt");
+    assert_eq!(b.sh(1, &format!("cat {path}")).await, "all of it\n");
+    assert_eq!(b.layers.commit(1).await.unwrap(), []);
+    assert!(keep(1, "output-2.txt", b"x").await.is_err(), "it is closed");
+    b.layers.begin(2, &[1]).await.unwrap();
+    b.layers.begin(3, &[]).await.unwrap();
+    let read = async |layer, path: &str| b.layers.kept(layer, path).await;
+    assert_eq!(read(2, &path).await.unwrap().unwrap(), b"all of it\n");
+    assert_eq!(read(3, &path).await.unwrap(), None);
+    // What a command does to it counts, and no link leads out.
+    b.sh(2, "rm /tmp/rewind/output-1.txt; ln -s /etc/passwd /tmp/rewind/l; ln -s ../../../../../etc/passwd /tmp/rewind/m")
+        .await;
+    assert_eq!(read(2, &path).await.unwrap(), None);
+    for bad in [
+        "/tmp/rewind/l",
+        "/tmp/rewind/m",
+        "/tmp/rewind",
+        "/tmp/rewind/../x",
+        "/tmp/x",
+        "/etc/passwd",
+        "a.txt",
+    ] {
+        assert!(read(2, bad).await.is_err(), "{bad}");
+    }
+    for bad in ["", "../x", ".x", "a/b"] {
+        assert!(keep(2, bad, b"x").await.is_err(), "{bad}");
+    }
+    // Nor is anything written through one.
+    b.sh(3, "ln -s \"$PWD\" /tmp/rewind").await;
+    assert!(keep(3, "a.txt", b"x").await.is_err());
+    assert_eq!(b.layers.commit(2).await.unwrap(), []);
+    let plan = b.layers.plan_apply(2).await.unwrap();
+    assert!(plan.changes.is_empty() && plan.skipped.is_empty());
+    assert_eq!(b.snapshot(), before);
+}
+
+#[tokio::test]
+async fn old_outputs_are_removed_when_they_take_too_much() {
+    let mut b = bench();
+    let data = vec![b'x'; outputs::MOST as usize / 4];
+    let mut parents = vec![];
+    for id in 1..=60 {
+        b.layers.begin(id, &parents).await.unwrap();
+        let name = format!("output-{id}.txt");
+        let path = b.layers.keep(id, &name, &data).await.unwrap();
+        assert_eq!(path.is_some(), id <= 4, "there is a limit for all");
+        if id <= 4 {
+            let file = b
+                .temp
+                .path()
+                .join(format!("data/layers/{id}/cache/tmp/upper/rewind/{name}"));
+            let time = UNIX_EPOCH + Duration::from_secs(id as u64);
+            File::options()
+                .write(true)
+                .open(file)
+                .unwrap()
+                .set_modified(time)
+                .unwrap();
+        } else {
+            b.sh(id, "true").await;
+        }
+        b.layers.commit(id).await.unwrap();
+        parents.push(id);
+    }
+    // More than that can only come from more than one program at once.
+    let extra = b.temp.path().join("data/layers/60/cache/tmp/upper/rewind");
+    fs::create_dir_all(&extra).unwrap();
+    fs::write(extra.join("output-60.txt"), &data).unwrap();
+    let there = async |b: &Bench, id: LayerId| {
+        let path = format!("/tmp/rewind/output-{id}.txt");
+        b.layers.kept(4, &path).await.unwrap().is_some()
+    };
+    assert!(there(&b, 1).await);
+    // The first one finds the lock taken, so it leaves everything alone.
+    b.layers = reopen(&b.temp);
+    assert!(there(&b, 1).await);
+    b.layers = reopen(&b.temp);
+    for (id, want) in [(1, false), (2, false), (3, false), (4, true)] {
+        assert_eq!(there(&b, id).await, want, "{id}");
+    }
+    // And there is room again.
+    b.layers.begin(61, &parents).await.unwrap();
+    assert!(
+        b.layers
+            .keep(61, "output-61.txt", &data)
+            .await
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[tokio::test]
 async fn caches_follow_the_steps_and_lanes_cannot_touch_each_other() {
     let b = bench();
     b.step(

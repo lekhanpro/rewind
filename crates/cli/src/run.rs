@@ -587,6 +587,10 @@ impl Runner<'_> {
                 }
                 Ok(())
             }
+            Event::Goal { goal: Some(g) } if g.round > 1 => {
+                self.say(format!("goal: round {} of {}", g.round, g.rounds))
+                    .await
+            }
             Event::WorkflowPhase { title, .. } => self.say(format!("phase {title}")).await,
             Event::WorkflowLog { text, .. } => self.say(format!("  {text}")).await,
             Event::WorkflowAgentEnded {

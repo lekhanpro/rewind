@@ -123,6 +123,8 @@ pub fn begin(run: RunId, call: &ToolCall, project: &Path) -> Value {
             ),
         ),
         "remember" => ("other", "Remember a note".into()),
+        "goal" => ("other", "Look at the goal".into()),
+        "ask" => ("other", one_line(args.str(&["question"]), 300)),
         name => match name.strip_prefix("mcp__").and_then(|n| n.split_once("__")) {
             Some((server, tool)) => (
                 "other",

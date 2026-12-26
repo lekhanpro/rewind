@@ -8,8 +8,13 @@ use std::sync::Arc;
 use tokio::task::JoinSet;
 
 /// Name, arguments and explanation of what is built in.
-const BUILT_IN: [(&str, &str, &str); 16] = [
+const BUILT_IN: [(&str, &str, &str); 17] = [
     ("plan", "<what>", "Get a plan first, without any changes"),
+    (
+        "goal",
+        "[text|check: <command>|off]",
+        "Work until this is reached, or until the command succeeds",
+    ),
     (
         "init",
         "[hints]",
@@ -94,7 +99,8 @@ impl Engine {
         let args = args.trim();
         let name = name.trim().trim_start_matches('/');
         match name {
-            "plan" | "init" => {
+            "goal" if self.about_goal(args) => {}
+            "plan" | "init" | "goal" => {
                 let text = format!("/{name} {args}").trim().to_string();
                 self.begin(jobs, at, text.into(), None, VecDeque::new())
                     .await;
@@ -195,7 +201,12 @@ impl Engine {
         let fixed = *lock(&self.fixed);
         let (system, specs) = fixed.unwrap_or_else(|| {
             let opts = &self.opts;
-            let system = context::system_prompt(&opts.project, None, &opts.extra_instructions);
+            let system = context::system_prompt(
+                &opts.project,
+                None,
+                &opts.extra_instructions,
+                opts.interactive,
+            );
             let mut specs = tools::specs_with(&opts.limits);
             let extra: Vec<_> = opts.extra_tools.iter().flat_map(|t| t.specs()).collect();
             let limit = lock(&self.model).context_tokens;

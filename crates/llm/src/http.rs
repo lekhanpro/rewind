@@ -610,6 +610,23 @@ impl fmt::Display for Interrupted {
 
 impl std::error::Error for Interrupted {}
 
+/// The server refused a request because the conversation does not fit into the context of the model. Nothing was said.
+#[derive(Clone, Debug)]
+pub struct TooLong {
+    /// For the user, with what to do.
+    pub reason: String,
+    /// How many tokens fit, where the server says so.
+    pub limit: Option<usize>,
+}
+
+impl fmt::Display for TooLong {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(&self.reason)
+    }
+}
+
+impl std::error::Error for TooLong {}
+
 impl Http {
     pub fn new(config: Config, effort: Option<String>, timing: Timing, shared: Shared) -> Self {
         Self {
@@ -705,6 +722,10 @@ impl Http {
                 }
             }
             let stop = |reason: String, temporary: bool| {
+                if said.all.is_empty() && failure.hint == TOO_LONG {
+                    let limit = limit_in(&failure.message);
+                    return TooLong { reason, limit }.into();
+                }
                 if said.all.is_empty() {
                     return anyhow!(reason);
                 }
@@ -780,7 +801,10 @@ impl Http {
         let answer = self.shared.0.ask_ollama(&self.config).await;
         let context = answer.and_then(|a| a.ok()?.info.context);
         match context.and_then(small) {
-            Some(why) => bail!(why),
+            Some(reason) => {
+                let limit = context.map(|c| c as usize);
+                Err(TooLong { reason, limit }.into())
+            }
             None => Ok(()),
         }
     }
@@ -1013,6 +1037,7 @@ async fn not_a_stream(response: &mut Response) -> Result<(), Failure> {
 }
 
 const CHECK_KEY: &str = " (check the API key)";
+const TOO_LONG: &str = " (the conversation is too long for this model: compact it, or choose a model with a larger context)";
 
 /// The start of a body, which is enough to read an error.
 async fn some(response: &mut Response) -> String {
@@ -1103,7 +1128,7 @@ fn advice(said: &str) -> &'static str {
         "available context size",
         "input is too long",
     ]) {
-        " (the conversation is too long for this model: compact it, or choose a model with a larger context)"
+        TOO_LONG
     } else if has(&[
         "not support tools",
         "support tool use",
@@ -1120,6 +1145,30 @@ fn advice(said: &str) -> &'static str {
     } else {
         ""
     }
+}
+
+/// How many tokens fit, as the usual servers say it when there are too many.
+fn limit_in(said: &str) -> Option<usize> {
+    let said = said.to_lowercase();
+    let number = |text: &str| {
+        let digits: String = text
+            .chars()
+            .take_while(|c| c.is_ascii_digit() || *c == ',')
+            .filter(char::is_ascii_digit)
+            .collect();
+        digits.parse::<usize>().ok().filter(|n| *n > 0)
+    };
+    // "maximum context length is 8192 tokens", "208310 tokens > 200000 maximum", "available context size (4096 tokens)"
+    [
+        "context length is ",
+        "context length of ",
+        "context size (",
+        "context window of ",
+        "context window is ",
+        "tokens > ",
+    ]
+    .iter()
+    .find_map(|mark| number(said.split_once(mark)?.1))
 }
 
 /// How long to wait, when only the body says so. Google has a field for it, others a sentence.
@@ -1478,6 +1527,28 @@ mod tests {
             "{\"quotaId\": \"GenerateRequestsPerDayPerProjectPerModel\"}"
         ));
         assert!(advice("{\"quotaId\": \"RequestsPerDayPerModel\"}").contains("today"));
+        for (said, want) in [
+            (
+                "prompt is too long: 208,310 tokens > 200,000 maximum",
+                Some(200_000),
+            ),
+            (
+                "This model's maximum context length is 8192 tokens. However, you requested 9000 tokens (1000 in the \
+                 messages, 8000 in the completion).",
+                Some(8192),
+            ),
+            (
+                "request (5000 tokens) exceeds the available context size (4096 tokens), try increasing it",
+                Some(4096),
+            ),
+            (
+                "Your input exceeds the context window of this model. Please adjust your input and try again.",
+                None,
+            ),
+        ] {
+            assert_eq!(limit_in(said), want, "{said}");
+            assert_eq!(advice(said), TOO_LONG, "{said}");
+        }
         let spans = [5, 119, 432, 7260, 200_000].map(|s| span(Duration::from_secs(s)));
         assert_eq!(spans, ["5 s", "119 s", "8 min", "2 h 1 min", "2 days"]);
     }

@@ -84,6 +84,19 @@ pub fn words(call: &ToolCall) -> (&'static str, &'static str, String) {
             "Handed over",
             one_line(arg(call, &["title", "prompt"])),
         ),
+        "goal" => {
+            let reached = call.args.get("reached").and_then(Value::as_bool);
+            let did = match reached {
+                Some(true) => "Reached the goal:",
+                _ => "The goal is not reached:",
+            };
+            (
+                "Looking at the goal",
+                did,
+                one_line(arg(call, &["evidence"])),
+            )
+        }
+        "ask" => ("Asking", "Asked", one_line(arg(call, &["question"]))),
         "todo" => ("Planning", "Updated the list", String::new()),
         "job" => {
             let what = one_line(arg(call, &["name", "command"]));
@@ -237,6 +250,7 @@ pub fn undone(call: &ToolCall) -> &'static str {
         "task" => "Did not hand over",
         "workflow" => "Did not start the workflow",
         "remember" => "Did not remember",
+        "ask" => "Did not ask",
         "job" => "Did not keep running",
         _ => "Did not use",
     }

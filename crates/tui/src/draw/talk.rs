@@ -970,6 +970,9 @@ fn tool_rows(
             ));
             if open {
                 out.extend(tail_rows(&text, OPEN_ROWS, w, t.dim(), t));
+            } else if ok && call.name == "ask" {
+                // What was decided is worth more than that it was asked.
+                out.extend(tail_rows(&text, 3, w, t.dim(), t));
             } else if !ok {
                 out.extend(failure(&near(app, &text), w, t));
             }

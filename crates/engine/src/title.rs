@@ -58,6 +58,7 @@ fn task_name(text: &str) -> String {
         "so",
         "now",
         "/plan",
+        "/goal",
     ];
     let text = one_line(text, 400);
     let mut rest = text.as_str();
@@ -116,6 +117,8 @@ fn of_call(call: &ToolCall) -> String {
         "glob" => format!("Find {}", arg(&["pattern"])),
         "todo" => "Update the list".into(),
         "task" => format!("Ask an agent: {}", arg(&["title", "description"])),
+        "ask" => format!("Ask you: {}", arg(&["question"])),
+        "goal" => "Report on the goal".into(),
         "fetch" => format!("Fetch {}", arg(&["url"])),
         "load_tools" => "Look for tools".into(),
         "web_search" => format!("Search the web for {}", arg(&["query"])),

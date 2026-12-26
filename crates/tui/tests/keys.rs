@@ -274,6 +274,86 @@ fn a_question_with_choices_is_answered_by_mark_and_enter() {
 }
 
 #[test]
+fn what_was_answered_stays_in_view() {
+    let mut tree = worked();
+    let call = ToolCall {
+        id: "q".into(),
+        name: "ask".into(),
+        args: json!({"question": "Which database?", "choices": ["Postgres", "SQLite"]}),
+    };
+    let answer = Message::Tool {
+        call_id: call.id.clone(),
+        output: "The user chose: SQLite".into(),
+        ok: true,
+    };
+    let said = Message::Assistant {
+        text: String::new(),
+        calls: vec![call],
+        opaque: None,
+    };
+    tree.steps
+        .push(step(3, Some(2), StepKind::Model, vec![said, answer], &[]));
+    let ui = Ui::new(tree);
+    ui.sees("Asked Which database?");
+    ui.sees("The user chose: SQLite");
+}
+
+fn goal(round: u32) -> Event {
+    Event::Goal {
+        goal: Some(GoalInfo {
+            run: 7,
+            text: "make test".into(),
+            check: true,
+            round,
+            rounds: 10,
+        }),
+    }
+}
+
+#[test]
+fn a_goal_is_in_view_while_it_is_on() {
+    let mut ui = Ui::new(worked());
+    ui.send(Event::Actions {
+        list: vec![Action {
+            name: "goal".into(),
+            about: "Work until this is reached".into(),
+            args: "[text]".into(),
+            source: "built in".into(),
+        }],
+    });
+    let action = |c: &[Command], want: &str| matches!(c, [Command::Action { name, args, .. }] if name == "goal" && args == want);
+    assert!(action(
+        &ui.say("/goal check: make test"),
+        "check: make test"
+    ));
+    ui.start(7, 2, None, 0);
+    ui.state(7, RunState::Thinking);
+    ui.send(goal(1));
+    ui.sees("goal, round 1 of 10");
+    ui.send(goal(2));
+    ui.sees("goal, round 2 of 10");
+    // Another one has to wait, but this one can be looked at and ended.
+    assert!(ui.say("/goal something else").is_empty());
+    assert!(action(&ui.say("/goal"), ""));
+    assert!(action(&ui.say("/goal off"), "off"));
+    ui.send(Event::Goal { goal: None });
+    ui.lacks("goal, round");
+}
+
+#[test]
+fn undo_goes_back_to_what_the_user_said_and_not_to_a_round() {
+    let mut tree = worked();
+    let text = "[Rewind: goal, round 2 of 10]\nIt fails.".to_string();
+    let round = vec![Message::User { text }];
+    tree.steps
+        .push(step(3, Some(2), StepKind::User, round, &[]));
+    let mut ui = Ui::new(tree);
+    ui.say("/undo");
+    assert_eq!(ui.app.at, At::Step(ROOT));
+    assert_eq!(ui.app.editor.text(), "go");
+}
+
+#[test]
 fn what_a_command_asks_can_be_answered_soon() {
     let mut ui = Ui::new(worked());
     ui.send(Event::Applied {

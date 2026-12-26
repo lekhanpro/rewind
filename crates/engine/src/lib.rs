@@ -13,7 +13,9 @@ mod edits;
 mod extra;
 mod facts;
 mod flows;
+mod goal;
 mod guests;
+mod kept;
 mod media;
 mod notes;
 mod ondemand;
@@ -222,6 +224,7 @@ pub fn start(
         approved: tokio::sync::Mutex::default(),
         owed: Mutex::default(),
         auto_check: Mutex::default(),
+        goal: Mutex::default(),
         checks: Semaphore::new(CHECKS_AT_ONCE),
         broken: Mutex::default(),
         diagnosing: AtomicBool::new(true),
@@ -306,6 +309,8 @@ struct Engine {
     owed: Mutex<Usage>,
     /// Run after every step that changes files.
     auto_check: Mutex<Option<String>>,
+    /// There is one at a time.
+    goal: Mutex<Option<goal::Goal>>,
     checks: Semaphore,
     /// Applies that a crash cut off and that are not restored yet.
     broken: Mutex<Vec<String>>,
@@ -336,6 +341,8 @@ struct Learned {
     sees: Option<Sees>,
     /// Real tokens for each one guessed.
     scale: Option<f64>,
+    /// The most tokens that go into a request, once the server refused one as too long.
+    most: Option<usize>,
 }
 
 impl Choice {
@@ -680,6 +687,17 @@ impl Engine {
             self.error(None, format!("A race needs 1 to {MAX_LANES} lanes."));
             return false;
         }
+        let goal = match prompt.made_from {
+            None => self.wish(&prompt.text, race.is_some()),
+            Some(_) => Ok(None),
+        };
+        let goal = match goal {
+            Ok(goal) => goal,
+            Err(e) => {
+                self.error(None, format!("{e:#}"));
+                return false;
+            }
+        };
         let typed = prompt.made_from.as_ref().map_or(&prompt.text, |m| &m.1);
         let files = self.attach(at, &prompt.text, typed).await;
         let first = self.next_run.fetch_add(lanes, Ordering::Relaxed);
@@ -714,6 +732,9 @@ impl Engine {
                 });
             }
             live.queue = queue;
+        }
+        if let Some(wish) = goal {
+            self.set_goal(first, wish);
         }
         let check = race.and_then(|r| r.1);
         jobs.spawn(run::drive(self.clone(), runs, race_id, check));
@@ -903,6 +924,10 @@ impl Engine {
             let model = models.connect(asked.as_deref(), effort.as_deref())?;
             let limit = models.context_tokens(asked.as_deref());
             let sees = models.sees(asked.as_deref());
+            // Chosen again, it may have been given more.
+            if let Some(known) = lock(&self.learned).get_mut(&model.name()) {
+                known.most = None;
+            }
             *now = Choice {
                 sees,
                 context_tokens: limit.unwrap_or(self.opts.context_tokens),

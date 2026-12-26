@@ -20,6 +20,7 @@ mod index;
 mod limits;
 mod merge;
 mod original;
+mod outputs;
 mod process;
 mod repo;
 mod sandbox;
@@ -75,7 +76,7 @@ use std::{
     io::Read,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, atomic::AtomicU64},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock, mpsc};
@@ -128,6 +129,8 @@ struct Inner {
     services: Mutex<Vec<Weak<service::Running>>>,
     /// What the commands of a layer share with programs that stay.
     nets: Mutex<HashMap<LayerId, Weak<Net>>>,
+    /// Bytes of outputs that are kept, see `outputs`.
+    outputs: AtomicU64,
     /// Only the process that holds this may clean up.
     lock: Option<File>,
 }
@@ -290,12 +293,14 @@ impl Layers {
             steady: Arc::default(),
             services: Mutex::default(),
             nets: Mutex::default(),
+            outputs: AtomicU64::new(0),
             lock,
         };
         if inner.lock.is_some() {
             inner.clean_up()?;
             // It is no reason to refuse the session, and is tried again the next time.
             let _ = inner.mend_git();
+            let _ = inner.clean_outputs();
         }
         Ok(Layers {
             inner: Arc::new(inner),
@@ -1366,6 +1371,23 @@ impl Files for Layers {
             i.write(layer, &open, &path, &data)
         })
         .await
+    }
+
+    async fn keep(&self, layer: LayerId, name: &str, data: &[u8]) -> Result<Option<String>> {
+        let open = self.inner.opened(layer)?;
+        let gate = open.gate.clone().lock_owned().await;
+        self.inner.opened(layer)?;
+        let (name, data) = (name.to_string(), data.to_vec());
+        self.steady(move |i| {
+            let _gate = gate;
+            i.keep_output(layer, &name, &data)
+        })
+        .await
+    }
+
+    async fn kept(&self, layer: LayerId, path: &str) -> Result<Option<Vec<u8>>> {
+        let path = path.to_string();
+        self.steady(move |i| i.kept_output(layer, &path)).await
     }
 
     async fn commit(&self, layer: LayerId) -> Result<Vec<Change>> {

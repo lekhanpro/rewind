@@ -12,6 +12,10 @@ Notable changes for people who use Rewind. Versions follow [Semantic Versioning]
 - `/btw` answers a side question about the conversation, also while the agent works, and keeps it out of the conversation.
 - `rewind run --max-cost` ends a run that has cost enough, and `--schema` makes its answer JSON of a given shape.
 - `rewind sessions --from claude` and `--from codex` list the conversations of those agents about a project, and `--import` goes on from one.
+- The agent can ask you a question with a few answers to choose from, or your own words, and goes on in the same turn.
+- `/goal check: make test` has the agent work, round after round, until that command succeeds, and `/goal <text>` until it can show that the goal is reached. It says why when it stops before that. In scripts: `rewind run --goal "check: make test"`.
+- The middle of a long command output is no longer lost: the agent finds the whole of it, up to 4 MB, in a file outside your project.
+- When a provider says that the conversation is too long for the model, the older parts are shortened and it is asked again, instead of stopping.
 
 ## 0.1.0 (2026-12-26)
 

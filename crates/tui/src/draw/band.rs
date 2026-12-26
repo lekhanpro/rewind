@@ -722,6 +722,9 @@ fn status_line(app: &App, buf: &mut Buffer, area: Rect) -> Option<Rect> {
             crowd = format!("  {on} at work, {done} done");
             tokens += agents().map(|a| a.usage.output).sum::<u64>();
         }
+        if let Some(g) = app.goal.as_ref().filter(|g| g.run == id) {
+            crowd += &format!("  goal, round {} of {}", g.round, g.rounds);
+        }
         (phrase, r.seconds(app.now), tokens)
     } else if app.sent.is_some() {
         ("Sending".into(), 0, 0)

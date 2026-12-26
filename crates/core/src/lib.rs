@@ -11,8 +11,10 @@ use serde_json::Value;
 use std::path::PathBuf;
 use tokio::sync::mpsc;
 mod commits;
+mod screen;
 mod sites;
 pub use commits::*;
+pub use screen::*;
 pub use sites::*;
 pub use tokio_util::sync::CancellationToken;
 
@@ -686,6 +688,11 @@ pub enum Event {
     Jobs {
         list: Vec<JobInfo>,
     },
+    /// What a program shows that the user has open since `TakeJob`. Sent whenever it changes.
+    Screen {
+        id: u32,
+        screen: Screen,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -855,6 +862,22 @@ pub enum Command {
     OpenJob {
         id: u32,
     },
+    /// The user works the terminal of this program from now on, in a window of that size, and the agent does not.
+    /// Answered with `Screen`, again and again until it is handed back or ends.
+    TakeJob {
+        id: u32,
+        rows: u16,
+        columns: u16,
+    },
+    /// What the user types there, as a terminal sends it.
+    TypeJob {
+        id: u32,
+        keys: String,
+    },
+    /// The agent goes on with it.
+    HandBackJob {
+        id: u32,
+    },
     Quit,
 }
 
@@ -910,6 +933,9 @@ pub struct JobInfo {
     pub last: String,
     /// Why it is over.
     pub ended: Option<String>,
+    /// It runs in a terminal and takes keys.
+    #[serde(default)]
+    pub terminal: bool,
 }
 
 /// One answer to a `Question`.

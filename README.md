@@ -96,6 +96,7 @@ There are [no scores for how well it solves tasks](bench/README.md) yet, because
 - Applying leaves out ignored files and links that lead out of the project, and lists what it left out.
 - Commits of the agent are listed when you apply, and come into your repository when you agree, with their author and message. Your branch only moves forward: when you have committed, switched or staged something since the agent began with git, the files come alone and Rewind says what to do. New branches and tags are offered. Hooks, settings, remotes, stashes and other branches never come, and neither do commits of helpers and workflow agents, only their files. The commits are not signed, as the agent cannot reach your key.
 - Programs that the agent keeps running, such as a development server (`/jobs`), have no internet, not even when you allow the network for commands. What they write themselves is thrown away when they stop, and they start again after an apply.
+- A program that the agent works in a terminal sees the files as they were when it began. What it changes comes to the agent when it has ended, without what git ignores, such as `node_modules`. Applying ends it. It also ends after half an hour in which nobody types, and after four hours.
 - Layers need a local disk with ext4, btrfs, xfs or the like. Network drives do not work.
 - Sessions keep every version of every changed file, in `~/.local/share/rewind`. Big build folders take space there.
 - You need an account or key from a provider, or a local model with enough context.

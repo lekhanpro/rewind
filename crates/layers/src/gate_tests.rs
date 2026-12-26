@@ -428,3 +428,43 @@ async fn it_works_beside_programs_that_keep_running_and_ends_with_the_command() 
     );
     job.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_terminal_has_a_door_of_its_own() {
+    let b = bench().await;
+    let net = Net::new().await.unwrap();
+    b.layers.share(1, &net);
+    let command = format!(
+        "{GET} http://good.test/in; {GET} http://evil.test/; echo; echo $HTTP_PROXY over; sleep 60"
+    );
+    let hosts = [Site::parse("good.test").unwrap()];
+    let term = b
+        .layers
+        .term(Some(&net), &[], &command, &hosts)
+        .await
+        .unwrap();
+    for _ in 0..200 {
+        if term.screen().text().contains("over") {
+            break;
+        }
+        sleep(Duration::from_millis(50)).await;
+    }
+    let text = term.screen().text();
+    assert!(text.contains("GOT GET /in HTTP/1.1"), "{text}");
+    let refused = term.refused().unwrap_or_default();
+    assert!(
+        refused.contains("evil.test:80 (nobody has agreed to it)"),
+        "{refused}"
+    );
+    // The commands of the run do not get in, whatever port they try.
+    let at = text.lines().find_map(|l| l.strip_suffix(" over")).unwrap();
+    let done = b
+        .sh(&[], &format!("{GET} --proxy {at} http://good.test/"))
+        .await;
+    assert!(
+        done.code != Some(0) && !done.output.contains("GOT"),
+        "{}",
+        done.output
+    );
+    term.end().await;
+}

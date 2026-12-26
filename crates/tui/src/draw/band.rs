@@ -166,6 +166,9 @@ fn placeholder(app: &App) -> String {
             Kind::Helpers => return "Which model works for helpers?".into(),
             Kind::Session => return "Which session? ctrl+x deletes one".into(),
             Kind::Jobs if app.jobs.is_none() => return "Asking what runs".into(),
+            Kind::Jobs if app.marked_terminal() => {
+                return "enter opens its terminal, ctrl+x stops it".into();
+            }
             Kind::Jobs => return "enter opens it in your browser, ctrl+x stops it".into(),
             Kind::Effort => return "How hard should it think?".into(),
             Kind::Theme => return "Which theme?".into(),

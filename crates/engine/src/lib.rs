@@ -31,6 +31,7 @@ mod secrets;
 mod session;
 mod settings;
 mod solo;
+mod terminals;
 mod text;
 mod title;
 mod tools;
@@ -57,6 +58,7 @@ pub use programs::{Place, Program, Programs};
 pub use rw_ext::Places;
 pub use session::{Said, Summary, begin_with, summary};
 pub use settings::{Compaction, Limits};
+pub use terminals::Terminal;
 pub use title::of_session as session_name;
 pub use tools::specs as tool_specs;
 pub use tools::web::{SERVICES as SEARCH_SERVICES, SearchService, WebSearch};
@@ -224,6 +226,7 @@ pub fn start(
         flows: flows::Flows::default(),
         desk: guests::Desk::default(),
         programs: programs::Stage::default(),
+        rack: terminals::Rack::default(),
         next_run: AtomicU32::new(next_run),
         next_id: AtomicU32::new(1),
         approved: tokio::sync::Mutex::default(),
@@ -295,6 +298,7 @@ struct Engine {
     /// Guests that wait for the next prompt.
     desk: guests::Desk,
     programs: programs::Stage,
+    rack: terminals::Rack,
     next_run: AtomicU32,
     /// For races and questions.
     next_id: AtomicU32,
@@ -505,6 +509,7 @@ impl Engine {
         }
         drop(to_folder);
         let _ = folder.await;
+        self.close_terminals().await;
         self.close_programs().await;
         problems::shutdown(&self).await;
         self.desk.close().await;
@@ -587,6 +592,17 @@ impl Engine {
             Command::OpenJob { id } => {
                 jobs.spawn(async move { engine.answer(engine.browse_program(id).await) });
             }
+            Command::TakeJob { id, rows, columns } => {
+                if let Err(e) = self.take_terminal(id, rows, columns) {
+                    self.error(None, format!("{e:#}"));
+                }
+            }
+            Command::TypeJob { id, keys } => {
+                if let Err(e) = self.type_in_terminal(id, &keys) {
+                    self.error(None, format!("{e:#}"));
+                }
+            }
+            Command::HandBackJob { id } => self.hand_back(id),
             Command::ForgetGuest { id } => {
                 jobs.spawn(async move { engine.forget_guest(&id).await });
             }

@@ -9,6 +9,7 @@
 //! kernel does not allow, so the layers end it before that and it is started again after.
 
 use crate::run::Run;
+use crate::terminals::Terminal;
 use crate::text::{cut_middle, last_lines, one_line, plain, tail};
 use crate::tools::{self, CANCELLED};
 use crate::{Engine, lock};
@@ -60,6 +61,17 @@ pub trait Place: Send + Sync {
         now: Option<LayerId>,
         command: &str,
     ) -> anyhow::Result<Option<Arc<dyn Program>>>;
+
+    /// Runs `command` in a terminal, on the files at the end of `chain`, which are committed layers, root first. It may
+    /// reach `hosts`.
+    async fn terminal(
+        &self,
+        _chain: &[LayerId],
+        _command: &str,
+        _hosts: &[Site],
+    ) -> anyhow::Result<Arc<dyn Terminal>> {
+        bail!("There are no terminals here.")
+    }
 
     /// Offers `port` to this machine as long as the guard lives. Gives the port here. The user has agreed.
     async fn open(&self, port: u16) -> anyhow::Result<(u16, Box<dyn Send + Sync>)>;
@@ -224,6 +236,14 @@ impl Group {
         lock(&self.state).notes.push(text);
     }
 
+    /// Made when the first program needs it.
+    pub async fn place(&self, engine: &Engine) -> anyhow::Result<Arc<dyn Place>> {
+        let programs = engine.opts.programs.as_ref();
+        let programs = programs.context("Programs cannot keep running here.")?;
+        let place = self.place.get_or_try_init(|| programs.place()).await?;
+        Ok(place.clone())
+    }
+
     pub fn share(&self, layer: LayerId) {
         if let Some(place) = self.place.get() {
             place.share(layer);
@@ -386,8 +406,6 @@ impl Engine {
         at: Option<LayerId>,
         now: Option<LayerId>,
     ) -> anyhow::Result<Arc<Job>> {
-        let programs = self.opts.programs.as_ref();
-        let programs = programs.context("Programs cannot keep running here.")?;
         ensure!(
             group.running().len() < MAX_EACH,
             "{MAX_EACH} programs run already, which is the limit: {}. Stop one first.",
@@ -398,7 +416,7 @@ impl Engine {
             all < MAX_ALL,
             "{MAX_ALL} programs run already in all lanes and branches together, which is the limit."
         );
-        let place = group.place.get_or_try_init(|| programs.place()).await?;
+        let place = group.place(self).await?;
         if let Some(now) = now {
             place.share(now);
         }
@@ -597,9 +615,11 @@ impl Engine {
                     since: now.since,
                     last: one_line(&last_lines(tail(&text, 4000), 160), 160),
                     ended: now.ended.clone(),
+                    terminal: false,
                 });
             }
         }
+        out.extend(self.about_terminals());
         out.sort_by_key(|j| j.id);
         out
     }
@@ -619,6 +639,9 @@ impl Engine {
 
     /// For the user.
     pub async fn stop_program(&self, id: u32) -> anyhow::Result<String> {
+        if let Some(done) = self.stop_terminal(id).await {
+            return Ok(done);
+        }
         let (group, job) = self.program(id)?;
         let _gate = group.gate.lock().await;
         let ran = job.runs();
@@ -633,6 +656,10 @@ impl Engine {
 
     /// Offers its ports to the browser on this machine. The user has asked for it or agreed.
     pub async fn open_program(&self, id: u32) -> anyhow::Result<String> {
+        ensure!(
+            !self.is_terminal(id),
+            "It runs in a terminal and has nothing for a browser. Choose it in /jobs to work it yourself."
+        );
         let (group, job) = self.program(id)?;
         let _gate = group.gate.lock().await;
         ensure!(job.runs(), "{} {}.", job.name, job.state());

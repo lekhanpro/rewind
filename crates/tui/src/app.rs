@@ -162,6 +162,8 @@ pub enum Page {
     },
     /// A side question and its answer. Closing it leaves nothing behind.
     Aside(Aside),
+    /// The terminal of a program that the agent runs.
+    Terminal(Box<crate::seat::Seat>),
     Review {
         step: StepId,
         plan: Option<ApplyPlan>,
@@ -1715,6 +1717,7 @@ impl App {
                 self.add_price(model, &usage);
             }
             Event::Jobs { list } => self.jobs_came(list),
+            Event::Screen { id, screen } => self.screen_came(id, screen),
             Event::Goal { goal } => {
                 self.goal = goal;
                 self.changed();
@@ -2692,6 +2695,7 @@ impl App {
 
     pub(crate) fn open_page(&mut self, page: Page) {
         self.leave_aside();
+        self.stand_up();
         if !matches!(page, Page::Pets) {
             self.drop_parade();
         }
@@ -2714,6 +2718,7 @@ impl App {
 
     pub(crate) fn close_page(&mut self) {
         self.leave_aside();
+        self.stand_up();
         self.drop_parade();
         self.page = None;
         self.page_scroll = 0;

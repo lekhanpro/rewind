@@ -15,6 +15,7 @@ use crate::own::from_hook;
 use crate::problems::Problems;
 use crate::programs::{self, Group};
 use crate::session::NewStep;
+use crate::terminals;
 use crate::text::{cut_middle, one_line};
 use crate::tools::{self, CANCEL_GRACE, CANCELLED, Cx, Progress, Tool, fetch, pump, web};
 use crate::watch::{Chant, Found, Watch};
@@ -382,6 +383,7 @@ impl Run {
         let engine = self.engine.clone();
         *lock(&engine.owed) += std::mem::take(&mut self.spent);
         lock(&engine.ended).insert(self.id, self.tip);
+        self.leave_terminals();
         self.leave_programs();
         engine.end_goal(self.id, state);
         let live = lock(&engine.runs).remove(&self.id);
@@ -466,6 +468,7 @@ impl Run {
     }
 
     async fn turns(&mut self) -> anyhow::Result<End> {
+        self.settle_terminals().await;
         self.settle_programs().await;
         if self.guest.is_some() {
             return self.visit().await;
@@ -574,6 +577,7 @@ impl Run {
         let engine = self.engine.clone();
         let shared = self.agent.as_ref().and_then(|a| a.shared);
         self.tell_programs().await;
+        self.tell_terminals();
         let parts = self.parts();
         let layer = match shared {
             Some(layer) => layer,
@@ -634,6 +638,7 @@ impl Run {
             took_ms: started.elapsed().as_millis() as u64,
         })?;
         self.unsaved.clear();
+        self.keep_terminals();
         self.keep_programs(changed || draft.touched).await;
         self.tell_use();
         self.report(found, self.tip, changed);
@@ -931,6 +936,7 @@ impl Run {
         }
         self.offer_workflows();
         self.offer_programs();
+        self.offer_terminals();
         if let Some(agent) = &self.agent {
             agent.limit(&mut self.tools);
         }
@@ -1512,6 +1518,12 @@ impl Run {
                 let args = tools::args(call, truncated)?;
                 return self.job(layer, call, args, *touched).await;
             }
+            terminals::TOOL => {
+                let args = tools::args(call, truncated)?;
+                let done = self.work_terminal(layer, args, touched).await;
+                self.refresh_programs(layer).await;
+                return done;
+            }
             rw_flow::TOOL => {
                 let args = tools::args(call, truncated)?;
                 return self.workflow_tool(layer, &args, touched).await;
@@ -1632,7 +1644,7 @@ impl Run {
     pub fn source(&self, name: &str) -> anyhow::Result<Option<Arc<dyn ExtraTools>>> {
         let built_in = ["skill", "remember"].contains(&name) && self.ext.is_some()
             || name == rw_flow::TOOL && self.engine.opts.workflows.is_some()
-            || name == programs::TOOL && self.programs.is_some()
+            || [programs::TOOL, terminals::TOOL].contains(&name) && self.programs.is_some()
             // Those of MCP servers have the name of their server before their own.
             || name == ondemand::TOOL
             || name == web::TOOL && self.engine.opts.web_search.is_some()

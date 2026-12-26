@@ -36,7 +36,7 @@ pub struct Host {
     pub stdin: Option<ChildStdin>,
     pub stdout: Option<ChildStdout>,
     pub stderr: Option<ChildStderr>,
-    running: Arc<Running>,
+    pub(super) running: Arc<Running>,
     inner: Arc<Inner>,
     dir: PathBuf,
     place: Arc<tokio::sync::Mutex<Kept>>,
@@ -69,6 +69,17 @@ impl Layers {
     /// Start a program on the files at the end of `chain`, which are committed layers, root first. The caller must read
     /// its output. It ends when the project changes, unless somebody holds it still with `Host::hold`.
     pub async fn host(&self, chain: &[LayerId], stay: Stay) -> Result<Host> {
+        self.host_in(chain, stay, vec![], None).await
+    }
+
+    /// The same, with descriptors that become 9 and so on, and in a network that it shares with others.
+    pub(super) async fn host_in(
+        &self,
+        chain: &[LayerId],
+        stay: Stay,
+        more: Vec<OwnedFd>,
+        net: Option<Arc<Net>>,
+    ) -> Result<Host> {
         static COUNT: AtomicU32 = AtomicU32::new(0);
         ensure!(!stay.command.is_empty(), "there is no program to start");
         let inner = self.inner.clone();
@@ -116,9 +127,10 @@ impl Layers {
             confine: Confine::new(network),
             nice: false,
             largest_file: None,
-            net: None,
+            net,
         };
-        let mut started = process::start(launch, Stdio::piped(), vec![secret]).await?;
+        let fds = std::iter::once(secret).chain(more).collect();
+        let mut started = process::start(launch, Stdio::piped(), fds).await?;
         let running = Arc::new(Running::default());
         let host = Host {
             stdin: started.child.stdin.take(),

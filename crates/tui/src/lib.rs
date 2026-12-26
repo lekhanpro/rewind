@@ -20,6 +20,7 @@ mod md;
 mod popup;
 mod risk;
 mod row;
+mod seat;
 pub mod shelf;
 mod term;
 mod theme;

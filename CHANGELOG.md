@@ -17,6 +17,7 @@ Notable changes for people who use Rewind. Versions follow [Semantic Versioning]
 - The middle of a long command output is no longer lost: the agent finds the whole of it, up to 4 MB, in a file outside your project.
 - When a provider says that the conversation is too long for the model, the older parts are shortened and it is asked again, instead of stopping.
 - Commands can reach single hosts instead of the whole network. You are asked for each by name, for one command or until you quit, and `allow_hosts` in your config names those that need no question. [What it does and what not](docs/network.md).
+- The agent can work programs that ask for input, such as `npm create vite`, in a terminal. Choose one in `/jobs` to type into it yourself, and ctrl+] hands it back.
 
 ## 0.1.0 (2026-12-26)
 

@@ -22,10 +22,13 @@ pub struct Checked {
 impl Engine {
     /// A new layer on top of the files at `step`.
     pub async fn open_layer(&self, step: StepId) -> anyhow::Result<LayerId> {
-        let (layer, parents) = {
-            let mut session = lock(&self.session);
-            (session.take_layer()?, session.tree.layers(step))
-        };
+        let parents = lock(&self.session).tree.layers(step);
+        self.open_on(parents).await
+    }
+
+    /// The same on any committed layers, root first.
+    pub async fn open_on(&self, parents: Vec<LayerId>) -> anyhow::Result<LayerId> {
+        let layer = lock(&self.session).take_layer()?;
         let opened = self.files.begin(layer, &parents).await;
         opened.context("cannot open a layer for this step")?;
         Ok(layer)

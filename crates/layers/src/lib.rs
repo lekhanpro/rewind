@@ -36,7 +36,7 @@ mod yours;
 pub use doctor::{doctor, doctor_in};
 pub use gate::Dial;
 pub use limits::Limits;
-pub use service::{Host, Job, Moved, Net, Opened, Service, Stay};
+pub use service::{Host, Job, Moved, Net, Opened, Service, Stay, Term};
 
 /// Removes a folder of ours with all that is in it. Links in it are removed and never followed. Copes with folders that
 /// nobody may list, such as the kernel leaves behind.
@@ -1374,10 +1374,15 @@ impl Layers {
         result
     }
 
-    /// Lets a program in `net` reach `hosts` as long as the door lives, and tells it how.
-    async fn door(&self, net: &Arc<Net>, hosts: &[Site], args: &mut Vec<OsString>) -> Result<Door> {
+    /// Lets programs in `net` reach `hosts` as long as the door lives.
+    async fn open_door(&self, net: &Arc<Net>, hosts: &[Site]) -> Result<Door> {
         let dial = lock(&self.inner.dial).clone();
-        let door = Door::open(net, hosts, dial).await?;
+        Door::open(net, hosts, dial).await
+    }
+
+    /// The same for a program that is about to start with `args`, which tell it how.
+    async fn door(&self, net: &Arc<Net>, hosts: &[Site], args: &mut Vec<OsString>) -> Result<Door> {
+        let door = self.open_door(net, hosts).await?;
         let mut words: Vec<OsString> = vec![];
         for offline in ["CARGO_NET_OFFLINE", "GOPROXY"] {
             words.extend(["--unsetenv".into(), offline.into()]);

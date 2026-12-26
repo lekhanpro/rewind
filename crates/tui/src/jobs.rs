@@ -36,7 +36,10 @@ impl App {
             if !j.last.is_empty() {
                 about.push_str(&format!("   {}", one_line(&j.last)));
             }
-            let ports: Vec<_> = j.ports.iter().map(|p| format!(":{p}")).collect();
+            let mut ports: Vec<_> = j.ports.iter().map(|p| format!(":{p}")).collect();
+            if j.terminal {
+                ports.push("terminal".into());
+            }
             Pick {
                 label: one_line(&j.name),
                 args: ports.join(" "),
@@ -75,6 +78,12 @@ impl App {
         }
     }
 
+    pub(crate) fn marked_terminal(&self) -> bool {
+        let marked = self.popup.as_ref().and_then(|p| p.list.get(p.at));
+        let mut all = self.jobs.iter().flatten();
+        marked.is_some_and(|m| all.any(|j| j.terminal && j.id.to_string() == m.value))
+    }
+
     /// Ends the marked one. The list stays, and says when it is done.
     pub(crate) fn stop_job(&mut self) {
         let marked = self.popup.as_ref().and_then(|p| p.list.get(p.at));
@@ -83,10 +92,14 @@ impl App {
         }
     }
 
-    /// Shows the chosen one in the browser.
+    /// Shows the chosen one in the browser, or its terminal.
     pub(crate) fn open_job(&mut self, id: &str) {
         let job = self.jobs.iter().flatten().find(|j| j.id.to_string() == id);
         match job {
+            Some(j) if j.terminal => {
+                let (id, name) = (j.id, j.name.clone());
+                self.sit_down(id, &name);
+            }
             Some(j) if j.ended.is_some() => self.say("It has ended", Tone::Plain),
             Some(j) => {
                 let id = j.id;

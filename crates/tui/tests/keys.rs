@@ -858,6 +858,7 @@ fn programs_that_keep_running_are_listed_opened_and_stopped() {
         since: now_ms() - 125_000,
         last: format!("{name} is ready"),
         ended: None,
+        terminal: false,
     };
     let list = vec![job(4, "web", 3000), job(5, "db", 5432)];
     ui.send(Event::Jobs { list });
@@ -875,6 +876,110 @@ fn programs_that_keep_running_are_listed_opened_and_stopped() {
     ui.lacks("5432");
     let sent = ui.key(KeyCode::Enter);
     assert!(matches!(sent[..], [Command::OpenJob { id: 4 }]), "{sent:?}");
+}
+
+#[test]
+fn the_user_works_a_terminal_of_the_agent_and_hands_it_back() {
+    let mut ui = Ui::new(worked());
+    let setup = |ended: Option<&str>| JobInfo {
+        id: 6,
+        run: 1,
+        name: "setup".into(),
+        command: "npm create vite".into(),
+        ports: vec![],
+        open: vec![],
+        since: now_ms(),
+        last: "Project name:".into(),
+        ended: ended.map(String::from),
+        terminal: true,
+    };
+    let list = |ended| Event::Jobs {
+        list: vec![setup(ended)],
+    };
+    ui.say("/jobs");
+    ui.send(list(None));
+    ui.rest();
+    ui.sees("enter opens its terminal, ctrl+x stops it");
+    let sent = ui.key(KeyCode::Enter);
+    let whole = Command::TakeJob {
+        id: 6,
+        rows: 31,
+        columns: 106,
+    };
+    assert_eq!(format!("{sent:?}"), format!("{:?}", [whole]));
+    let piece = |text: &str, inverse| Piece {
+        text: text.into(),
+        inverse,
+        ..Default::default()
+    };
+    ui.send(Event::Screen {
+        id: 6,
+        screen: Screen {
+            rows: vec![vec![piece("Pick one ", false), piece("\u{202e}vue", true)]],
+            cursor: Some((0, 9)),
+        },
+    });
+    ui.rest();
+    // What is hidden has a name here, as everywhere.
+    ui.sees("setup  you type here, and the agent waits\n  Pick one ");
+    ui.lacks("\u{202e}");
+    ui.sees("ctrl+] hand it back to the agent");
+    // Everything goes to the program, also what means something else here.
+    for (code, mods, keys) in [
+        (KeyCode::Char('y'), NONE, "y"),
+        (KeyCode::Char('/'), NONE, "/"),
+        (KeyCode::Char('c'), CTRL, "\u{3}"),
+        (KeyCode::Esc, NONE, "\u{1b}"),
+        (KeyCode::Up, NONE, "\u{1b}[A"),
+        (KeyCode::Right, CTRL, "\u{1b}[1;5C"),
+        (KeyCode::Enter, NONE, "\r"),
+    ] {
+        let sent = ui.press(code, mods);
+        assert!(
+            matches!(&sent[..], [Command::TypeJob { id: 6, keys: k }] if k == keys),
+            "{sent:?}"
+        );
+    }
+    let sent = ui.app.on_paste("a\u{1b}[31m\nb");
+    assert!(
+        matches!(&sent[..], [Command::TypeJob { keys, .. }] if keys == "a[31m\rb"),
+        "{sent:?}"
+    );
+    // A question comes first, and its answer is not typed into the program.
+    ui.send(Event::Ask {
+        id: 9,
+        run: 1,
+        question: "Allow it?".into(),
+        detail: String::new(),
+    });
+    ui.rest();
+    ui.sees("Allow it?");
+    let sent = ui.answer('1');
+    assert!(
+        matches!(sent[..], [Command::Answer { id: 9, yes: true }]),
+        "{sent:?}"
+    );
+    ui.rest();
+    ui.sees("you type here");
+    let sent = ui.press(KeyCode::Char(']'), CTRL);
+    assert!(
+        matches!(sent[..], [Command::HandBackJob { id: 6 }]),
+        "{sent:?}"
+    );
+    ui.rest();
+    ui.lacks("you type here");
+    // One that has ended is left with esc.
+    ui.say("/jobs");
+    ui.send(list(None));
+    ui.key(KeyCode::Enter);
+    ui.send(list(Some("it ended with exit code 0")));
+    ui.rest();
+    ui.sees("setup  has ended: it ended with exit code 0");
+    let sent = ui.key(KeyCode::Esc);
+    assert!(
+        matches!(sent[..], [Command::HandBackJob { id: 6 }]),
+        "{sent:?}"
+    );
 }
 
 #[test]

@@ -27,7 +27,7 @@ mod tests;
 /// What is kept of the output of one program.
 const KEEP: usize = 256 << 10;
 /// More than this in a second and the program has to wait before it can print more.
-const FLOOD: usize = 8 << 20;
+pub(super) const FLOOD: usize = 8 << 20;
 /// What one such program may use, if that is not less already.
 const MEMORY: u64 = 4 << 30;
 const DISK: u64 = 8 << 30;
@@ -350,6 +350,18 @@ impl Layers {
         nets.insert(layer, Arc::downgrade(net));
     }
 
+    /// What a program that stays beside the commands may use.
+    pub(super) fn beside(&self) -> Limits {
+        let most = |mine: u64, most: u64| if mine == 0 { most } else { mine.min(most) };
+        let user = &self.inner.limits;
+        let share = Limits::default().memory / 2;
+        Limits {
+            processes: most(user.processes.into(), PROCESSES.into()) as u32,
+            memory: most(user.memory, most(share, MEMORY)),
+            disk: most(user.disk, DISK),
+        }
+    }
+
     /// Starts `command` in `net`, on the files at the committed layer `at`, with what the open layer `now` adds to them.
     /// What it writes itself is thrown away in the end. None when `now` adds too much; then it has to be committed first.
     pub async fn job(
@@ -359,17 +371,9 @@ impl Layers {
         now: Option<LayerId>,
         command: &str,
     ) -> Result<Option<Job>> {
-        let most = |mine: u64, most: u64| if mine == 0 { most } else { mine.min(most) };
-        let user = &self.inner.limits;
-        let share = Limits::default().memory / 2;
-        let limits = Limits {
-            processes: most(user.processes.into(), PROCESSES.into()) as u32,
-            memory: most(user.memory, most(share, MEMORY)),
-            disk: most(user.disk, DISK),
-        };
         let command = format!("{HOLD}{command}\n");
         let mut service = self
-            .serve_in(at, &command, limits, Some(net.clone()))
+            .serve_in(at, &command, self.beside(), Some(net.clone()))
             .await?;
         let printed = Arc::new(Mutex::new(Printed::default()));
         for pipe in [

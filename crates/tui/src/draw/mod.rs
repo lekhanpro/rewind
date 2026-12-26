@@ -18,6 +18,7 @@ use crate::{
     row::{Act, Join, Row},
     theme::{Theme, mix},
 };
+pub(crate) use band::hints;
 use ratatui::{
     Frame,
     buffer::Buffer,
@@ -213,8 +214,10 @@ pub fn draw(app: &mut App, frame: &mut Frame) {
     } else if matches!(app.page, Some(Page::Pets)) && app.asks.is_empty() && app.confirm.is_none() {
         pets::draw(app, buf, all);
         None
+    } else if app.sits() {
+        crate::seat::draw(app, buf, all)
     } else if app.page.is_some()
-        && !matches!(app.page, Some(Page::Pets))
+        && !matches!(app.page, Some(Page::Pets | Page::Terminal(_)))
         && !app.on_connect()
         && !app.on_shelf()
     {
@@ -720,7 +723,9 @@ impl Page {
     /// What decides how it looks, apart from what the app knows.
     fn stage(&self) -> (u8, u32, bool, Option<&str>) {
         match self {
-            Page::Help | Page::Pets | Page::Connect(_) | Page::Shelf(_) => (0, 0, false, None),
+            Page::Help | Page::Pets | Page::Connect(_) | Page::Shelf(_) | Page::Terminal(_) => {
+                (0, 0, false, None)
+            }
             Page::Diff { step } => (1, *step, false, None),
             Page::Report { title, .. } => (3, 0, false, Some(title)),
             Page::Aside(a) => (4, a.id, a.over, a.error.as_deref().or(waits(a))),

@@ -1794,26 +1794,26 @@ impl App {
             .iter()
             .filter(|s| s.kind == StepKind::Model)
             .count();
-        let short = crate::draw::short;
+        let number = rw_core::number;
         let mut out = format!(
-            "{replies} {} on all branches together\n{} tokens sent, {} of them from the cache\n{} tokens received",
-            if replies == 1 { "reply" } else { "replies" },
-            short(used.input),
-            short(used.cached),
-            short(used.output),
+            "Replies   {}, on all branches together\nSent      {} tokens, {} of them from the cache\nReceived  {} tokens",
+            number(replies as u64),
+            number(used.input),
+            number(used.cached),
+            number(used.output),
         );
         match self.asides.0 {
             0 => {}
-            1 => out += "\nOne side question is counted in",
-            n => out += &format!("\n{n} side questions are counted in"),
+            1 => out += "\nAside     1 side question, counted in",
+            n => out += &format!("\nAside     {n} side questions, counted in"),
         }
         if self.spent.0 > 0.0 {
-            out += &format!("\nAbout {}", crate::draw::money(self.spent.0));
+            out += &format!("\nPrice     about {}", crate::draw::money(self.spent.0));
             if !self.spent.1 {
                 out += ", without the replies whose price is not known";
             }
         } else if replies + self.asides.0 > 0 {
-            out += "\nThe price of this model is not known";
+            out += "\nPrice     not known for this model";
         }
         out
     }

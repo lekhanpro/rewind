@@ -1076,7 +1076,7 @@ fn every_event_shows_itself() {
     });
     ui.rest();
     for part in [
-        "90k tokens became 4.0k",
+        "90,000 tokens became 4,000",
         "Checked with make test  failed",
         "2 failed",
         "1. use tabs",

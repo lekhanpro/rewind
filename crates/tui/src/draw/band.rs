@@ -1,7 +1,7 @@
 //! The bottom of the screen: what is happening, the composer or a question in its place, the lists that open over it,
 //! and the line of facts.
 
-use super::{BOLD, clock, fill, money, put, put_right, put_row, rect, shimmer, short, talk, wipe};
+use super::{BOLD, clock, fill, money, number, put, put_right, put_row, rect, shimmer, talk, wipe};
 use crate::{
     app::{ASK_ARMS, App, At, Confirm, Page, Question, SILENT, Tone, ms},
     clean::{char_width, fit, fit_end, fit_path, one_line, visible_name, width},
@@ -537,7 +537,7 @@ pub fn page_keys(app: &App, buf: &mut Buffer, area: Rect, below: usize) {
             buf,
             area,
             area.y,
-            &format!("read on, {below} more line{s}"),
+            &format!("read on, {} more line{s}", number(below as u64)),
             app.theme.faint(),
         );
         put(
@@ -765,7 +765,7 @@ fn status_line(app: &App, buf: &mut Buffer, area: Rect) -> Option<Rect> {
         format!("{crowd}  {}", clock(since))
     };
     if tokens > 0 {
-        tail += &format!("  {} tokens", short(tokens));
+        tail += &format!("  {} tokens", number(tokens));
     }
     let waits = |r: &crate::app::Run| r.active() && r.wait.is_some();
     let waits = match race {

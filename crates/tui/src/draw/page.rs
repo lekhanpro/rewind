@@ -154,7 +154,7 @@ fn diff(app: &App, step: StepId, w: usize) -> Vec<Row> {
         out.extend(rows);
         if cut > 0 {
             out.push(Row::text(
-                format!("{cut} more lines are not shown here"),
+                format!("{} more lines are not shown here", number(cut as u64)),
                 Style::new().fg(t.gone),
             ));
         }
@@ -400,7 +400,7 @@ fn review(
                 out.extend(rows);
                 if cut > 0 {
                     out.push(Row::text(
-                        format!("{cut} more lines are not shown here"),
+                        format!("{} more lines are not shown here", number(cut as u64)),
                         bold,
                     ));
                 }
@@ -426,7 +426,7 @@ const KEYS: &[(&str, &[(&str, &str)])] = &[
             ("enter", "send, or queue it while it works"),
             ("enter twice", "send it to the running turn"),
             ("alt+enter  ctrl+j", "a new line"),
-            ("up  down", "earlier prompts"),
+            ("↑ ↓", "earlier prompts"),
             ("ctrl+r", "search earlier prompts"),
             ("/  @  !  #", "command, file, shell, memory"),
             ("ctrl+v", "paste, pictures too"),
@@ -438,7 +438,7 @@ const KEYS: &[(&str, &[(&str, &str)])] = &[
     (
         "Questions",
         &[
-            ("up  down  1 2 3", "choose an answer"),
+            ("↑ ↓  1 2 3", "choose an answer"),
             ("enter", "give it"),
             ("esc", "no"),
         ],
@@ -446,9 +446,9 @@ const KEYS: &[(&str, &[(&str, &str)])] = &[
     (
         "Time",
         &[
-            ("left, when empty", "go back in time; so does esc esc"),
-            ("left  right", "one step"),
-            ("up  down", "another branch"),
+            ("←, when empty", "go back in time; so does esc esc"),
+            ("← →", "one step"),
+            ("↑ ↓", "another branch"),
             ("enter", "continue from there"),
             ("a  d  c", "apply, changes, check"),
             ("esc", "back to now"),

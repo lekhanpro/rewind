@@ -24,7 +24,7 @@ use ratatui::{
     layout::{Position, Rect},
     style::{Color, Modifier, Style},
 };
-use rw_core::RunId;
+pub(crate) use rw_core::{RunId, clock, number};
 use std::rc::Rc;
 
 /// Prose is never wider than this.
@@ -745,28 +745,11 @@ fn left(app: &App) -> f32 {
     }
 }
 
-pub(crate) fn short(n: u64) -> String {
-    match n {
-        0..1000 => n.to_string(),
-        1000..10_000 => format!("{:.1}k", n as f64 / 1000.0),
-        10_000..1_000_000 => format!("{}k", n / 1000),
-        _ => format!("{:.1}m", n as f64 / 1e6),
-    }
-}
-
 pub(crate) fn money(d: f64) -> String {
     match d {
         d if d < 0.01 => "under $0.01".into(),
         d if d < 100.0 => format!("${d:.2}"),
         d => format!("${d:.0}"),
-    }
-}
-
-pub(crate) fn clock(secs: u64) -> String {
-    match secs {
-        0..60 => format!("{secs}s"),
-        60..3600 => format!("{}m {:02}s", secs / 60, secs % 60),
-        _ => format!("{}h {:02}m", secs / 3600, secs / 60 % 60),
     }
 }
 

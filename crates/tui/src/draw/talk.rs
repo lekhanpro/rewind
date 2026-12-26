@@ -1,7 +1,7 @@
 //! The conversation: one block per message or tool call, each laid out once and kept, so a long session costs no
 //! more than a short one.
 
-use super::{hunks, race, short, verbs};
+use super::{hunks, number, race, verbs};
 use crate::{
     app::{App, At, Extra, LiveTool, Run},
     clean::{clean, fit, fit_end, one_line, visible_name, width},
@@ -492,7 +492,7 @@ fn fold(rows: &mut Vec<Row>, open: bool, t: &Theme) -> Option<usize> {
     let what = if open {
         "show less".to_string()
     } else {
-        format!("{cut} more lines")
+        format!("{} more lines", number(cut as u64))
     };
     if !open {
         rows.truncate(SAID_ROWS);
@@ -635,7 +635,7 @@ fn line(verb: &str, what: &str, path: bool, tail: Vec<Span<'static>>, w: usize, 
 
 fn more(n: usize, what: &str, t: &Theme) -> Row {
     let s = if n == 1 { "" } else { "s" };
-    Row::text(format!("{n} more {what}{s}"), t.faint()).indent(2)
+    Row::text(format!("{} more {what}{s}", number(n as u64)), t.faint()).indent(2)
 }
 
 /// The end of an output, `max` rows of it. A short look leaves out empty lines and rulers, which say nothing.
@@ -751,7 +751,7 @@ fn failure(text: &str, w: usize, t: &Theme) -> Vec<Row> {
 fn all_of_it(cut: usize, t: &Theme) -> Row {
     let s = if cut == 1 { "" } else { "s" };
     Row::new(vec![
-        Span::styled(format!("{cut} more line{s}  "), t.faint()),
+        Span::styled(format!("{} more line{s}  ", number(cut as u64)), t.faint()),
         Span::styled("ctrl+o", t.dim()),
     ])
     .indent(2)
@@ -1025,7 +1025,7 @@ fn tool_rows(
 /// How much a command printed, as nothing of it is shown.
 fn how_much(text: &str, t: &Theme) -> Option<Span<'static>> {
     let n = text.lines().filter(|l| !l.trim().is_empty()).count();
-    (n > 1).then(|| Span::styled(format!("  {n} lines"), t.faint()))
+    (n > 1).then(|| Span::styled(format!("  {} lines", number(n as u64)), t.faint()))
 }
 
 /// What a person needs of a message that was written for the model: its first sentence.
@@ -1234,8 +1234,8 @@ fn extra_rows(app: &App, e: &Extra, open: bool, w: usize) -> Vec<Row> {
         Extra::Compacted { before, after } => {
             let line = format!(
                 "What came before is summarised for the model, {} tokens became {}. The tape still has all of it.",
-                short(*before),
-                short(*after)
+                number(*before),
+                number(*after)
             );
             wrap_plain(&line, w, t.dim())
         }

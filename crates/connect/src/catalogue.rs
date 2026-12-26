@@ -270,7 +270,7 @@ pub const PROVIDERS: &[Provider] = &[
                 "https://openrouter.ai/docs/guides/routing/model-variants/free",
             ),
             fact(
-                "20 requests a minute and 50 a day, or 1000 a day once you have bought 10 credits.",
+                "20 requests a minute and 50 a day, or 1,000 a day once you have bought 10 credits.",
                 "https://openrouter.ai/docs/api/reference/limits",
             ),
             fact(

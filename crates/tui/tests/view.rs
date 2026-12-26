@@ -460,12 +460,12 @@ fn a_long_paste_does_not_push_the_work_away() {
         text: log.join("\n"),
     }];
     let mut ui = Ui::new(100, 40, t);
-    ui.sees("line 9\n  2990 more lines\n");
+    ui.sees("line 9\n  2,990 more lines\n");
     ui.sees("Read cart.py");
     let y = ui
         .screen()
         .lines()
-        .position(|l| l.contains("2990 more"))
+        .position(|l| l.contains("2,990 more"))
         .unwrap() as u16;
     use crossterm::event::{MouseButton::Left, MouseEvent, MouseEventKind::*};
     for kind in [Down(Left), Up(Left)] {

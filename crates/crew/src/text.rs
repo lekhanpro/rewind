@@ -290,24 +290,12 @@ pub(crate) fn chop(s: &str, max: usize) -> Vec<String> {
     out
 }
 
-/// "0:42", "12:07", "1:03:20".
 pub(crate) fn clock(ms: u64) -> String {
-    let s = ms / 1000;
-    match s {
-        0..60 => format!("{s}s"),
-        60..3600 => format!("{}m {:02}s", s / 60, s % 60),
-        _ => format!("{}h {:02}m", s / 3600, s / 60 % 60),
-    }
+    rw_core::clock(ms / 1000)
 }
 
-/// "840", "18k", "1.2m".
 pub(crate) fn short(n: u64) -> String {
-    match n {
-        0..1000 => n.to_string(),
-        1000..9_950 => format!("{:.1}k", n as f64 / 1e3),
-        9_950..999_500 => format!("{:.0}k", n as f64 / 1e3),
-        _ => format!("{:.1}m", n as f64 / 1e6),
-    }
+    rw_core::number(n)
 }
 
 pub(crate) fn count(n: usize, one: &str, many: &str) -> String {
@@ -395,7 +383,7 @@ mod tests {
         );
         assert_eq!(
             (short(840), short(1_840), short(18_200), short(1_240_000)),
-            ("840".into(), "1.8k".into(), "18k".into(), "1.2m".into())
+            ("840".into(), "1,840".into(), "18,200".into(), "1.2M".into())
         );
         assert_eq!(names(&["a", "b", "c"], 3), "a, b and c");
         assert_eq!(names(&["a", "b", "c", "d"], 3), "a, b and 2 more");

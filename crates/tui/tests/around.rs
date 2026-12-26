@@ -305,9 +305,9 @@ fn a_side_question_has_a_page_of_its_own() {
     ui.lacks("8123");
     assert_eq!(ui.app.tree.steps.len(), 3);
     ui.say("/cost");
-    ui.sees("One side question is counted in");
-    ui.sees("2.0k tokens sent");
-    ui.sees("About $3.00");
+    ui.sees("1 side question, counted in");
+    ui.sees("Sent      2,000 tokens");
+    ui.sees("about $3.00");
     ui.key(KeyCode::Esc);
 
     // Going away before the end stops it, and the next one can be typed right away.

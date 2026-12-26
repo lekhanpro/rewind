@@ -149,8 +149,8 @@ def run(report, shop):
             c.see(s)
         with k.check("cost", "tokens so far", s) as c:
             s.type("/cost", enter=True)
-            c.shows(s, r"tokens received")
-            c.need(re.search(r"[1-9]\d* repl(y|ies)", s.term.text()), "it counted the reply")
+            c.shows(s, r"Received +[\d,]+ tokens")
+            c.need(re.search(r"Replies +[1-9]", s.term.text()), "it counted the reply")
             c.see(s)
 
         with k.check("memory", "keeps a note and shows it", s) as c:

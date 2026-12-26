@@ -232,13 +232,13 @@ impl Engine {
         };
         let total: usize = rows.iter().map(|r| r.1).sum();
         let mut out = format!(
-            "About {} of {} tokens, {} percent (estimated).\n",
+            "About {} of {} tokens, {}% (estimated).\n",
             thousands(total),
             thousands(limit),
             total * 100 / limit.max(1)
         );
         for (what, n) in rows.iter().filter(|r| r.1 > 0) {
-            out.push_str(&format!("\n{n:>8}  {what}"));
+            out.push_str(&format!("\n{:>8}  {what}", thousands(*n)));
         }
         let compaction = &self.opts.compaction;
         out.push_str(&if compaction.auto {
@@ -246,7 +246,7 @@ impl Engine {
             format!(
                 "\n\nAt about {} tokens old results are shortened, and then older steps are replaced with a summary by \
                  {by}. What you said stays word for word. /compact does it now.",
-                limit / 100 * compaction.at_percent as usize
+                thousands(limit / 100 * compaction.at_percent as usize)
             )
         } else {
             "\n\nNothing is shortened or summarised by itself, as you set it. /compact makes room.".into()
@@ -267,9 +267,9 @@ impl Engine {
             "{replies} {} on all branches together\n\n{:>10}  tokens sent, {} of them from the cache\n{:>10}  \
              tokens received",
             if replies == 1 { "reply" } else { "replies" },
-            all.input,
-            all.cached,
-            all.output
+            thousands(all.input as usize),
+            thousands(all.cached as usize),
+            thousands(all.output as usize)
         )
     }
 

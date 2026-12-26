@@ -954,7 +954,7 @@ fn paint(app: &App, s: &mut Screen, buf: &mut Buffer, all: Rect) -> Option<Posit
 
     // What is going on or went wrong stands above the keys.
     let said = match (&s.said, &s.busy) {
-        (_, Some(b)) => wrap_plain(&format!("{b} ..."), w as usize, t.hot()),
+        (_, Some(b)) => wrap_plain(&format!("{b}…"), w as usize, t.hot()),
         (Some((text, tone)), None) => {
             let style = match tone {
                 Tone::Bad => t.text().fg(t.gone),

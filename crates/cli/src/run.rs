@@ -280,7 +280,10 @@ impl Runner<'_> {
                     let asked = question.to_lowercase();
                     let how = if asked.contains("mcp server") {
                         " Use --allow-tool to allow it."
-                    } else if asked.contains("network") || asked.contains("web pages") {
+                    } else if asked.contains("network")
+                        || asked.contains("web pages")
+                        || asked.contains("search the web")
+                    {
                         " Use --allow-network to allow it."
                     } else if asked.contains("work in this project?") {
                         " `rewind guests allow <name>` agrees to it beforehand."

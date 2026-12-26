@@ -2,6 +2,10 @@
 
 Notable changes for people who use Rewind. Versions follow [Semantic Versioning](https://semver.org); before 1.0 a new minor version may change settings and commands.
 
+## Unreleased
+
+- The agent can search the web, with a key of your own for Tavily or your own SearXNG. `rewind keys add tavily` or `[search]` in the config sets it up; without it nothing changes.
+
 ## 0.1.0 (2026-12-26)
 
 The first version.

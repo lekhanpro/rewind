@@ -55,6 +55,24 @@ pub fn usual() -> impl Iterator<Item = &'static Provider<'static>> {
     names.into_iter().filter_map(find)
 }
 
+/// Services that search the web, which take a key as well.
+pub static SEARCH: LazyLock<Vec<Provider<'static>>> = LazyLock::new(|| {
+    let one = |s: &'static rw_engine::SearchService| {
+        let (var, page) = s.key?;
+        Some(Provider {
+            name: s.id,
+            title: s.name,
+            var,
+            page,
+        })
+    };
+    rw_engine::SEARCH_SERVICES.iter().filter_map(one).collect()
+});
+
+fn searches(p: &Provider) -> bool {
+    SEARCH.iter().any(|s| s.name == p.name)
+}
+
 /// The server in the user's own config.
 pub const OWN: Provider = Provider {
     name: "own",
@@ -89,7 +107,7 @@ pub fn problem(p: &Provider, key: &str) -> Option<String> {
 /// By its name, or by the name of the variable that a `[provider]` in the config asks for.
 fn find(name: &str) -> Result<Provider<'_>> {
     let same = |s: &str| s.eq_ignore_ascii_case(name);
-    let mut all = PROVIDERS.iter().chain([&OWN]);
+    let mut all = PROVIDERS.iter().chain(SEARCH.iter()).chain([&OWN]);
     if let Some(p) = all.find(|p| [p.name, p.title, p.var].into_iter().any(same)) {
         return Ok(*p);
     }
@@ -97,7 +115,8 @@ fn find(name: &str) -> Result<Provider<'_>> {
     if own.as_deref() == Some(name) {
         return Ok(Provider { var: name, ..OWN });
     }
-    let names: Vec<_> = PROVIDERS.iter().map(|p| p.name).collect();
+    let all = PROVIDERS.iter().chain(SEARCH.iter());
+    let names: Vec<_> = all.map(|p| p.name).collect();
     bail!(
         "there is no provider \"{name}\". There are: {}",
         names.join(", ")
@@ -116,17 +135,22 @@ fn list() -> Result<()> {
     // Says if the file cannot be read, which `source` does not.
     let all = Keys::open()?.list()?;
     let mut out = std::io::stdout().lock();
-    for p in PROVIDERS.iter() {
+    let known = || PROVIDERS.iter().chain(SEARCH.iter());
+    for p in known() {
         let from = match from_variable(p) {
             true => Some(p.var.to_string()),
             false => kept(p, &all),
         };
-        writeln!(out, "{:<24}{}", p.title, clean(&from.unwrap_or("-".into())))?;
+        let title = match searches(p) {
+            true => format!("{}, web search", p.title),
+            false => p.title.into(),
+        };
+        writeln!(out, "{title:<24}{}", clean(&from.unwrap_or("-".into())))?;
     }
     // Those for servers from the config, by the name they have there.
     for (name, place) in all
         .iter()
-        .filter(|(name, _)| PROVIDERS.iter().all(|p| p.var != name))
+        .filter(|(name, _)| known().all(|p| p.var != name))
     {
         writeln!(
             out,
@@ -190,6 +214,10 @@ fn add(p: &Provider) -> Result<()> {
             "It also needs your {}. `{NAME} connect {}` asks for both.",
             need.name, p.name
         );
+    }
+    if searches(p) {
+        println!("New sessions can search the web with it.");
+        return Ok(());
     }
     println!("`{NAME} setup` checks it and lets you choose a model.");
     Ok(())

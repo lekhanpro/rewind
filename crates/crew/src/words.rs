@@ -29,7 +29,7 @@ pub(crate) fn tool(call: &ToolCall) -> Tool {
             false,
         ),
         "fetch" | "webfetch" => ("Fetching", "Fetched", arg(&["url"]), false),
-        "websearch" => (
+        "websearch" | "web_search" => (
             "Searching the web for",
             "Searched the web for",
             arg(&["query"]),

@@ -53,6 +53,7 @@ pub use session::{Summary, summary};
 pub use settings::{Compaction, Limits};
 pub use title::of_session as session_name;
 pub use tools::specs as tool_specs;
+pub use tools::web::{SERVICES as SEARCH_SERVICES, SearchService, WebSearch};
 
 const MAX_LANES: u32 = 16;
 /// How long runs get to save their open step when the engine stops.
@@ -83,6 +84,8 @@ pub struct Options {
     pub check_timeout_secs: u64,
     /// More tools for the model, such as those of MCP servers.
     pub extra_tools: Option<Arc<dyn ExtraTools>>,
+    /// Searches the web. Without it there is no tool for that.
+    pub web_search: Option<WebSearch>,
     /// Makes other models for `SetModel`. Without it the model stays.
     pub models: Option<Arc<dyn Models>>,
     /// The effort the first model was made with, to show it.
@@ -121,6 +124,7 @@ impl Options {
             limits: Limits::default(),
             check_timeout_secs: 600,
             extra_tools: None,
+            web_search: None,
             models: None,
             effort: None,
             interactive: false,

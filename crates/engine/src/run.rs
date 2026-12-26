@@ -13,7 +13,7 @@ use crate::problems::Problems;
 use crate::programs::{self, Group};
 use crate::session::NewStep;
 use crate::text::{cut_middle, one_line};
-use crate::tools::{self, CANCEL_GRACE, CANCELLED, Cx, Progress, Tool, fetch, pump};
+use crate::tools::{self, CANCEL_GRACE, CANCELLED, Cx, Progress, Tool, fetch, pump, web};
 use crate::watch::{Chant, Found, Watch};
 use crate::{Engine, ExtraTools, Later, MEET, Sees, context, facts, lock, title};
 use anyhow::anyhow;
@@ -834,6 +834,9 @@ impl Run {
         if opts.limits.helpers == 0 {
             self.tools.retain(|t| t.name != "task");
         }
+        if opts.web_search.is_some() {
+            self.tools.push(web::spec());
+        }
         self.plan = self.agent.is_none() && {
             // The latest thing the user said, as they typed it.
             let session = lock(&engine.session);
@@ -1366,6 +1369,7 @@ impl Run {
                 let args = tools::args(call, truncated)?;
                 return self.workflow_tool(layer, &args, touched).await;
             }
+            web::TOOL => return self.search_web(&tools::args(call, truncated)?).await,
             _ => {}
         }
         if call.name == "read"
@@ -1476,6 +1480,7 @@ impl Run {
         let built_in = ["skill", "remember"].contains(&name) && self.ext.is_some()
             || name == rw_flow::TOOL && self.engine.opts.workflows.is_some()
             || name == programs::TOOL && self.programs.is_some()
+            || name == web::TOOL && self.engine.opts.web_search.is_some()
             || tools::specs().iter().any(|t| t.name == name);
         if self.tools.iter().any(|t| t.name == name) {
             let extra = self.engine.opts.extra_tools.clone();
@@ -1574,6 +1579,25 @@ impl Run {
             }
         }
         anyhow::bail!("Too many redirects, the last one to {url}.")
+    }
+
+    /// The user agrees to the service once, as to the host of a page.
+    async fn search_web(&mut self, args: &Value) -> anyhow::Result<String> {
+        let engine = self.engine.clone();
+        let web = engine.opts.web_search.as_ref();
+        let web = web.ok_or(anyhow!("No web search is set up."))?;
+        let query = args["query"].as_str().unwrap_or_default().trim();
+        anyhow::ensure!(!query.is_empty(), "`query` is missing.");
+        if !engine.opts.auto_network {
+            let (name, host) = (web.service.name, web.host());
+            let question = format!("Search the web with {name} ({host}) in this session?");
+            self.approve(format!("search {host}"), question, query.into())
+                .await?;
+        }
+        tokio::select! {
+            _ = self.cancel.cancelled() => anyhow::bail!(CANCELLED),
+            found = web.search(query) => found,
+        }
     }
 
     fn todos(&mut self, list: tools::List) -> String {

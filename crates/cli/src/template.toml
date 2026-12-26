@@ -97,6 +97,14 @@
 # What they must never leave out.
 #keep = "Names of tables and open questions."
 
+# Lets the agent search the web, with a service of your own. A key is enough: `rewind keys add tavily`. Rewind has none, so
+# without this the agent can only read pages whose address it knows. You are asked before the first search of a session.
+#[search]
+# tavily, searxng, or off. Without this, the one that is set up.
+#service = "searxng"
+# Your own SearXNG. It has to give out JSON: `json` in the list `formats` under `search` in its settings.yml.
+#address = "http://localhost:8888"
+
 # After a step that changes files, installed language servers and compilers look at them, and the model hears of new
 # problems. They run in a sandbox without network. /diagnostics shows them.
 #[diagnostics]

@@ -884,23 +884,43 @@ fn put_rows(buf: &mut Buffer, area: Rect, rows: &[Row]) -> u16 {
     y.min(area.bottom())
 }
 
-/// "Costs  You pay per token", wrapped under itself.
-fn put_facts(app: &App, buf: &mut Buffer, area: Rect, facts: &[(String, String)]) -> u16 {
+/// "Costs  You pay per token", wrapped under itself in up to `most` lines. With air between them where there is room.
+fn put_facts(
+    app: &App,
+    buf: &mut Buffer,
+    area: Rect,
+    facts: &[(String, String)],
+    most: usize,
+) -> u16 {
     let t = &app.theme;
     let lead = facts.iter().map(|f| width(&f.0)).max().unwrap_or(0) as u16 + 2;
+    let w = area.width.saturating_sub(lead) as usize;
+    let facts: Vec<(&str, Vec<Row>)> = facts
+        .iter()
+        .map(|(what, text)| (what.as_str(), wrap_plain(text, w, t.dim())))
+        .collect();
+    let high: usize = facts.iter().map(|f| f.1.len().min(most)).sum();
+    // One without a name belongs to the one before it.
+    let gaps = facts.iter().skip(1).filter(|f| !f.0.is_empty()).count();
+    let airy = most == usize::MAX && high + gaps <= area.height as usize;
     let mut y = area.y;
-    for (what, text) in facts {
-        if y >= area.bottom() {
+    for (i, (what, rows)) in facts.iter().enumerate() {
+        if airy && i > 0 && !what.is_empty() {
+            y += 1;
+        }
+        let left = area.bottom().saturating_sub(y) as usize;
+        let n = rows.len().min(most).min(left);
+        if n == 0 {
             break;
         }
         put(buf, area, area.x, y, what, t.faint());
-        let rest = rect(
-            area.x + lead,
-            y,
-            area.width.saturating_sub(lead),
-            area.bottom() - y,
-        );
-        y = put_rows(buf, rest, &wrap_plain(text, rest.width as usize, t.dim()));
+        let mut shown = rows[..n].to_vec();
+        if n < rows.len() {
+            let text = format!("{} {}", rows[n - 1].plain(), rows[n].plain());
+            shown[n - 1] = Row::text(fit(&text, w), t.dim());
+        }
+        let rest = rect(area.x + lead, y, w as u16, left as u16);
+        y = put_rows(buf, rest, &shown);
     }
     y
 }
@@ -1037,8 +1057,10 @@ fn paint_list(app: &App, s: &mut Screen, buf: &mut Buffer, page: Rect) -> Positi
     // Below the list: what is worth knowing about the marked line.
     let below = match page.height {
         0..14 => 0,
-        14..20 => 4,
-        _ => 7,
+        14..20 => 3,
+        // Two lines for each of two facts, which is what every account has.
+        _ if s.tab == Tab::Accounts => 6,
+        _ => 8,
     };
     let list = rect(
         page.x,
@@ -1134,8 +1156,23 @@ fn paint_list(app: &App, s: &mut Screen, buf: &mut Buffer, page: Rect) -> Positi
         s.rows
             .push((rect(page.x, y, page.width, 1), numbers[i].unwrap_or(0)));
     }
+    let more = numbers.iter().skip(s.top + height).flatten().count();
+    // Only where a line stays free between this and what follows.
+    let airy = below > 4;
+    if more > 0 && airy {
+        let foot = rect(list.x, list.bottom(), list.width, 1);
+        put(
+            buf,
+            foot,
+            foot.x,
+            foot.y,
+            &format!("{more} more"),
+            t.faint(),
+        );
+    }
     if below > 0 {
-        let area = rect(list.x, list.bottom() + 1, list.width, below - 1);
+        let gap = 1 + airy as u16;
+        let area = rect(list.x, list.bottom() + gap, list.width, below - gap);
         let facts = match s.marked() {
             Some(Line::Model(i, j)) => {
                 let m = &s.models[i].1[j];
@@ -1145,10 +1182,17 @@ fn paint_list(app: &App, s: &mut Screen, buf: &mut Buffer, page: Rect) -> Positi
                     .map(|w| ("Mind".to_string(), format!("It {w}.")));
                 warning.chain(m.facts.clone()).collect()
             }
-            Some(Line::Account(i)) => s.accounts[i].facts.clone(),
+            // The two that decide. The page behind it has them all.
+            Some(Line::Account(i)) => {
+                let all = s.accounts[i].facts.iter();
+                all.filter(|f| matches!(f.0.as_str(), "Costs" | "Content"))
+                    .cloned()
+                    .collect()
+            }
             _ => vec![],
         };
-        put_facts(app, buf, area, &facts);
+        let most = (area.height as usize / facts.len().max(1)).max(1);
+        put_facts(app, buf, area, &facts, most);
     }
     cursor
 }
@@ -1201,7 +1245,7 @@ fn paint_account(app: &App, s: &mut Screen, id: &str, at: usize, buf: &mut Buffe
         page.width,
         page.bottom().saturating_sub(y + 1),
     );
-    put_facts(app, buf, left, &a.facts);
+    put_facts(app, buf, left, &a.facts, usize::MAX);
 }
 
 /// The steps with a field to fill in.
@@ -1322,6 +1366,6 @@ fn paint_step(app: &App, s: &Screen, buf: &mut Buffer, page: Rect) -> Option<Pos
         page.width,
         page.bottom().saturating_sub(y + 2),
     );
-    put_facts(app, buf, left, &facts);
+    put_facts(app, buf, left, &facts, usize::MAX);
     Some(cursor)
 }

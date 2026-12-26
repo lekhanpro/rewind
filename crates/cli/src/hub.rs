@@ -820,7 +820,7 @@ fn near_model(
         let text = "There is an account and there are limits at Ollama.";
         facts.push(("Costs".into(), text.into()));
     } else if local {
-        facts.push(("Costs".into(), "Nothing here.".into()));
+        facts.push(("Costs".into(), "Nothing.".into()));
     }
     facts.push(("Content".into(), server.privacy(m)));
     Model {

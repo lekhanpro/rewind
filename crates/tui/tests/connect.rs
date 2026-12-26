@@ -228,9 +228,12 @@ fn from_nothing_to_a_free_model() {
         // Nothing to choose from, so it goes to where one gets something.
         ui.shows("Not connected");
         assert!(ui.marked().contains("OpenRouter"), "{}", ui.screen());
-        ui.shows("20 requests a minute");
+        // The list has what decides, the page behind it all there is to know.
+        ui.shows("You pay per token");
+        assert!(!ui.screen().contains("20 requests a minute"));
 
         ui.key(KeyCode::Enter);
+        ui.shows("20 requests a minute");
         ui.shows("Sign in with the browser");
         ui.key(KeyCode::Enter);
         assert_eq!(

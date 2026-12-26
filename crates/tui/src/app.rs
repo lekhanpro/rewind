@@ -135,6 +135,9 @@ pub struct Question {
     pub run: RunId,
     pub text: String,
     pub detail: String,
+    /// What can be read besides, and whether the user asked for it.
+    pub more: String,
+    pub unfolded: bool,
     pub shown: Option<Duration>,
     /// It wants one of several answers, or words, instead of yes or no.
     pub open: Option<crate::crew::Open>,
@@ -1371,17 +1374,19 @@ impl App {
                 run,
                 question,
                 detail,
+                more,
             } => {
+                let seen = |text: &str| {
+                    let lines = text.trim_end().split('\n').map(visible_name);
+                    lines.collect::<Vec<_>>().join("\n")
+                };
                 self.asks.push_back(Question {
                     id,
                     run,
                     text: visible_name(question.trim()),
-                    detail: detail
-                        .trim_end()
-                        .split('\n')
-                        .map(visible_name)
-                        .collect::<Vec<_>>()
-                        .join("\n"),
+                    detail: seen(&detail),
+                    more: seen(&more),
+                    unfolded: false,
                     shown: None,
                     open: None,
                     always: None,
@@ -1662,6 +1667,8 @@ impl App {
                         .map(visible_name)
                         .collect::<Vec<_>>()
                         .join("\n"),
+                    more: String::new(),
+                    unfolded: false,
                     shown: None,
                     open: Some(open),
                     always: None,

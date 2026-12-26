@@ -457,6 +457,9 @@ pub enum Event {
         run: RunId,
         question: String,
         detail: String,
+        /// The rest, for whoever wants to know it all before the answer.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        more: String,
     },
     /// Every lane has finished. `winner` is the last step of the best passing lane, if any passed.
     RaceEnded {

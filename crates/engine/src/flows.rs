@@ -406,6 +406,7 @@ impl Engine {
             run,
             question,
             detail,
+            more: String::new(),
         });
         rx.await.unwrap_or(false)
     }

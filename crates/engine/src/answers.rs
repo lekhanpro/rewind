@@ -132,6 +132,7 @@ impl Engine {
                 run,
                 question,
                 detail,
+                more: String::new(),
             });
             if let Some(about) = ask.always.clone() {
                 self.emit(Event::MayAlways { id, about });

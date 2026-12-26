@@ -982,6 +982,7 @@ mod tests {
             run: 1,
             question: "Network?".into(),
             detail: "curl".into(),
+            more: String::new(),
         };
         let answers = vec![
             vec![started(1, 0), ask],

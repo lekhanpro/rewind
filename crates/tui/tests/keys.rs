@@ -339,6 +339,37 @@ fn what_the_engine_tells_the_model_is_no_prompt() {
     ui.sees("You stopped too early.");
 }
 
+#[test]
+fn a_question_can_be_answered_before_all_of_it_is_read() {
+    let mut ui = Ui::new(worked());
+    ui.start(7, 2, None, 0);
+    let more: Vec<String> = (1..=30).map(|n| format!("Detail {n}")).collect();
+    ui.send(Event::Ask {
+        id: 1,
+        run: 7,
+        question: "Let Fake work in this project?".into(),
+        detail: "It starts   fake --acp".into(),
+        more: more.join("\n"),
+    });
+    (0..30).for_each(|_| ui.frame());
+    ui.sees("It starts   fake --acp");
+    ui.sees("space shows more");
+    ui.lacks("Detail 1");
+    ui.key(KeyCode::Char(' '));
+    ui.sees("Detail 1");
+    ui.sees("space reads on");
+    // The answers stay in their place while it is read, and the end is the end.
+    ui.sees("2  No");
+    (0..20).for_each(|_| drop(ui.key(KeyCode::Char(' '))));
+    ui.sees("Detail 30");
+    ui.key(KeyCode::PageUp);
+    ui.lacks("Detail 30");
+    assert!(matches!(
+        &ui.answer('1')[..],
+        [Command::Answer { id: 1, yes: true }]
+    ));
+}
+
 fn goal(round: u32) -> Event {
     Event::Goal {
         goal: Some(GoalInfo {
@@ -416,6 +447,7 @@ fn always_is_an_answer_of_its_own() {
         run: 7,
         question: "Allow it?".into(),
         detail: String::new(),
+        more: String::new(),
     });
     ui.send(Event::MayAlways {
         id: 1,
@@ -435,6 +467,7 @@ fn always_is_an_answer_of_its_own() {
         run: 7,
         question: "Allow it?".into(),
         detail: String::new(),
+        more: String::new(),
     });
     ui.send(Event::MayAlways {
         id: 2,

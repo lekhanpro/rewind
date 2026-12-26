@@ -1843,6 +1843,11 @@ impl Run {
 
     /// Puts a yes or no question to the user. None when cancelled while waiting.
     pub async fn ask(&self, question: String, detail: String) -> Option<bool> {
+        self.ask_with(question, detail, String::new()).await
+    }
+
+    /// `more` is there to read, but nobody has to.
+    pub async fn ask_with(&self, question: String, detail: String, more: String) -> Option<bool> {
         let id = self.engine.id();
         let (tx, rx) = oneshot::channel();
         lock(&self.engine.asks).insert(id, tx);
@@ -1852,6 +1857,7 @@ impl Run {
             run: self.id,
             question,
             detail,
+            more,
         });
         let answer = tokio::select! {
             _ = self.cancel.cancelled() => None,
@@ -1875,6 +1881,7 @@ impl Run {
             run: self.id,
             question: question.into(),
             detail,
+            more: String::new(),
         });
         self.engine.emit(Event::MayAlways {
             id,

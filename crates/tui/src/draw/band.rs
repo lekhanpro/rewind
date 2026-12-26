@@ -30,6 +30,8 @@ pub struct Band {
     /// Columns before the mark: none at the edge of the screen, one in a band that floats.
     pub inset: u16,
     more: bool,
+    /// How far the details of a question can be scrolled.
+    last: usize,
 }
 
 impl Band {
@@ -37,7 +39,7 @@ impl Band {
         let pad = (screen >= 20) as u16;
         let w = w as usize;
         if let Some(q) = app.asks.front() {
-            let (rows, more) = question(app, q, w, (screen / 2).max(6) as usize);
+            let (rows, more, last) = question(app, q, w, (screen / 2).max(6) as usize);
             return Band {
                 rows,
                 cursor: None,
@@ -45,6 +47,7 @@ impl Band {
                 under: None,
                 inset: 0,
                 more,
+                last,
             };
         }
         if let Some(c) = &app.confirm {
@@ -55,6 +58,7 @@ impl Band {
                 under: None,
                 inset: 0,
                 more: false,
+                last: 0,
             };
         }
         let t = &app.theme;
@@ -81,6 +85,7 @@ impl Band {
             under,
             inset: 0,
             more: false,
+            last: 0,
         }
     }
 
@@ -93,6 +98,7 @@ impl Band {
         wipe(buf, area);
         fill(buf, area, t.fill);
         app.hits.ask_more = self.more;
+        app.ask_scroll = app.ask_scroll.min(self.last);
         let text = rect(
             area.x + 2 + self.inset,
             area.y,
@@ -275,7 +281,11 @@ fn ask_keys(app: &App) -> Vec<(&'static str, &'static str)> {
     if q.is_some() && app.hits.ask_more {
         return vec![("space", "read on"), ("esc", "no")];
     }
+    let folded = q.is_some_and(|q| !q.unfolded && !q.more.is_empty());
     match q.and_then(|q| q.open.as_ref()) {
+        None if folded && !marked => {
+            vec![choose, ("space", "shows more"), ("esc", "no")]
+        }
         None if marked => vec![choose, ("enter", "answer"), ("esc", "no")],
         None => vec![("↑ ↓", "or a number to choose"), ("esc", "no")],
         Some(o) if o.text.is_some() && !o.choices.is_empty() => {
@@ -346,7 +356,7 @@ fn answers(app: &App, open: &crate::crew::Open, w: usize, armed: bool) -> Vec<Ro
 }
 
 /// The question, its details as far as they fit, and whether there is more of them below.
-fn question(app: &App, q: &Question, w: usize, most: usize) -> (Vec<Row>, bool) {
+fn question(app: &App, q: &Question, w: usize, most: usize) -> (Vec<Row>, bool, usize) {
     let t = &app.theme;
     let armed = q.shown.is_some_and(|s| app.now >= s + ASK_ARMS);
     let run = app.runs.get(&q.run);
@@ -363,10 +373,13 @@ fn question(app: &App, q: &Question, w: usize, most: usize) -> (Vec<Row>, bool) 
         "",
         t.strong(),
     );
-    let detail: Vec<Row> = q
-        .detail
+    let text = match q.unfolded {
+        true => format!("{}\n\n{}", q.detail, q.more),
+        false => q.detail.clone(),
+    };
+    let detail: Vec<Row> = text
         .split('\n')
-        .filter(|_| !q.detail.trim().is_empty())
+        .filter(|_| !text.trim().is_empty())
         .flat_map(|l| wrap(&styled(l, t.dim()), w, "", "", t.dim()))
         .collect();
     let given = match &q.open {
@@ -383,13 +396,20 @@ fn question(app: &App, q: &Question, w: usize, most: usize) -> (Vec<Row>, bool) 
     };
     let kept = kept(app, w);
     let room = most
-        .saturating_sub(out.len() + 1 + given.len() + kept.len())
+        .saturating_sub(out.len() + 1 + given.len() + kept.len() + q.unfolded as usize)
         .max(2);
-    let from = app.ask_scroll.min(detail.len().saturating_sub(room));
+    let last = detail.len().saturating_sub(room);
+    let from = app.ask_scroll.min(last);
     let left = detail.len().saturating_sub(from + room);
     out.extend(detail.into_iter().skip(from).take(room));
+    if q.unfolded {
+        // Nobody has to read this, so the answers stay. The line stays as well, or they would move at the end.
+        let s = if left == 1 { "" } else { "s" };
+        let how = format!("{left} more line{s}, space reads on");
+        out.push(Row::text(if left > 0 { &how } else { "" }, t.faint()));
+    }
     out.push(Row::default());
-    if left > 0 {
+    if left > 0 && !q.unfolded {
         let s = if left == 1 { "" } else { "s" };
         out.push(Row::text(
             format!("{left} more line{s} to read before you can agree"),
@@ -399,7 +419,7 @@ fn question(app: &App, q: &Question, w: usize, most: usize) -> (Vec<Row>, bool) 
         out.extend(given);
     }
     out.extend(kept);
-    (out, left > 0)
+    (out, left > 0 && !q.unfolded, last)
 }
 
 /// A yes that holds for longer, and how long.

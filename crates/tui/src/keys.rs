@@ -510,6 +510,7 @@ impl App {
         let more = self.hits.ask_more;
         match code {
             KeyCode::Char(' ') if more && !busy => self.ask_scroll += 4,
+            KeyCode::Char(' ') if !busy && self.unfold() => {}
             KeyCode::Char(c) if plain => {
                 let digit = c
                     .to_digit(10)
@@ -537,6 +538,7 @@ impl App {
                 self.editor.backspace();
             }
             KeyCode::PageUp => self.ask_scroll = self.ask_scroll.saturating_sub(4),
+            KeyCode::PageDown if !more && self.unfold() => {}
             KeyCode::PageDown if more => self.ask_scroll += 4,
             KeyCode::Enter if !armed => (self.mark, self.digit) = (None, None),
             _ if !armed => {}
@@ -563,6 +565,17 @@ impl App {
             _ => {}
         }
         Meant::Nothing
+    }
+
+    /// Shows what else there is to know about the question, a few lines at a time. False when there is nothing.
+    fn unfold(&mut self) -> bool {
+        let Some(q) = self.asks.front_mut().filter(|q| !q.more.is_empty()) else {
+            return false;
+        };
+        if std::mem::replace(&mut q.unfolded, true) {
+            self.ask_scroll += 4;
+        }
+        true
     }
 
     fn question_key(&mut self, code: KeyCode, plain: bool) {

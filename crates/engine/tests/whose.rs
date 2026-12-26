@@ -192,6 +192,7 @@ async fn another_model_gets_the_work_only_after_a_yes() {
             run,
             question,
             detail,
+            ..
         } = e
         else {
             unreachable!()

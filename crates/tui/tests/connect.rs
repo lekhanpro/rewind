@@ -434,6 +434,7 @@ fn stopping_a_sign_in_and_the_mouse() {
         run: 0,
         question: "Use the network?".into(),
         detail: String::new(),
+        more: String::new(),
     };
     ui.app.update(ask);
     ui.frame();

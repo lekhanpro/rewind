@@ -399,9 +399,41 @@ impl Found {
         }
         Sheet {
             title: format!("Let {name} work in this project?"),
+            short: self.short(around),
             says,
             source: self.program.source.clone(),
         }
+    }
+
+    fn short(&self, around: &Around) -> Vec<String> {
+        let list = |paths: &[PathBuf]| list(paths, around);
+        let path = list(std::slice::from_ref(&self.path));
+        let line = [path]
+            .into_iter()
+            .chain(self.program.args.iter().map(|a| spell(a)));
+        let line = line.collect::<Vec<_>>().join(" ");
+        let mut reaches = String::from("It reaches  a copy of this project, and the network");
+        match self.env.len() {
+            0 => {}
+            1 => reaches += ", with 1 variable of your shell",
+            n => reaches += &format!(", with {n} variables of your shell"),
+        }
+        if !self.own.is_empty() {
+            reaches += &format!(". It changes its own files: {}", list(&self.own));
+        }
+        let others = if self.own.is_empty() {
+            "files of yours"
+        } else {
+            "other files of yours"
+        };
+        let mut out = vec![
+            format!("It starts   {line}"),
+            reaches,
+            format!("It cannot   change {others}. Your folder changes only with /apply"),
+        ];
+        out.extend(self.blocked.clone());
+        out.extend(self.billing());
+        out
     }
 
     /// A key in the shell wins over the plan the user is signed in with, which can be an expensive surprise.
@@ -531,6 +563,8 @@ fn spell(word: &str) -> String {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Sheet {
     pub title: String,
+    /// What starts, what it can reach and what it cannot, a line each. Then only what could be an unwelcome surprise.
+    pub short: Vec<String>,
     pub says: Vec<String>,
     /// The maker's page behind what is said about cost and data.
     pub source: String,
@@ -793,6 +827,16 @@ mod tests {
         assert_eq!(found.env.len(), 2);
 
         let sheet = found.sheet(&h.around);
+        let short = sheet.short.join("\n");
+        for part in [
+            "It starts   ~/bin/claude",
+            "network, with 2 variables of your shell. It changes its own files: ~/.claude/.credentials.json;",
+            "It cannot   change other files of yours",
+            // Nobody should learn that from the bill.
+            "ANTHROPIC_API_KEY is set",
+        ] {
+            assert!(short.contains(part), "{part} is missing in\n{short}");
+        }
         let text = sheet.says.join("\n");
         for part in [
             "~/bin/claude",

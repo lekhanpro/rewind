@@ -307,6 +307,7 @@ fn a_question_is_answered_in_the_inbox_and_is_then_gone_everywhere() {
         run: 2,
         question: "Use the network?".into(),
         detail: "curl x.org".into(),
+        more: String::new(),
     });
     // In the conversation it stands where the prompt was.
     ui.sees("The helper for \"Read the parser\": Use the network?");
@@ -327,6 +328,7 @@ fn an_answer_in_the_conversation_reaches_the_inbox() {
         run: 2,
         question: "Use the network?".into(),
         detail: String::new(),
+        more: String::new(),
     });
     is(&ui.code(KeyCode::Esc), "[Answer { id: 7, yes: false }]");
     ui.alt('c');
@@ -343,6 +345,7 @@ fn a_question_of_the_conversation_shows_below_the_crew() {
         run: 1,
         question: "Allow the tool x?".into(),
         detail: String::new(),
+        more: String::new(),
     });
     ui.sees("Allow the tool x?");
     ui.sees("Read the tests");
@@ -403,6 +406,7 @@ fn yes_and_do_not_ask_again() {
         run: 1,
         question: "Run it?".into(),
         detail: String::new(),
+        more: String::new(),
     });
     ui.app.update(Event::MayAlways {
         id: 3,
@@ -862,6 +866,7 @@ fn everything_fits_small_and_large_windows() {
             run: 2,
             question: "Go?".into(),
             detail: "x\n".repeat(50),
+            more: String::new(),
         });
         ui.screen();
         ui.alt('c');
@@ -871,6 +876,7 @@ fn everything_fits_small_and_large_windows() {
             run: 1,
             question: "Go?".into(),
             detail: "x\n".repeat(50),
+            more: String::new(),
         });
         ui.screen();
         ui.key('n');

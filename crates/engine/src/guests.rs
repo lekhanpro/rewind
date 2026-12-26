@@ -523,11 +523,14 @@ impl Run {
             return Ok(true);
         }
         let sheet = found.sheet(&set.around);
-        let mut detail = sheet.says.join("\n");
+        let mut more = sheet.says.join("\n");
         if !sheet.source.is_empty() {
-            detail.push_str(&format!("\nSource: {}", sheet.source));
+            more.push_str(&format!("\nSource: {}", sheet.source));
         }
-        match self.ask(sheet.title, detail).await {
+        match self
+            .ask_with(sheet.title, sheet.short.join("\n"), more)
+            .await
+        {
             None => Ok(false),
             Some(true) => {
                 consents.give(found)?;

@@ -460,6 +460,7 @@ fn a_question_about_finished_work_leaves_it_finished() {
         run: 12,
         question: "Claude Code is gone. Go on with session-model?".into(),
         detail: String::new(),
+        more: String::new(),
     });
     r.has(&["orders  Claude Code is gone. Go on with session-model?"]);
     assert_eq!(r.agent("orders").state, State::Asking);

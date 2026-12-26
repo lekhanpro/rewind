@@ -32,6 +32,9 @@ It speaks the current protocol, 2026-07-28, which has no handshake, and the olde
 - **In a race, every lane calls the same servers.** There is no isolation between lanes here.
 - **The list of tools is fixed for one run**, so that a server which changes its tools does not spoil the provider's
   prompt cache. New tools show up in the next run. Calling one that has gone gives the model a clear error.
+- **Too many tools are only listed.** `crates/engine/src/ondemand.rs` sends names and one tool to add them when the
+  descriptions take more than `Limits::mcp_percent` of the context. A tool that is added goes to the end of the list, and
+  later runs in the same conversation begin with the same tools in the same order.
 
 ## 1. Engine
 

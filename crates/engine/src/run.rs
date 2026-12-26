@@ -8,6 +8,7 @@ use crate::compact::{self, Note, Part};
 use crate::guests::Seat;
 use crate::media::{self, Shown};
 use crate::notes::Key;
+use crate::ondemand;
 use crate::own::from_hook;
 use crate::problems::Problems;
 use crate::programs::{self, Group};
@@ -85,6 +86,8 @@ pub struct Run {
     system: Option<String>,
     /// Kept for the same reason.
     pub tools: Vec<ToolSpec>,
+    /// Those of MCP servers that the model has only heard the names of.
+    pub waiting: Vec<ToolSpec>,
     /// Only look around and answer with a plan.
     pub plan: bool,
     /// Takes the place of the older steps in the request.
@@ -202,6 +205,7 @@ impl Run {
             shared: false,
             system: None,
             tools: vec![],
+            waiting: vec![],
             plan: false,
             note: None,
             shortened: 0,
@@ -853,6 +857,7 @@ impl Run {
             said.next().unwrap_or(false)
         };
         self.read_own(&mut system, agents.as_deref()).await;
+        let mut outside: Vec<String> = vec![];
         if let Some(agent) = &self.agent {
             system.push_str(&agent.about);
         }
@@ -865,8 +870,9 @@ impl Run {
         } else if let Some(extra) = &opts.extra_tools {
             let mut names: HashSet<_> = self.tools.iter().map(|t| t.name.clone()).collect();
             let specs = extra.specs().into_iter();
-            self.tools
-                .extend(specs.filter(|t| names.insert(t.name.clone())));
+            let specs: Vec<_> = specs.filter(|t| names.insert(t.name.clone())).collect();
+            outside.extend(specs.iter().map(|t| t.name.clone()));
+            self.tools.extend(specs);
             let about = extra.about();
             if !about.trim().is_empty() {
                 system.push_str(&format!("\n\n# Additional tools\n\n{}", about.trim()));
@@ -877,6 +883,7 @@ impl Run {
         if let Some(agent) = &self.agent {
             agent.limit(&mut self.tools);
         }
+        self.put_off_tools(&outside, parts);
         system
     }
 
@@ -1380,6 +1387,7 @@ impl Run {
         truncated: bool,
         touched: &mut bool,
     ) -> anyhow::Result<String> {
+        self.too_early(&call.name)?;
         if let Some(extra) = self.source(&call.name)? {
             return self.run_extra(&*extra, call, truncated).await;
         }
@@ -1394,6 +1402,7 @@ impl Run {
                 let args = tools::args(call, truncated)?;
                 return self.workflow_tool(layer, &args, touched).await;
             }
+            ondemand::TOOL => return self.load_tools(&tools::args(call, truncated)?),
             web::TOOL => return self.search_web(&tools::args(call, truncated)?).await,
             _ => {}
         }
@@ -1505,6 +1514,8 @@ impl Run {
         let built_in = ["skill", "remember"].contains(&name) && self.ext.is_some()
             || name == rw_flow::TOOL && self.engine.opts.workflows.is_some()
             || name == programs::TOOL && self.programs.is_some()
+            // Those of MCP servers have the name of their server before their own.
+            || name == ondemand::TOOL
             || name == web::TOOL && self.engine.opts.web_search.is_some()
             || tools::specs().iter().any(|t| t.name == name);
         if self.tools.iter().any(|t| t.name == name) {

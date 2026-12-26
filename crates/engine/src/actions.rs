@@ -1,7 +1,7 @@
 //! What the user can type after a slash, apart from what the interface does itself.
 
 use crate::text::{one_line, thousands};
-use crate::{Engine, Prompt, context, lock, solo, tools};
+use crate::{Engine, Prompt, context, lock, ondemand, solo, tools};
 use rw_core::*;
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -197,7 +197,12 @@ impl Engine {
             let opts = &self.opts;
             let system = context::system_prompt(&opts.project, None, &opts.extra_instructions);
             let mut specs = tools::specs_with(&opts.limits);
-            specs.extend(opts.extra_tools.iter().flat_map(|t| t.specs()));
+            let extra: Vec<_> = opts.extra_tools.iter().flat_map(|t| t.specs()).collect();
+            let limit = lock(&self.model).context_tokens;
+            match ondemand::stand_in(&extra, limit, opts.limits.mcp_percent) {
+                Some(tool) => specs.push(tool),
+                None => specs.extend(extra),
+            }
             (context::estimate(system.len()), context::specs_size(&specs))
         });
         let rows = [

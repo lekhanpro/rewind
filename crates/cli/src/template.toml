@@ -88,6 +88,9 @@
 #max_command_secs = 600
 # The most output of one command that the model gets to see.
 #output_bytes = 30000
+# How much of the context the descriptions of all MCP tools together may take, in percent. When they are larger, the model
+# gets a list of their names and adds those it needs. 0 for always, 100 for never.
+#mcp_percent = 5
 
 # When a conversation gets too long, its older part is replaced with a summary for the model. What you said stays word for
 # word, and the session keeps everything. /compact does it at once.

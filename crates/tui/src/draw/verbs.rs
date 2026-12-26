@@ -67,6 +67,18 @@ pub fn words(call: &ToolCall) -> (&'static str, &'static str, String) {
             "Searched the web for",
             one_line(arg(call, &["query"])),
         ),
+        "load_tools" => {
+            let names = call.args["names"].as_array().into_iter().flatten();
+            let names: Vec<_> = names.filter_map(Value::as_str).collect();
+            match names.is_empty() {
+                true => (
+                    "Looking for tools with",
+                    "Looked for tools with",
+                    one_line(arg(call, &["search"])),
+                ),
+                false => ("Adding tools", "Added tools", one_line(&names.join(", "))),
+            }
+        }
         "task" => (
             "Handing over",
             "Handed over",

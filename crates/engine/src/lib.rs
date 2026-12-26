@@ -15,6 +15,7 @@ mod flows;
 mod guests;
 mod media;
 mod notes;
+mod ondemand;
 mod outbox;
 mod own;
 mod part;

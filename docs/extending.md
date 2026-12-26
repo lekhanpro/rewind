@@ -164,6 +164,8 @@ rewind mcp remove name
 
 `/mcp` does the same in a session, and a server that is added, signed in to or switched off there needs no restart. Secrets and logins are kept with your keys, never in `config.toml`.
 
+**Many tools.** Every tool is described to the model in every request. When the descriptions of all servers together take more than 5 percent of the context, the model gets a list of the names with a few words on each, and one tool, `load_tools`, that adds or searches for tools. What it adds stays for the rest of the conversation. Adding changes the start of the request, so the provider reads the conversation anew once instead of taking it from its cache. `mcp_percent` under `[tools]` in the config sets the limit: 0 for always, 100 for never. Tools are still asked about when they are used.
+
 If a server's command has a key in it, Rewind takes the key out before it shows or saves anything, and warns when the server gets it on its command line, where other users of the computer can read it. Your shell keeps what you type in its history, though. To avoid that, write `'${NAME}'` in its place, in single quotes, and give the value with `rewind mcp key NAME`.
 
 ## Trust

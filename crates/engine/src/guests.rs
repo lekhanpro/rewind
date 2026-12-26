@@ -588,8 +588,12 @@ impl Run {
     }
 
     fn guest_work(&self, program: &str, first: bool) -> rw_guests::Work {
+        let secrets = self.engine.secrets.as_ref();
+        // Which looks through the conversation for them.
+        let secrets = secrets.inspect(|_| drop(self.parts()));
         let session = lock(&self.engine.session);
-        let tree = &session.tree;
+        let plain = secrets.and_then(|s| s.in_plain(&session.tree));
+        let tree = plain.as_ref().unwrap_or(&session.tree);
         let mut work = rw_guests::Work::at(tree, self.tip, program, self.shared && first);
         if let Some(agent) = &self.agent {
             // It knows only its task. One that goes on finds its own earlier work above it.

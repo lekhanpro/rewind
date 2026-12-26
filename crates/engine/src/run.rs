@@ -673,7 +673,7 @@ impl Run {
         self.present(parts)
     }
 
-    /// Pictures and PDFs in the form that this model can use.
+    /// The conversation in the form that this model can use, and without the user's secrets.
     fn present(&self, mut parts: Vec<Part>) -> Vec<Part> {
         let max = self.engine.opts.limits.read_bytes();
         let has_files = |m: &Message| matches!(m, Message::Files { .. });
@@ -684,6 +684,10 @@ impl Run {
             let old = std::mem::take(&mut part.messages);
             let media = &self.engine.media;
             part.messages = media.present(old, self.sees, self.context_tokens, max);
+        }
+        // Last, as the text of a PDF can hold one too.
+        if let Some(secrets) = &self.engine.secrets {
+            secrets.in_parts(&mut parts);
         }
         parts
     }
@@ -947,9 +951,14 @@ impl Run {
             Some(s) => s.clone(),
             None => {
                 let s = self.prepare(layer, parts).await;
+                let s = match &self.engine.secrets {
+                    Some(secrets) => secrets.in_text(s),
+                    None => s,
+                };
                 self.system.insert(s).clone()
             }
         };
+        self.tell_hidden();
         let tools = self.tools.clone();
         let sizes = (context::estimate(system.len()), context::specs_size(&tools));
         if self.agent.is_none() {
@@ -1044,6 +1053,13 @@ impl Run {
             limit: self.context_tokens as u64,
         });
         Ok(Some(reply))
+    }
+
+    pub fn tell_hidden(&self) {
+        let news = self.engine.secrets.as_ref().and_then(|s| s.news());
+        if let Some(news) = news {
+            self.engine.notice("Hidden from the model", news);
+        }
     }
 
     /// The conversation made to fit: first old outputs are shortened, then older steps give way to a summary. None
@@ -1323,7 +1339,13 @@ impl Run {
     ) -> anyhow::Result<String> {
         // The layer an explorer looks at belongs to its parent, whose step this is not.
         let own_layer = self.agent.as_ref().is_none_or(|a| a.shared.is_none());
-        let (call, mut said, ran) = self.before(call, Some(layer)).await?;
+        // Hooks see what will really be done. The session keeps the call as the model made it.
+        let engine = self.engine.clone();
+        let (call, hidden) = match &engine.secrets {
+            Some(secrets) => secrets.put_back(call)?,
+            None => (call.clone(), vec![]),
+        };
+        let (call, mut said, ran) = self.before(&call, Some(layer)).await?;
         *touched |= own_layer && ran;
         let result = self.dispatch(layer, &call, truncated, touched).await;
         let ok = result.is_ok();
@@ -1341,6 +1363,9 @@ impl Run {
         // Cut first, so that what a hook says is never what goes missing.
         if !said.is_empty() {
             output = self.with_more(output, from_hook(&said));
+        }
+        if let Some(secrets) = &engine.secrets {
+            output = secrets.without(output, &hidden);
         }
         match ok {
             true => Ok(output),

@@ -5,6 +5,7 @@ Notable changes for people who use Rewind. Versions follow [Semantic Versioning]
 ## Unreleased
 
 - The agent can search the web, with a key of your own for Tavily or your own SearXNG. `rewind keys add tavily` or `[search]` in the config sets it up; without it nothing changes.
+- Values that look like secrets in files and output are replaced with placeholders before they go to the provider, and put back in the files and commands of the agent. `hide_secrets = false` turns it off. [What it finds and what not](docs/secrets.md).
 
 ## 0.1.0 (2026-12-26)
 

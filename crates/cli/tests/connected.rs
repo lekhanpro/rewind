@@ -464,3 +464,25 @@ fn the_web_is_searched_with_a_key_of_ones_own() {
         "{heard}"
     );
 }
+
+#[test]
+fn secrets_stay_out_of_requests_unless_the_user_wants_it() {
+    let password = "8Kd2-vQz7";
+    let run = |config: &str| {
+        let read = Turn::default().call("read", json!({"path": ".env"}));
+        let w = World::new(vec![read, Turn::say("Done.")], vec![]);
+        w.config(config);
+        fs::write(w.project.join(".env"), format!("DB_PASSWORD={password}\n")).unwrap();
+        let (o, log) = w.run(&["run", "look", "--model", "local/scripted"]);
+        assert_eq!(o.status.code(), Some(0), "{log}");
+        (w.asked()[1]["messages"].to_string(), log)
+    };
+    let (sent, log) = run("");
+    assert!(
+        sent.contains("DB_PASSWORD=HIDDEN_password_") && !sent.contains(password),
+        "{sent}"
+    );
+    assert!(log.contains("Hidden from the model: a password."), "{log}");
+    let (sent, log) = run("hide_secrets = false\n");
+    assert!(sent.contains(password) && !log.contains("Hidden"), "{sent}");
+}

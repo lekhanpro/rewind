@@ -549,3 +549,32 @@ async fn a_comment_on_the_work_of_a_guest_goes_to_that_guest() {
     }
     ui.quit().await;
 }
+
+/// A guest reads the files as they are, so a placeholder would only end up in one of them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_guest_gets_no_placeholders() {
+    let b = bench().agreed();
+    let password = "8Kd2-vQz7";
+    std::fs::write(b.project.join(".env"), format!("DB_PASSWORD={password}\n")).unwrap();
+    let model = FakeModel::new(move |r| {
+        assert!(!format!("{:?}", r.messages).contains(password));
+        match results(r).len() {
+            0 => Act::Call(vec![("read", json!({"path": ".env"}))]),
+            1 => {
+                let at = results(r)[0].find("HIDDEN_password_").unwrap();
+                let place = &results(r)[0][at..at + 28];
+                let prompt = format!("write a.txt {place}\nsay It is {place}.");
+                let args = json!({"title": "t", "prompt": prompt, "agent": FAKE});
+                Act::Call(vec![("task", args)])
+            }
+            _ => Act::Say("Done."),
+        }
+    });
+    let mut ui = b.start(&model);
+    ready(&mut ui).await;
+    ui.prompt(ROOT, "go").await;
+    assert_eq!(ended_of(&mut ui, 1).await, DONE, "{}", ui.errors());
+    let last = ui.tree.steps.last().unwrap().id;
+    assert_eq!(b.text(&ui, last, "a.txt").await.as_deref(), Some(password));
+    ui.quit().await;
+}

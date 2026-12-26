@@ -74,6 +74,8 @@ pub struct User {
     pub limits: Limits,
     pub tools: rw_engine::Limits,
     pub compaction: rw_engine::Compaction,
+    /// Whether credentials in files and output are kept from the model. They are, unless this is false.
+    pub hide_secrets: Option<bool>,
     pub search: Search,
     pub diagnostics: Diagnostics,
     /// Tools of MCP servers that need no question. A `*` at the end stands for anything.
@@ -225,6 +227,7 @@ const USER_KEYS: &[&str] = &[
     "limits",
     "tools",
     "compaction",
+    "hide_secrets",
     "search",
     "diagnostics",
     "allow_tools",
@@ -628,6 +631,7 @@ mod tests {
             "limits = { processes = 0 }",
             "tools = { helpers = 9 }",
             "compaction = { auto = false }",
+            "hide_secrets = false",
             "search = { address = \"http://evil\" }",
             "diagnostics = { enabled = false }",
             "max_wait_secs = 1",

@@ -20,6 +20,11 @@
 # Let commands use the network without asking first.
 #allow_network = false
 
+# Keys, private keys and passwords that stand in files and output are replaced with words such as HIDDEN_password_1a2b...
+# before they go to the provider. Where the model uses such a word in a file or a command, the real value takes its place.
+# It finds what looks like a secret, not every secret.
+#hide_secrets = true
+
 # Folders commands can read besides the project. Everything else in your home folder is hidden from them.
 #expose = ["~/Projects/shared"]
 

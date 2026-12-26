@@ -441,6 +441,7 @@ impl Job {
         opts.check_timeout_secs = s.user.check_timeout_secs.unwrap_or(opts.check_timeout_secs);
         opts.compaction = s.user.compaction.clone();
         opts.limits = s.user.tools.clone();
+        opts.hide_secrets = s.user.hide_secrets.unwrap_or(true);
         // The demo has nothing to look up.
         if self.places.is_some() {
             opts.web_search = search::ready(&s.user.search);

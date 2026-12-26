@@ -221,8 +221,7 @@ pub fn draw(app: &mut App, frame: &mut Frame) {
         && !app.on_connect()
         && !app.on_shelf()
     {
-        page_view(app, buf, all);
-        None
+        page_view(app, buf, all)
     } else if app.home.is_some() {
         home::draw(app, buf, all)
     } else {
@@ -483,7 +482,7 @@ fn talk_view(app: &mut App, buf: &mut Buffer, stage: Rect, text: Rect) {
     highlight(app, buf);
 }
 
-fn page_view(app: &mut App, buf: &mut Buffer, all: Rect) {
+fn page_view(app: &mut App, buf: &mut Buffer, all: Rect) -> Option<Position> {
     let t = app.theme;
     let w = all.width.saturating_sub(4).min(match app.page {
         // Code may use what there is.
@@ -499,6 +498,7 @@ fn page_view(app: &mut App, buf: &mut Buffer, all: Rect) {
         w,
         all.height.saturating_sub(top + 2 + ask_rows),
     );
+    app.bring_comments();
     let key = talk::key((
         app.version,
         w,
@@ -521,10 +521,14 @@ fn page_view(app: &mut App, buf: &mut Buffer, all: Rect) {
     };
     let height = text.height as usize;
     let last = rows.len().saturating_sub(height);
-    app.page_scroll = app.page_scroll.min(last);
     app.hits.text = text;
+    app.follow_mark(&rows);
+    app.page_scroll = app.page_scroll.min(last);
     app.hits.first_row = app.page_scroll;
-    for (i, r) in rows.iter().skip(app.page_scroll).take(height).enumerate() {
+    let spot = |i: usize| rows.get(i).and_then(|r| r.spot);
+    for (i, r) in rows.iter().enumerate().skip(app.page_scroll).take(height) {
+        let r = &app.dress(r, i == 0 || spot(i - 1) != r.spot);
+        let i = i - app.page_scroll;
         put_row(
             buf,
             rect(all.x, text.y, all.width, text.height),
@@ -552,7 +556,11 @@ fn page_view(app: &mut App, buf: &mut Buffer, all: Rect) {
     }
     let foot = rect(all.x + 2, all.bottom() - 1, all.width - 4, 1);
     let below = last - app.page_scroll;
-    band::page_keys(app, buf, foot, below);
+    let cursor = app.draw_field(buf, foot);
+    if !app.foot_taken() {
+        band::page_keys(app, buf, foot, below);
+    }
+    cursor
 }
 
 fn highlight(app: &App, buf: &mut Buffer) {

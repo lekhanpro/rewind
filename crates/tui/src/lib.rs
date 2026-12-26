@@ -18,6 +18,7 @@ mod keys;
 mod lanes;
 mod md;
 mod popup;
+mod review;
 mod risk;
 mod row;
 mod seat;

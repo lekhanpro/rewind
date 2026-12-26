@@ -477,6 +477,7 @@ pub struct App {
     pub(crate) page_scroll: usize,
     pub(crate) page_opened: Duration,
     /// The rows of the page as last laid out, and what they were made from.
+    pub(crate) reading: crate::review::Reading,
     pub(crate) page_rows: Option<(u64, Rc<Vec<Row>>)>,
     /// The moving end of the conversation as last drawn, for the mouse.
     pub(crate) live_rows: Vec<Row>,
@@ -630,6 +631,7 @@ impl App {
             talk: Talk::default(),
             page_scroll: 0,
             page_opened: Duration::ZERO,
+            reading: Default::default(),
             page_rows: None,
             live_rows: vec![],
             ask_scroll: 0,
@@ -2696,6 +2698,7 @@ impl App {
     pub(crate) fn open_page(&mut self, page: Page) {
         self.leave_aside();
         self.stand_up();
+        self.start_reading();
         if !matches!(page, Page::Pets) {
             self.drop_parade();
         }
@@ -2719,6 +2722,7 @@ impl App {
     pub(crate) fn close_page(&mut self) {
         self.leave_aside();
         self.stand_up();
+        self.comments_wait();
         self.drop_parade();
         self.page = None;
         self.page_scroll = 0;

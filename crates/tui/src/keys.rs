@@ -90,6 +90,8 @@ impl App {
             self.desk.view.paste(text);
         } else if self.sits() {
             self.seat_paste(text);
+        } else if self.page.is_some() && self.asks.is_empty() && self.field_paste(text) {
+            // It belongs to a comment or a search.
         } else if self.on_connect() && self.asks.is_empty() && self.confirm.is_none() {
             self.connect_paste(text);
         } else if self.on_shelf() && self.asks.is_empty() && self.confirm.is_none() {
@@ -728,6 +730,9 @@ impl App {
         }) = self.page
         {
             return self.choose_files(code);
+        }
+        if self.reading_key(code, ctrl) {
+            return;
         }
         let room = (self.hits.text.height as usize).saturating_sub(2).max(1);
         let bottom = usize::MAX / 2;

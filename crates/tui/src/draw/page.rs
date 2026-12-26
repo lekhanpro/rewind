@@ -1,20 +1,17 @@
 //! Views that take the whole column for a while: help, everything that changed, and the review before files go into
 //! the user's folder.
 
-use super::hunks;
 use crate::{
     app::{App, Aside, Page},
     clean::{fit, visible_name},
     popup::COMMANDS,
+    review::{self, Spot},
     risk::risks,
     row::{Row, seen, styled, wrap},
     theme::Theme,
 };
 use ratatui::{style::Style, text::Span};
 use rw_core::*;
-
-/// Far more than anyone reads, but no wall: a page this long says so.
-const LONGEST: usize = 20_000;
 
 pub fn rows(app: &App, w: usize) -> Vec<Row> {
     match &app.page {
@@ -141,7 +138,7 @@ fn diff(app: &App, step: StepId, w: usize) -> Vec<Row> {
             t.dim(),
         ));
     }
-    for f in files.iter() {
+    for (n, f) in files.iter().enumerate() {
         let count = |m| f.lines.iter().filter(|l| l.mark == m).count() as u32;
         let mut head = vec![Span::styled(visible_name(&f.path), t.strong())];
         head.extend(super::talk::counts(
@@ -149,8 +146,10 @@ fn diff(app: &App, step: StepId, w: usize) -> Vec<Row> {
             count(crate::diff::Mark::Removed),
             t,
         ));
-        out.push(Row::new(head));
-        let (rows, cut) = hunks::rows(f, LONGEST, w, t);
+        let mut head = Row::new(head);
+        head.spot = Some(Spot::File(n));
+        out.push(head);
+        let (rows, cut) = review::rows(app, step, n, f, w);
         out.extend(rows);
         if cut > 0 {
             out.push(Row::text(
@@ -314,14 +313,14 @@ fn review(
     let files = app.diffs.get(&(step, true));
     let file = |c: &Change| {
         let p = c.path.to_string_lossy();
-        files.and_then(|f| f.iter().find(|f| f.path == p))
+        files.and_then(|f| f.iter().enumerate().find(|(_, f)| f.path == p))
     };
     // What acts on its own comes before everything else.
     let bold = red.add_modifier(ratatui::style::Modifier::BOLD);
     let risky: Vec<_> = plan
         .changes
         .iter()
-        .map(|c| (c, risks(c, file(c))))
+        .map(|c| (c, risks(c, file(c).map(|f| f.1))))
         .filter(|r| !r.1.is_empty())
         .collect();
     if !risky.is_empty() {
@@ -372,7 +371,7 @@ fn review(
             );
         }
     }
-    for c in &plan.changes {
+    for (place, c) in plan.changes.iter().enumerate() {
         out.push(Row::default());
         let mut head = seen(&c.path.to_string_lossy(), t.strong(), t);
         let how = match c.kind {
@@ -393,10 +392,11 @@ fn review(
         if c.by_shell {
             row.spans.push(Span::styled("  ◂ by a command", t.hot()));
         }
+        row.spot = Some(Spot::File(place));
         out.push(row);
         match file(c) {
-            Some(f) => {
-                let (rows, cut) = hunks::rows(f, LONGEST, w, t);
+            Some((n, f)) => {
+                let (rows, cut) = review::rows(app, step, n, f, w);
                 out.extend(rows);
                 if cut > 0 {
                     out.push(Row::text(

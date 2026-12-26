@@ -1,0 +1,86 @@
+name: Release
+
+# A tag such as v0.2.0 builds everything, tries it out and leaves a draft for a person to publish.
+# Started by hand it does the same without the draft, as a rehearsal.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        runner: [ubuntu-26.04, ubuntu-26.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: The tag is the version
+        if: github.ref_type == 'tag'
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+
+      - name: Tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends musl-tools bubblewrap
+          bwrap --unshare-user --ro-bind / / true ||
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add "$(uname -m)-unknown-linux-musl"
+
+      - run: packaging/build.sh "$(uname -m)-unknown-linux-musl" "$PWD/dist"
+        env:
+          MAINTAINER: ${{ github.repository_owner }} <${{ github.repository_owner }}@users.noreply.github.com>
+
+      - name: Try it
+        run: |
+          file "target/$(uname -m)-unknown-linux-musl/release/rewind" | tee /dev/stderr | grep -q static
+          mkdir -p /tmp/project && cd /tmp/project
+          sh "$GITHUB_WORKSPACE/install.sh" --from "$GITHUB_WORKSPACE/dist"
+          ~/.local/bin/rewind doctor --model demo
+          ~/.local/bin/rewind run --model demo "say hello"
+          sh "$GITHUB_WORKSPACE/install.sh" --uninstall
+          test ! -e ~/.local/bin/rewind
+          sudo apt-get install -qy --no-install-recommends "$GITHUB_WORKSPACE"/dist/*.deb
+          /usr/bin/rewind --version
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-${{ runner.arch }}
+          path: dist
+          retention-days: 3
+          compression-level: 0
+
+  draft:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          path: parts
+      - name: Put it together
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir dist
+          cp parts/*/*.tar.gz parts/*/*.deb parts/dist-X64/VERSION dist/
+          cat parts/*/SHA256SUMS.* >dist/SHA256SUMS
+          (cd dist && sha256sum -c SHA256SUMS)
+          sed "s|^releases=''\$|releases='$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases'|" install.sh >dist/install.sh
+          grep -q "^releases='https" dist/install.sh
+          gh release create "$GITHUB_REF_NAME" dist/* --draft --title "$GITHUB_REF_NAME" --generate-notes

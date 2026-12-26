@@ -87,6 +87,7 @@ pub struct Lab {
     pub data: PathBuf,
     pub home: PathBuf,
     next: AtomicU32,
+    opts: rw_layers::Options,
     root: tempfile::TempDir,
 }
 
@@ -100,6 +101,16 @@ impl Lab {
         Self::named("proj", seed)
     }
     pub fn named(name: &str, seed: &[(&str, &str)]) -> Self {
+        Self::with(name, seed, rw_layers::Options::default())
+    }
+    /// For tests with hundreds of commands. Without a memory limit systemd has no scope to make for each of them,
+    /// which takes longer than most of the commands. Other tests cover it.
+    pub fn quick(seed: &[(&str, &str)]) -> Self {
+        let mut opts = rw_layers::Options::default();
+        opts.limits.memory = 0;
+        Self::with("proj", seed, opts)
+    }
+    fn with(name: &str, seed: &[(&str, &str)], opts: rw_layers::Options) -> Self {
         let home = FAKE_HOME.clone();
         let root = scratch();
         let project = root.path().join(name);
@@ -110,14 +121,15 @@ impl Lab {
         for (p, d) in seed {
             put(&project.join(p), d.as_bytes());
         }
-        let files = Some(open(&project, &data).expect("Layers::open"));
+        let files = rw_layers::Layers::open(&project, &data, opts.clone()).expect("Layers::open");
         Lab {
-            files,
+            files: Some(files),
             outside: root.path().into(),
             project,
             data,
             home,
             next: AtomicU32::new(1),
+            opts,
             root,
         }
     }
@@ -130,7 +142,8 @@ impl Lab {
     /// As after a restart of the program.
     pub fn reopen(&mut self) {
         self.files = None;
-        self.files = Some(open(&self.project, &self.data).expect("Layers::open again"));
+        let files = rw_layers::Layers::open(&self.project, &self.data, self.opts.clone());
+        self.files = Some(files.expect("Layers::open again"));
     }
     pub async fn begin(&self, parents: &[LayerId]) -> LayerId {
         let id = self.id();

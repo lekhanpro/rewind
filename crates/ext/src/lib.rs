@@ -15,6 +15,7 @@ mod detect;
 mod front;
 mod hooks;
 mod memory;
+mod packs;
 mod places;
 mod prompts;
 mod read;
@@ -26,6 +27,7 @@ pub use agents::Agent;
 pub use detect::{Check, Detected, Formatter};
 pub use hooks::{Hook, Hooks, Moment, Session, When};
 pub use memory::Memory;
+pub use packs::Packs;
 pub use places::{Origin, Places};
 pub use prompts::{Kind, Prompt};
 pub use rules::{Rule, Rules, render};
@@ -66,6 +68,7 @@ pub const RESERVED: &[&str] = &[
     "new",
     "permissions",
     "plan",
+    "plugins",
     "queue",
     "quit",
     "race",
@@ -109,6 +112,7 @@ impl Ext {
             places,
             warnings,
         };
+        packs::add(&mut ext);
         ext.warnings.truncate(50);
         ext
     }

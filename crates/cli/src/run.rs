@@ -18,6 +18,9 @@ use tokio::{
 /// How long to go on printing for a reader that takes nothing, once the user wants to stop.
 const PATIENCE: Duration = Duration::from_secs(1);
 
+/// New problems shown for each step.
+const MAX_PROBLEMS: usize = 5;
+
 pub const OK: u8 = 0;
 pub const FAILED: u8 = 1;
 pub const SETUP: u8 = 2;
@@ -32,6 +35,10 @@ pub struct Job {
     pub race: Option<u32>,
     pub check: Option<String>,
     pub apply: bool,
+    /// The step to go on from.
+    pub at: StepId,
+    /// This instead of the prompt.
+    pub start: Option<crate::teams::Start>,
 }
 
 struct Lane {
@@ -148,9 +155,21 @@ struct Runner<'a> {
     agents: HashSet<RunId>,
     winner: Option<StepId>,
     plan: Option<ApplyPlan>,
+    commits: Option<CommitPlan>,
+    brought: Option<Brought>,
     applied: Option<u32>,
     /// The last text written to `out` did not end its line.
     mid_line: bool,
+    /// The plan of the workflow was answered.
+    planned: bool,
+    /// Its agents, by number.
+    labels: BTreeMap<u32, String>,
+    /// The model did something that is in the session now.
+    did: bool,
+    /// Steps changed files.
+    changed: bool,
+    /// It ended early, and can go on from there.
+    cut_off: bool,
 }
 
 /// Plays the job to its end and returns the exit code. `stop` ends it early.
@@ -169,8 +188,15 @@ pub async fn run(
         agents: HashSet::new(),
         winner: None,
         plan: None,
+        commits: None,
+        brought: None,
         applied: None,
         mid_line: false,
+        planned: false,
+        labels: BTreeMap::new(),
+        did: false,
+        changed: false,
+        cut_off: false,
     };
     let result = tokio::select! {
         // First, so that a stop at the same moment as the last event still counts as a stop.
@@ -206,15 +232,20 @@ impl Runner<'_> {
         let text = self.job.prompt.clone();
         // A single attempt with a check is a race of one.
         let racing = self.job.race.is_some() || self.job.check.is_some();
-        send(if racing {
+        send(if let Some(start) = &self.job.start {
+            start.command.clone()
+        } else if racing {
             Command::Race {
-                at: ROOT,
+                at: self.job.at,
                 text,
                 lanes: self.job.race.unwrap_or(1),
                 check: self.job.check.clone(),
             }
         } else {
-            Command::Prompt { at: ROOT, text }
+            Command::Prompt {
+                at: self.job.at,
+                text,
+            }
         })
         .await?;
 
@@ -222,12 +253,37 @@ impl Runner<'_> {
             let event = self.next(events).await?;
             match event {
                 Event::Error { run: None, .. } if self.lanes.is_empty() => return Ok(FAILED),
+                Event::Ask { id, question, .. }
+                    if self.job.start.is_some()
+                        && (!self.planned
+                            || question.starts_with("Let the workflow go further")) =>
+                {
+                    // The first question is about the plan, which has just been shown. Later ones are about more than that.
+                    let first = !std::mem::replace(&mut self.planned, true);
+                    let agreed = self.job.start.as_ref().is_some_and(|s| s.yes);
+                    let ask = if first { "Start it?" } else { "Go further?" };
+                    let yes = agreed
+                        || tokio::task::spawn_blocking(|| crate::mcp::confirm(ask)).await??;
+                    send(Command::Answer { id, yes }).await?;
+                    if !yes && first {
+                        self.say("Not started. Use --yes to start without being asked.")
+                            .await?;
+                        return Ok(FAILED);
+                    }
+                }
+                Event::Question { id, .. } => {
+                    self.say("Nobody can answer here, so it goes on without an answer.")
+                        .await?;
+                    send(Command::Answer { id, yes: false }).await?;
+                }
                 Event::Ask { id, question, .. } => {
                     let asked = question.to_lowercase();
                     let how = if asked.contains("mcp server") {
                         " Use --allow-tool to allow it."
                     } else if asked.contains("network") || asked.contains("web pages") {
                         " Use --allow-network to allow it."
+                    } else if asked.contains("work in this project?") {
+                        " `rewind guests allow <name>` agrees to it beforehand."
                     } else {
                         ""
                     };
@@ -278,7 +334,13 @@ impl Runner<'_> {
         if !self.job.apply {
             return Ok(OK);
         }
-        send(Command::Apply { step }).await?;
+        // The flag is the yes to the commits as well. New branches and tags are only named.
+        let take = self.commits.as_ref().map(|c| c.take(false));
+        send(match take.filter(|t| !t.is_empty()) {
+            Some(take) => Command::ApplyWith { step, take },
+            None => Command::Apply { step },
+        })
+        .await?;
         loop {
             match self.next(events).await? {
                 Event::Applied { .. } => return Ok(OK),
@@ -322,6 +384,8 @@ impl Runner<'_> {
                 self.lanes.insert(*run, lane);
             }
             Event::StepAdded { step } => {
+                self.did |= step.kind == StepKind::Model;
+                self.changed |= !step.changes.is_empty();
                 if let Some(lane) = self.lanes.get_mut(&step.run) {
                     lane.tip = step.id;
                 }
@@ -336,9 +400,14 @@ impl Runner<'_> {
                     lane.end = Some(*state);
                 }
             }
+            Event::WorkflowAgent { agent, label, .. } => {
+                self.labels.insert(*agent, label.clone());
+            }
             Event::RaceEnded { winner, .. } => self.winner = *winner,
             Event::ApplyPlanned { plan, .. } => self.plan = Some(plan.clone()),
             Event::Applied { files, .. } => self.applied = Some(*files),
+            Event::CommitsPlanned { plan, .. } => self.commits = Some(plan.clone()),
+            Event::CommitsBrought { brought, .. } => self.brought = Some(brought.clone()),
             _ => {}
         }
     }
@@ -427,6 +496,63 @@ impl Runner<'_> {
                 };
                 self.say(format!("{}{what}{note}", tag(run))).await
             }
+            Event::Waiting { run, until, reason } => {
+                let seconds = until.saturating_sub(now_ms()).div_ceil(1000);
+                self.say(format!(
+                    "{}waiting {seconds} s, then it goes on: {reason}",
+                    tag(run)
+                ))
+                .await
+            }
+            Event::Diagnostics { items, .. } => {
+                let shown = items.iter().take(MAX_PROBLEMS).map(|d| {
+                    let kind = match d.severity {
+                        Severity::Error => "error",
+                        Severity::Warning => "warning",
+                        Severity::Hint => "hint",
+                    };
+                    let first = d.message.lines().next().unwrap_or_default();
+                    let place = format!("{}:{}", d.path.display(), d.line);
+                    format!("  new {kind} in {place}: {first}")
+                });
+                let mut lines: Vec<_> = shown.collect();
+                if items.len() > MAX_PROBLEMS {
+                    lines.push(format!("  and {} more", items.len() - MAX_PROBLEMS));
+                }
+                for line in lines {
+                    self.say(line).await?;
+                }
+                Ok(())
+            }
+            Event::WorkflowPhase { title, .. } => self.say(format!("phase {title}")).await,
+            Event::WorkflowLog { text, .. } => self.say(format!("  {text}")).await,
+            Event::WorkflowAgentEnded {
+                agent,
+                state,
+                reused,
+                files,
+                text,
+                ..
+            } => {
+                let label = self.labels.get(agent).cloned().unwrap_or_default();
+                let how = match state {
+                    RunState::Done { .. } if *reused => "done before".to_string(),
+                    RunState::Done { .. } => format!("done, {files} files changed"),
+                    RunState::Cancelled => "stopped".into(),
+                    _ => format!("failed: {}", text.lines().next().unwrap_or_default()),
+                };
+                self.say(format!("  agent {agent}, {label}: {how}")).await
+            }
+            Event::WorkflowEnded { note, .. } => self.say(format!("workflow: {note}")).await,
+            Event::Question {
+                run,
+                question,
+                detail,
+                ..
+            } => {
+                let text = format!("{}{question} {detail}", tag(run));
+                self.say(text).await
+            }
             Event::Notice { title, text } => self.say(format!("{title}: {text}")).await,
             Event::Ask {
                 run,
@@ -439,6 +565,9 @@ impl Runner<'_> {
             }
             Event::Error { run, text } => {
                 let tag = run.as_ref().map(tag).unwrap_or_default();
+                // That is for a conversation. Here a command goes on, and it is named at the end.
+                let (text, goes_on) = without_go_on(text);
+                self.cut_off |= goes_on;
                 self.say(format!("{tag}error: {text}")).await
             }
             _ => Ok(()),
@@ -455,6 +584,8 @@ impl Runner<'_> {
                 "step": step,
                 "changes": self.plan.as_ref().and_then(|p| serde_json::to_value(&p.changes).ok()),
                 "applied": self.applied,
+                "commits": self.commits,
+                "brought": self.brought,
             });
             return self.print.put(false, format!("{line}\n")).await;
         }
@@ -479,13 +610,21 @@ impl Runner<'_> {
                 ))
                 .await?;
             }
+            let commits = self.commits.clone().unwrap_or_default();
+            for line in crate::commits::planned(&commits) {
+                self.say(line).await?;
+            }
             for (path, why) in &plan.skipped {
+                // What became of the commits is said above.
+                if path.as_os_str() == ".git" && !commits.is_empty() {
+                    continue;
+                }
                 self.say(format!("  left out {}: {why}", path.display()))
                     .await?;
             }
             for path in plan.conflicts.iter().filter(|_| !self.job.apply) {
                 self.say(format!(
-                    "  you changed {} meanwhile, so applying would be refused",
+                    "  you and the agent changed the same lines of {}, so applying would be refused",
                     path.display()
                 ))
                 .await?;
@@ -493,6 +632,20 @@ impl Runner<'_> {
             if plan.changes.is_empty() {
                 self.say("no files changed").await?;
             }
+            self.changed = !plan.changes.is_empty() || commits.offers();
+            if self.applied.is_some() {
+                let session = &self.job.session;
+                for line in crate::commits::brought(&commits, self.brought.as_ref(), session) {
+                    self.say(line).await?;
+                }
+            }
+        }
+        if self.cut_off && self.did {
+            let session = &self.job.session;
+            let how = format!(
+                "what was done is kept; to go on: rewind run --session {session} \"go on\""
+            );
+            self.say(how).await?;
         }
         match (code, self.applied) {
             (_, Some(n)) => {
@@ -506,6 +659,8 @@ impl Runner<'_> {
                 self.say("interrupted; your folder was not changed by this run")
                     .await
             }
+            // Nothing to look at, and nothing to apply.
+            _ if !self.changed => Ok(()),
             _ => {
                 self.say(format!(
                     "nothing was applied; look at it with: rewind --session {}",
@@ -514,6 +669,16 @@ impl Runner<'_> {
                 .await
             }
         }
+    }
+}
+
+/// The error without the advice to say "go on", and whether that was in it.
+fn without_go_on(text: &str) -> (&str, bool) {
+    let advice = ["What was done is kept.", "Say \"go on\""];
+    let at = advice.iter().filter_map(|a| text.find(a)).min();
+    match at.filter(|_| text.contains("\"go on\"")) {
+        Some(at) => (text[..at].trim_end(), true),
+        None => (text, false),
     }
 }
 
@@ -615,6 +780,8 @@ mod tests {
             race: s.race,
             check: s.check.then(|| "true".into()),
             apply: s.apply,
+            at: 3,
+            start: None,
         };
         let stop = CancellationToken::new();
         if s.stop {
@@ -825,6 +992,68 @@ mod tests {
         })
         .await;
         assert_eq!((code, out.as_str()), (OK, "outer\n"));
+    }
+
+    #[tokio::test]
+    async fn the_end_only_names_what_there_is() {
+        let step = |kind, changes: usize| {
+            let change = Change {
+                path: "a".into(),
+                kind: ChangeKind::Added,
+                added: 1,
+                removed: 0,
+                by_shell: false,
+            };
+            Event::StepAdded {
+                step: Step {
+                    id: 4,
+                    parent: Some(3),
+                    run: 1,
+                    kind,
+                    title: String::new(),
+                    messages: vec![],
+                    layer: None,
+                    changes: vec![change; changes],
+                    usage: Usage::default(),
+                    at: 0,
+                    took_ms: 0,
+                },
+            }
+        };
+        let broken = || Event::Error {
+            run: Some(1),
+            text: "connection failed. What was done is kept. Say \"go on\" to continue from here."
+                .into(),
+        };
+        let failed = |steps: Vec<Event>| {
+            let mut all = vec![started(1, 0)];
+            all.extend(steps);
+            all.extend([broken(), ended(1, RunState::Failed)]);
+            Script {
+                answers: vec![all],
+                ..Script::default()
+            }
+        };
+        // Nothing was done, so there is nothing to look at and nothing to go on with.
+        let (_, _, log, seen) = play(failed(vec![step(StepKind::User, 0)])).await;
+        assert!(matches!(seen[0], Command::Prompt { at: 3, .. }));
+        assert_eq!(log, "error: connection failed.\n");
+        let (_, _, log, _) = play(failed(vec![step(StepKind::Model, 1)])).await;
+        assert!(
+            log.contains("rewind run --session s \"go on\"") && log.contains("nothing was applied"),
+            "{log}"
+        );
+
+        let answers = vec![
+            vec![started(1, 0), step(StepKind::Model, 0), ended(1, DONE)],
+            vec![planned(false)],
+        ];
+        let (_, _, log, _) = play(Script {
+            answers,
+            ..Script::default()
+        })
+        .await;
+        assert_eq!(log, "no files changed\n");
     }
 
     #[test]

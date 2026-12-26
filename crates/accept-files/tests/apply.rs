@@ -66,7 +66,7 @@ async fn apply_and_unapply_every_kind_of_change() {
     let l = lab
         .step(
             &[],
-            "echo 3 >> edit; chmod 755 run.sh; rm gone; rm -r dir; echo now-a-file > dir; rm file; mkdir file; \
+            "echo 3 >> edit; chmod 755 run.sh; rm gone; rm -r dir; rmdir empty; mkdir -p hollow/er; echo now-a-file > dir; rm file; mkdir file; \
              echo in > file/in; rm -r tree; ln -sfn run.sh link; mkdir -p new/deep; echo n > new/deep/n; \
              ln -s ../edit new/up",
         )
@@ -78,11 +78,7 @@ async fn apply_and_unapply_every_kind_of_change() {
         "{plan:?}"
     );
     let id = lab.f().apply(l).await.unwrap();
-    assert_tree(&no_dirs(want), &no_dirs(disk(&lab.project)), "applied");
-    assert!(
-        !lab.project.join("tree").exists(),
-        "a deleted folder stays behind empty"
-    );
+    assert_tree(&want, &disk(&lab.project), "applied");
     let now = fs::metadata(lab.project.join("same")).unwrap();
     assert_eq!(
         (same.ino(), same.mtime_nsec()),
@@ -503,6 +499,18 @@ async fn killed_while_applying() {
         if disk(&lab.project) == before {
             continue;
         }
+        // Nor may another session build on the mix.
+        let other = open(&lab.project, &lab.outside.join("other")).unwrap();
+        other.begin(1, &[]).await.unwrap();
+        other.write(1, "theirs", b"x").await.unwrap();
+        other.commit(1).await.unwrap();
+        for refused in [
+            other.plan_apply(1).await.map(|_| ()),
+            other.apply(1).await.map(|_| ()),
+        ] {
+            let e = refused.expect_err("went on top of half an apply");
+            assert!(format!("{e:#}").contains("cut off"), "{e:#}");
+        }
         let again = lab.f().apply(l).await;
         if again.is_ok() {
             assert!(
@@ -522,6 +530,7 @@ async fn killed_while_applying() {
             &disk(&lab.project),
             "after taking back a half apply",
         );
+        other.apply(1).await.unwrap();
         println!(
             "round {round}: {changed} of 400 written; apply again refused ({}), unapply works",
             again.unwrap_err()

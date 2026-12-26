@@ -27,13 +27,7 @@ impl Index {
             if let Ok(common) = fs::read_to_string(dir.join("commondir")) {
                 settings += &config(&dir.join(common.trim_end()));
             }
-            let settings = settings.to_lowercase().replace([' ', '\t'], "");
-            let hash = if settings.contains("objectformat=sha256") {
-                32
-            } else {
-                20
-            };
-            parse(&fs::read(path).ok()?, hash)
+            parse(&fs::read(path).ok()?, hash_len(&settings))
         };
         read().unwrap_or_default()
     }
@@ -62,14 +56,32 @@ fn git_dir(project: &Path) -> Option<PathBuf> {
     Some(dot)
 }
 
-/// See gitformat-index(5).
+/// The length of an id in a repository with this config.
+pub fn hash_len(config: &str) -> usize {
+    let settings = config.to_lowercase().replace([' ', '\t'], "");
+    match settings.contains("objectformat=sha256") {
+        true => 32,
+        false => 20,
+    }
+}
+
 fn parse(data: &[u8], hash: usize) -> Option<Index> {
+    let mut out = vec![];
+    each(data, hash, &mut |path, _| out.push(path.to_vec()))?;
+    // Git sorts them the same way, but a file in a conflict is there up to three times.
+    out.sort();
+    Some(Index(out))
+}
+
+/// Calls `f` with the path of each entry and with what stands before the path. Gives back where the entries end. See
+/// gitformat-index(5).
+pub fn each(data: &[u8], hash: usize, f: &mut dyn FnMut(&[u8], &[u8])) -> Option<usize> {
     let word = |at: usize| Some(u32::from_be_bytes(data.get(at..at + 4)?.try_into().ok()?));
     let version = word(4)?;
     if data.get(..4)? != b"DIRC" || !(2..=4).contains(&version) {
         return None;
     }
-    let (mut at, mut out, mut last) = (12, vec![], Vec::<u8>::new());
+    let (mut at, mut last) = (12, Vec::<u8>::new());
     for _ in 0..word(8)? {
         let start = at;
         at += 40 + hash;
@@ -79,6 +91,7 @@ fn parse(data: &[u8], hash: usize) -> Option<Index> {
         } else {
             2
         };
+        let entry = data.get(start..at)?;
         let mut path = vec![];
         if version == 4 {
             let mut byte = *data.get(at)?;
@@ -101,9 +114,7 @@ fn parse(data: &[u8], hash: usize) -> Option<Index> {
         if version == 4 {
             last.clone_from(&path);
         }
-        out.push(path);
+        f(&path, entry);
     }
-    // Git sorts them the same way, but a file in a conflict is there up to three times.
-    out.sort();
-    Some(Index(out))
+    Some(at)
 }

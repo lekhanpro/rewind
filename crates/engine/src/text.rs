@@ -26,6 +26,19 @@ pub fn cut_middle(s: String, max: usize) -> String {
     format!("{a}\n[... {gone} bytes cut ...]\n{b}")
 }
 
+/// 150000 as "150,000".
+pub fn thousands(n: usize) -> String {
+    let n = n.to_string();
+    let mut out = String::new();
+    for (i, c) in n.chars().enumerate() {
+        if i > 0 && (n.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// One line without control characters, at most `max` characters.
 pub fn one_line(s: &str, max: usize) -> String {
     let flat = s
@@ -64,7 +77,7 @@ pub fn last_lines(s: &str, max: usize) -> String {
 }
 
 /// Without the escape sequences for colours and the cursor.
-fn plain(s: &str) -> String {
+pub fn plain(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars().peekable();
     while let Some(c) = chars.next() {

@@ -7,3 +7,20 @@ rust-version.workspace = true
 
 [dependencies]
 rw-core.workspace = true
+rw-llm.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
+# The same that rustls already brings for reqwest. Hashes, random numbers, and the signature of an ID token.
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys", "alloc"] }
+base64 = "0.22"
+futures.workspace = true
+reqwest.workspace = true
+rustix.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+# To show the public half of the key that the fake server signs with.
+aws-lc-rs = { version = "1", default-features = false, features = ["ring-io"] }
+tempfile.workspace = true

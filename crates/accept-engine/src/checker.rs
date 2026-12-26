@@ -24,6 +24,15 @@ pub fn check_conversation(messages: &[Message], request: bool) -> Result<(), Str
                     "message {i} comes before the results of {waiting:?}"
                 ));
             }
+            Message::Files { files } => {
+                let after = i.checked_sub(1).and_then(|i| messages.get(i));
+                if !matches!(after, Some(Message::User { .. } | Message::Tool { .. })) {
+                    return Err(format!("the files of message {i} belong to nothing"));
+                }
+                if files.is_empty() {
+                    return Err(format!("message {i} has no files"));
+                }
+            }
             Message::User { text } => {
                 if request && text.trim().is_empty() {
                     return Err(format!("message {i} is an empty user message"));
@@ -56,7 +65,7 @@ pub fn check_conversation(messages: &[Message], request: bool) -> Result<(), Str
     if request
         && !matches!(
             messages.last(),
-            Some(Message::User { .. } | Message::Tool { .. })
+            Some(Message::User { .. } | Message::Tool { .. } | Message::Files { .. })
         )
     {
         return Err("does not end with the user or a tool result".into());
@@ -77,6 +86,10 @@ pub struct Run {
     /// Live tool calls, and their results once ended.
     calls: BTreeMap<String, Option<(bool, String)>>,
     explained: bool,
+    /// The user's own command, a summary on request or a search, where no model takes turns.
+    pub solo: bool,
+    /// Said into it and not in the tree yet.
+    steered: VecDeque<String>,
 }
 
 pub fn is_final(s: RunState) -> bool {
@@ -109,6 +122,15 @@ pub struct Checker {
     resumed: HashSet<RunId>,
     /// Errors that belong to no run, and answers to Diff, PlanApply, Apply and Unapply.
     pub replies: usize,
+    /// Steps where the user sent a command that starts a run without a prompt.
+    solos: Vec<StepId>,
+    /// Steps that the user wants carried on without another word.
+    blanks: Vec<StepId>,
+    /// Checks that were reported, and searches that came to an end.
+    pub checked: Vec<(StepId, String, bool)>,
+    pub bisects: Vec<Option<StepId>>,
+    /// Messages that wait for a run to end.
+    pub queued: Vec<(RunId, String)>,
     pub errors: Vec<(Option<RunId>, String)>,
     log: VecDeque<String>,
     pub events: usize,
@@ -136,9 +158,33 @@ impl Checker {
             prompts: BTreeMap::new(),
             resumed: HashSet::new(),
             replies: 0,
+            solos: vec![],
+            blanks: vec![],
+            checked: vec![],
+            bisects: vec![],
+            queued: vec![],
             errors: vec![],
             log: VecDeque::new(),
             events: 0,
+        }
+    }
+
+    /// Told of every command before it is sent.
+    pub fn sending(&mut self, c: &Command) {
+        self.note(format!("-> {c:?}"));
+        match c {
+            Command::Shell { at, .. } | Command::Compact { at } | Command::Bisect { at, .. } => {
+                self.solos.push(*at)
+            }
+            Command::Action { at, name, .. } if ["compact", "bisect"].contains(&name.as_str()) => {
+                self.solos.push(*at)
+            }
+            _ => {}
+        }
+        if let Command::Prompt { at, text } = c
+            && text.trim().is_empty()
+        {
+            self.blanks.push(*at);
         }
     }
 
@@ -209,9 +255,21 @@ impl Checker {
                 );
                 // An empty prompt starts a run on a step that still waits for the model, without a new user step.
                 let last = self.tree.get(*from).and_then(|s| s.messages.last());
+                let fresh = self.prompts.get(from) == Some(&false);
+                let solo = self.solos.iter().position(|s| s == from && !fresh);
+                // When both kinds were sent for one step, nobody can tell which this is.
+                if let Some(i) = solo.filter(|_| !self.blanks.contains(from)) {
+                    self.solos.remove(i);
+                }
                 check!(
                     self,
-                    matches!(last, Some(Message::User { .. } | Message::Tool { .. })),
+                    solo.is_some()
+                        || matches!(
+                            last,
+                            Some(
+                                Message::User { .. } | Message::Tool { .. } | Message::Files { .. }
+                            )
+                        ),
                     "run {run} starts from step {from}, which needs no reply: {last:?}"
                 );
                 if let Some(started) = self.prompts.get_mut(from) {
@@ -242,6 +300,8 @@ impl Checker {
                     text: String::new(),
                     calls: BTreeMap::new(),
                     explained: false,
+                    solo: solo.is_some(),
+                    steered: VecDeque::new(),
                 };
                 self.runs.insert(*run, new);
             }
@@ -255,7 +315,7 @@ impl Checker {
                         let last = self.tree.get(r.last);
                         check!(
                             self,
-                            last.is_some_and(|s| s.kind == StepKind::Model),
+                            r.solo || last.is_some_and(|s| s.kind == StepKind::Model),
                             "run {run} is done without a reply"
                         );
                         check!(
@@ -320,6 +380,34 @@ impl Checker {
                 );
             }
             // The prompt's step comes first and its run then starts on top of it. A race shares one such step.
+            Event::StepAdded { step }
+                if step.kind == StepKind::User && self.runs.contains_key(&step.run) =>
+            {
+                let r = self.live(step.run, "StepAdded");
+                let (last, solo) = (r.last, r.solo && step.layer.is_some());
+                let said = if solo { None } else { r.steered.pop_front() };
+                r.last = step.id;
+                check!(
+                    self,
+                    step.parent == Some(last),
+                    "step {} should follow step {last} of its run",
+                    step.id
+                );
+                check!(
+                    self,
+                    solo || matches!(&step.messages[0], Message::User { text } if Some(text) == said.as_ref()),
+                    "step {} should be {said:?}, which was said into its run",
+                    step.id
+                );
+                check!(
+                    self,
+                    solo == step.layer.is_some(),
+                    "step {} of the user has layer {:?}",
+                    step.id,
+                    step.layer
+                );
+                self.step(step);
+            }
             Event::StepAdded { step } if step.kind == StepKind::User => {
                 check!(
                     self,
@@ -347,9 +435,11 @@ impl Checker {
                 );
                 self.step(step);
                 if let Some(Message::Assistant { text, calls, .. }) = step.messages.first() {
+                    // Blank text of a reply that came to nothing may stand before the one that took its place.
                     check!(
                         self,
-                        *text == r.text,
+                        *text == r.text
+                            || (r.text.ends_with(text.as_str()) && text.trim() == r.text.trim()),
                         "step {} says {text:?} but the live text was {:?}",
                         step.id,
                         r.text
@@ -452,6 +542,52 @@ impl Checker {
                     None => self.replies += 1,
                 }
             }
+            Event::Queued { run, text, steered } => {
+                if *steered {
+                    self.live(*run, "Queued").steered.push_back(text.clone());
+                } else {
+                    self.live(*run, "Queued");
+                    self.queued.push((*run, text.clone()));
+                }
+            }
+            Event::Waiting { run, reason, .. } => {
+                self.live(*run, "Waiting");
+                check!(self, !reason.is_empty(), "run {run} waits without a reason");
+            }
+            Event::Checked {
+                step,
+                command,
+                passed,
+                note,
+            } => {
+                self.replies += 1;
+                check!(
+                    self,
+                    self.tree.get(*step).is_some(),
+                    "a check of unknown step {step}"
+                );
+                check!(
+                    self,
+                    *passed || !note.is_empty(),
+                    "a check failed without saying why"
+                );
+                self.checked.push((*step, command.clone(), *passed));
+            }
+            Event::BisectEnded { from, step, note } => {
+                let path = self.tree.path(*from);
+                check!(
+                    self,
+                    step.is_none_or(|s| path.contains(&s)),
+                    "{step:?} is not on the way to {from}"
+                );
+                check!(self, !note.is_empty(), "a search ended without a word");
+                self.bisects.push(*step);
+            }
+            Event::ModelChanged { .. } | Event::Notice { .. } => self.replies += 1,
+            Event::Actions { list } => {
+                let names: HashSet<_> = list.iter().map(|a| &a.name).collect();
+                check!(self, names.len() == list.len(), "an action is listed twice");
+            }
             // Later parts of the contract, which this suite does not send commands for.
             _ => {}
         }
@@ -491,7 +627,10 @@ impl Checker {
         );
         match (s.kind, &s.messages[..]) {
             (StepKind::Root, [])
-            | (StepKind::User, [Message::User { .. }])
+            | (
+                StepKind::User,
+                [Message::User { .. }] | [Message::User { .. }, Message::Files { .. }],
+            )
             | (StepKind::Model, [Message::Assistant { .. }, ..]) => {}
             (kind, m) => self.fail(&format!("step {id} is {kind:?} but holds {m:?}")),
         }
@@ -503,7 +642,7 @@ impl Checker {
         }
         check!(
             self,
-            s.kind == StepKind::Model || (s.layer.is_none() && s.changes.is_empty()),
+            s.kind != StepKind::Root || (s.layer.is_none() && s.changes.is_empty()),
             "step {id} is {:?} but has files",
             s.kind
         );
@@ -531,7 +670,17 @@ impl Checker {
             },
             None => self.files.base(),
         };
-        let possible = outcomes(&before, &s.messages);
+        let possible = match (&s.messages[..], s.layer) {
+            // The user's own command. How far it got is up to the user.
+            ([Message::User { text }], Some(_)) => {
+                let line = text.split_once("\n$ ").and_then(|t| t.1.split_once("\n\n"));
+                let Some((line, _)) = line else {
+                    self.fail(&format!("step {id} does not show its command: {text:?}"))
+                };
+                shell::states(&before, line)
+            }
+            _ => outcomes(&before, &s.messages),
+        };
         check!(
             self,
             possible.contains(&actual),

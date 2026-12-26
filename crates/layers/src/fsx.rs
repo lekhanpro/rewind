@@ -4,18 +4,19 @@ use crate::view::{Node, Src, stat, too_deep};
 use anyhow::{Context, Result, ensure};
 use rustix::{
     fs::{
-        AtFlags, CWD, Dir, FileType, Mode, OFlags, ResolveFlags, chmodat, fchmod, mknodat, openat,
-        openat2, readlinkat, renameat, unlinkat,
+        AtFlags, CWD, Dir, FileType, Mode, OFlags, ResolveFlags, Timespec, Timestamps, UTIME_OMIT,
+        chmodat, fchmod, mknodat, openat, openat2, readlinkat, renameat, unlinkat, utimensat,
     },
     io::Errno,
+    path::Arg,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     ffi::{CStr, OsStr, OsString},
     fs::{self, File, Permissions},
-    io::Read,
+    io::{Read, Write},
     os::{
-        fd::OwnedFd,
+        fd::{AsFd, OwnedFd},
         unix::{
             ffi::{OsStrExt, OsStringExt},
             fs::{MetadataExt, PermissionsExt, symlink},
@@ -42,6 +43,14 @@ pub enum Print {
 impl Print {
     pub fn matches(&self, other: &Print) -> bool {
         *self != Print::Unknown && self == other
+    }
+
+    /// Whether both are files that differ in their modes at most.
+    pub fn same_content(&self, other: &Print) -> bool {
+        match (self, other) {
+            (Print::File { hash: a, .. }, Print::File { hash: b, .. }) => a == b,
+            _ => false,
+        }
     }
 }
 
@@ -153,14 +162,66 @@ fn same_bytes(a: &Path, b: &Path) -> Result<bool> {
     }
 }
 
-/// Copy a plain file or a symlink.
+/// Copy a plain file or a symlink, with its modification time. Build tools go by that. A program that runs may put
+/// something else in its place at any moment, so everything comes from one descriptor and no link is followed.
 pub fn copy(from: &Path, to: &Path) -> Result<()> {
-    if from.symlink_metadata()?.is_symlink() {
-        symlink(from.read_link()?, to)?;
-    } else {
-        fs::copy(from, to)?;
-    }
+    let time = match open_leaf(from)? {
+        Leaf::Link(target, meta) => {
+            symlink(target, to)?;
+            meta
+        }
+        Leaf::File(file) => copy_from(file, to)?,
+    };
+    let _ = set_time(CWD, to, (time.mtime(), time.mtime_nsec()));
     Ok(())
+}
+
+/// The content and the mode of a plain file.
+pub fn copy_file(from: &Path, to: &Path) -> Result<()> {
+    copy_from(open(from)?, to).map(drop)
+}
+
+enum Leaf {
+    Link(PathBuf, fs::Metadata),
+    File(File),
+}
+
+fn open_leaf(path: &Path) -> Result<Leaf> {
+    // Says what is there without opening it, which could do something on a device and wait for ever on a pipe.
+    let there = File::from(beneath(path, OFlags::PATH)?);
+    let meta = there.metadata()?;
+    if meta.is_symlink() {
+        let target = readlinkat(&there, "", vec![])?;
+        return Ok(Leaf::Link(
+            OsString::from_vec(target.into_bytes()).into(),
+            meta,
+        ));
+    }
+    open(path).map(Leaf::File)
+}
+
+fn copy_from(from: File, to: &Path) -> Result<fs::Metadata> {
+    let meta = from.metadata()?;
+    let mut out = File::create(to)?;
+    // No more than there was at the start: somebody could add to it as fast as we read.
+    std::io::copy(&mut from.take(meta.len()), &mut out)?;
+    out.set_permissions(Permissions::from_mode(meta.mode() & 0o7777))?;
+    Ok(meta)
+}
+
+/// Set the modification time, in seconds and nanoseconds, of a file or of a link itself.
+pub fn set_time(dir: impl AsFd, name: impl Arg, (tv_sec, nsec): (i64, i64)) -> Result<()> {
+    let times = Timestamps {
+        last_access: Timespec {
+            tv_sec: 0,
+            tv_nsec: UTIME_OMIT,
+        },
+        last_modification: Timespec {
+            tv_sec,
+            tv_nsec: nsec as _,
+        },
+    };
+    Ok(utimensat(dir, name, &times, AtFlags::SYMLINK_NOFOLLOW)?)
 }
 
 pub fn whiteout(path: &Path) -> Result<()> {
@@ -274,9 +335,15 @@ fn readable(root: &Path, rel: &Path) -> Result<()> {
     Ok(())
 }
 
+/// All of it or nothing, also when the power fails.
 pub fn save<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     let temp = path.with_extension("tmp");
-    fs::write(&temp, serde_json::to_vec(value)?)
+    let write = |data: &[u8]| -> std::io::Result<()> {
+        let mut file = File::create(&temp)?;
+        file.write_all(data)?;
+        file.sync_data()
+    };
+    write(&serde_json::to_vec(value)?)
         .with_context(|| format!("cannot write {}", temp.display()))?;
     fs::rename(&temp, path)?;
     Ok(())

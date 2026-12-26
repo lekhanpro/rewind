@@ -1,0 +1,25 @@
+# Changelog
+
+Notable changes for people who use Rewind. Versions follow [Semantic Versioning](https://semver.org); before 1.0 a new minor version may change settings and commands.
+
+## Unreleased
+
+The first version.
+
+- A home screen with eleven living pictures that answer the mouse, in pixels where the terminal can show them and in characters elsewhere. `/theme` tries and keeps them, dark, light or as the terminal, filling the window or in a frame.
+- Sessions as a tree of steps, each with the conversation and every file as it was. Going back, branching, and copying a result into the project only after a review.
+- Commits, new branches and tags of the agent can come along when you apply, with a page that lists them, and `/unapply` takes them back.
+- A sandbox for all commands, without network unless you agree.
+- The agent can keep programs running, such as a development server, while it works. They see its changes, each lane of a race has its own, and `/jobs` lists them, opens them in your browser and stops them.
+- Races of several attempts with a check that decides, automatic checks, and bisect.
+- Anthropic, OpenAI, OpenRouter, DeepSeek, Google Gemini, Groq, Ollama, and any server with one of their formats.
+- `/connect`, `/model` and `rewind connect`: sign in with ChatGPT or OpenRouter, add keys for 18 providers, and use models on this machine, with what each costs and does with your content.
+- Skills, commands, subagents, hooks and instructions, also those for Claude Code, Codex and OpenCode. MCP servers.
+- Plugins and marketplaces, and MCP servers from the official registry or from the settings of other agents. Each shows what it would run before you agree.
+- Workflows: scripts that direct many agents, in the format of Claude Code's, with a plan beforehand and a way to go on after a stop. `review`, `migrate` and `research` come with it.
+- The crew, `alt+c`: every agent at work with its time, tokens and conversation, to steer, stop or start over.
+- Guests: Claude Code, Codex, Antigravity, OpenCode and Qoder can do the work in the sandbox, as their own programs. Not tried with the real programs yet.
+- Keys of your own, a bell and desktop message that `notify` controls, the time beside each prompt, and ignored files with `@`.
+- `rewind setup`, `rewind keys`, `rewind doctor`, completions for shells and a manual page.
+- `rewind run` for scripts, with JSON events and exit codes. It can go on in an earlier session.
+- A session remembers its model, can be looked at without any, and stays with its project when the folder is moved.

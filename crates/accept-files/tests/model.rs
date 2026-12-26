@@ -1,7 +1,7 @@
 //! Random operations over a tree of layers, checked against a plain in-memory model.
 
 use rw_accept_files::*;
-use rw_core::{Change, ChangeKind, Files, LayerId};
+use rw_core::{ApplyPlan, Change, ChangeKind, Files, LayerId};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 const FILES: &[&str] = &[
@@ -429,6 +429,36 @@ fn lines(n: Option<&Node>) -> Option<i64> {
     }
 }
 
+/// What is on disk after an apply, folders only. They must be those of the step, together with those that still hold
+/// something that was left out. Other permissions are fine as long as it is said.
+fn check_folders(what: &str, want: &Tree, got: &Tree, plan: &ApplyPlan) -> Vec<String> {
+    let mut bad = vec![];
+    let kept = |d: &str| got.keys().any(|p| under(p, d) && ignored(p));
+    let mine = |p: &str| p != "build" && !ignored(p) && !p.starts_with(".git");
+    for (p, n) in got.iter().filter(|(p, _)| mine(p)) {
+        let Node::Dir { mode } = n else { continue };
+        match want.get(p) {
+            Some(Node::Dir { mode: m }) if m == mode => {}
+            Some(Node::Dir { mode: m }) => {
+                let said = |(s, why): &(std::path::PathBuf, String)| {
+                    s.to_str() == Some(p) && why.contains(&format!("{m:o} for the agent"))
+                };
+                if !plan.skipped.iter().any(said) {
+                    bad.push(format!("{what}: {p:?} has {mode:o}, not {m:o}, unsaid"));
+                }
+            }
+            _ if kept(p) => {}
+            _ => bad.push(format!("{what}: folder {p:?} should be gone")),
+        }
+    }
+    for (p, n) in want.iter().filter(|(p, _)| mine(p)) {
+        if matches!(n, Node::Dir { .. }) && !matches!(got.get(p), Some(Node::Dir { .. })) {
+            bad.push(format!("{what}: folder {p:?} is missing"));
+        }
+    }
+    bad
+}
+
 fn check_changes(what: &str, old: &Tree, new: &Tree, got: &[Change]) -> Vec<String> {
     let mut bad = vec![];
     let mut want = differing(old, new);
@@ -567,7 +597,7 @@ struct Open {
 /// With `stay`, applies are left in the real folder for a while. No step may look any different for it.
 async fn run(seed: u64, layers: usize, stay: bool) {
     let mut r = Rng(seed);
-    let mut lab = Lab::new(&[
+    let mut lab = Lab::quick(&[
         (".gitignore", "*.log\n/build/\n"),
         (".git/HEAD", "ref: refs/heads/main\n"),
         ("a.txt", "line 0 0\nline 1 1\nline 2 2\n"),
@@ -795,16 +825,31 @@ async fn run(seed: u64, layers: usize, stay: bool) {
                         Some(n) => want.insert(p, n.clone()),
                         None => want.remove(&p),
                     };
-                } else if p != "build" && !ignored(&p) && !p.starts_with(".git/") && p != ".git" {
+                } else if p != "build"
+                    && !ignored(&p)
+                    && !p.starts_with(".git/")
+                    && p != ".git"
+                    && !matches!(all.get(&p), Some(Node::Dir { .. }))
+                {
                     bad.push(format!("{what}: {p:?} skipped: {:?}", plan.skipped));
                 }
             }
-            bad.extend(check_changes(
-                &format!("{what} plan"),
-                &real,
-                &want,
-                &plan.changes,
-            ));
+            // Empty folders end in a slash.
+            let (folders, files): (Vec<Change>, Vec<Change>) = plan
+                .changes
+                .iter()
+                .cloned()
+                .partition(|c| c.path.to_string_lossy().ends_with('/'));
+            bad.extend(check_changes(&format!("{what} plan"), &real, &want, &files));
+            for c in folders {
+                let p = c.path.to_string_lossy().trim_end_matches('/').to_string();
+                let is = |t: &Tree| matches!(t.get(&p), Some(Node::Dir { .. }));
+                if (is(&real), is(&want))
+                    != (c.kind == ChangeKind::Deleted, c.kind == ChangeKind::Added)
+                {
+                    bad.push(format!("{what}: {c:?} does not say what happens"));
+                }
+            }
             let id = match lab.f().apply(l).await {
                 Ok(id) => id,
                 Err(e) => {
@@ -825,6 +870,7 @@ async fn run(seed: u64, layers: usize, stay: bool) {
                     .map(|(p, n)| (p.clone(), n.clone())),
             );
             let mut got = disk(&lab.project);
+            bad.extend(check_folders(&what, &all, &got, &plan));
             got.retain(|_, n| !matches!(n, Node::Dir { .. }));
             bad.extend(
                 tree_diff(&want, &got)

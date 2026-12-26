@@ -3,7 +3,7 @@
 use crate::{
     fsx::{self, Print, print},
     original::Original,
-    view::{Node, View},
+    view::{Node, Src, View, stat},
 };
 use anyhow::{Context, Result, bail, ensure};
 use rustix::{
@@ -14,9 +14,10 @@ use rustix::{
     io::Errno,
     path::Arg,
 };
-use rw_core::ApplyPlan;
+use rw_core::{ApplyPlan, LayerId};
 use serde::{Deserialize, Serialize};
 use std::{
+    cell::RefCell,
     collections::BTreeMap,
     ffi::OsStr,
     fs::{self, File, Metadata},
@@ -39,6 +40,13 @@ impl Side {
             source: node.leaf_ref().map(|s| s.path.clone()),
         }
     }
+    /// Where it is copied from, as a file in a view.
+    pub fn src(&self) -> Result<Option<Src>> {
+        let Some(path) = self.source.clone() else {
+            return Ok(None);
+        };
+        Ok(stat(&path)?.map(|meta| Src { path, meta }))
+    }
     fn is_file(&self) -> bool {
         matches!(self.print, Print::File { .. } | Print::Link(_))
     }
@@ -49,6 +57,27 @@ pub struct Entry {
     pub path: PathBuf,
     pub before: Side,
     pub after: Side,
+    /// The agent's version, where edits of the user were added to it for `after`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<Print>,
+    /// Edits of the user are in it, by now or before.
+    #[serde(default)]
+    pub mixed: bool,
+    /// What the agent alone made of the file, where that can be told.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alone: Option<Print>,
+}
+
+/// What an apply put at a path.
+pub struct Applied {
+    /// Which one it was. Later ones have higher numbers.
+    pub id: u32,
+    /// The layer it was made from.
+    pub layer: LayerId,
+    /// The part the agent knows of: edits of the user that were merged into it are still theirs.
+    pub print: Print,
+    /// The same for a step that does not stand on that layer. None when nobody can tell what in it is the user's.
+    pub alone: Option<Print>,
 }
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -71,6 +100,8 @@ impl State {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Manifest {
     pub state: State,
+    #[serde(default)]
+    pub layer: LayerId,
     pub entries: Vec<Entry>,
     /// Folders to create, and folders that go once empty, with their modes.
     pub make: BTreeMap<PathBuf, u32>,
@@ -79,10 +110,13 @@ pub struct Manifest {
 
 #[derive(Default)]
 pub struct Planned {
+    pub layer: LayerId,
     pub plan: ApplyPlan,
     /// The paths in `plan.skipped` byte for byte. JSON can only take those that are valid UTF-8.
     pub skipped: Vec<PathBuf>,
     pub entries: Vec<Entry>,
+    /// Empty folders to make, where true, or to remove.
+    pub folders: Vec<(PathBuf, bool)>,
 }
 
 #[derive(Clone, Copy)]
@@ -96,7 +130,7 @@ pub struct Backups {
 }
 
 impl Backups {
-    fn ids(&self) -> Result<Vec<u32>> {
+    pub fn ids(&self) -> Result<Vec<u32>> {
         let mut ids: Vec<u32> = fs::read_dir(&self.dir)?
             .filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok())
             .collect();
@@ -108,8 +142,13 @@ impl Backups {
         self.dir.join(id.to_string()).join("manifest.json")
     }
 
+    /// The number of the last one, or 0.
+    pub fn last(&self) -> Result<u32> {
+        Ok(self.ids()?.last().copied().unwrap_or(0))
+    }
+
     /// What we last put at each path and did not take back.
-    pub fn applied(&self) -> Result<BTreeMap<PathBuf, Print>> {
+    pub fn applied(&self) -> Result<BTreeMap<PathBuf, Applied>> {
         let mut out = BTreeMap::new();
         for id in self.ids()? {
             let path = self.manifest(id);
@@ -118,10 +157,34 @@ impl Backups {
             }
             let m: Manifest = fsx::load(&path)?;
             if m.state == State::Applied {
+                let layer = m.layer;
+                let made = |(path, print): (PathBuf, Print)| {
+                    let alone = Some(print.clone());
+                    let applied = Applied {
+                        id,
+                        layer,
+                        print,
+                        alone,
+                    };
+                    (path, applied)
+                };
                 // Folders we made or removed are not the user's doing either. One that is a file now is in `entries`.
-                out.extend(m.gone.into_keys().map(|p| (p, Print::Missing)));
-                out.extend(m.make.into_keys().map(|p| (p, Print::Dir)));
-                out.extend(m.entries.into_iter().map(|e| (e.path, e.after.print)));
+                out.extend(m.gone.into_keys().map(|p| (p, Print::Missing)).map(made));
+                out.extend(m.make.into_keys().map(|p| (p, Print::Dir)).map(made));
+                out.extend(m.entries.into_iter().map(|e| {
+                    let print = e.agent.unwrap_or(e.after.print);
+                    let alone = match e.mixed {
+                        true => e.alone,
+                        false => Some(print.clone()),
+                    };
+                    let applied = Applied {
+                        id,
+                        layer,
+                        print,
+                        alone,
+                    };
+                    (e.path, applied)
+                }));
             }
         }
         Ok(out)
@@ -167,8 +230,10 @@ impl Backups {
         let dir = self.dir.join(id.to_string());
         fs::create_dir(&dir)?;
         let (make, gone) = folders(&planned, target, real)?;
+        let empty = planned.folders;
         let mut manifest = Manifest {
             state: State::Started,
+            layer: planned.layer,
             entries: planned.entries,
             make,
             gone,
@@ -184,6 +249,7 @@ impl Backups {
                 }
             }
             let touched = manifest.entries.iter().map(|e| &e.path);
+            let touched = touched.chain(empty.iter().map(|f| &f.0));
             for path in touched.chain(manifest.gone.keys()) {
                 added.extend(original.keep(path)?);
             }
@@ -291,6 +357,7 @@ impl Backups {
             way,
             root: Root(root),
             temp: format!(".rewind-{tag}-{id}"),
+            placed: RefCell::default(),
         })
     }
 
@@ -343,14 +410,16 @@ type Folders = BTreeMap<PathBuf, u32>;
 
 fn folders(planned: &Planned, target: &View, real: &View) -> Result<(Folders, Folders)> {
     let (mut make, mut gone) = (Folders::new(), Folders::new());
-    for e in &planned.entries {
-        for dir in e.path.ancestors() {
+    let files = planned.entries.iter();
+    let files = files.map(|e| (&e.path, e.after.print != Print::Missing));
+    for (path, comes) in files.chain(planned.folders.iter().map(|(p, new)| (p, *new))) {
+        for dir in path.ancestors() {
             if dir == Path::new("") {
                 continue;
             }
             let (now, then) = (real.node(dir)?, target.node(dir)?);
             match (now.dirs().first(), then.dirs().first()) {
-                (None, Some(d)) if e.after.print != Print::Missing => {
+                (None, Some(d)) if comes => {
                     make.insert(dir.into(), fs::metadata(d)?.mode() & 0o777);
                 }
                 (Some(d), None) if !gone.contains_key(dir) => {
@@ -361,6 +430,19 @@ fn folders(planned: &Planned, target: &View, real: &View) -> Result<(Folders, Fo
         }
     }
     Ok((make, gone))
+}
+
+/// Whether `real` and the folders below it hold nothing that would stay.
+pub fn hollow(real: &Path, rel: &Path, skipped: &[PathBuf]) -> Result<bool> {
+    for entry in fs::read_dir(real)? {
+        let entry = entry?;
+        let rel = rel.join(entry.file_name());
+        let goes = entry.file_type()?.is_dir() && rel.to_str().is_some() && !skipped.contains(&rel);
+        if !goes || !hollow(&entry.path(), &rel, skipped)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// `real` and all folders below it. Those that still hold something will simply stay.
@@ -376,6 +458,13 @@ fn empties(real: &Path, rel: &Path, skipped: &[PathBuf], out: &mut Folders) -> R
     Ok(())
 }
 
+/// Seconds and nanoseconds.
+type Time = (i64, i64);
+
+fn time(m: &Metadata) -> Time {
+    (m.mtime(), m.mtime_nsec())
+}
+
 /// Moves the project to one side of a manifest.
 struct Swap<'a> {
     manifest: &'a Manifest,
@@ -384,6 +473,8 @@ struct Swap<'a> {
     root: Root,
     /// Start of the names of temporary files.
     temp: String,
+    /// The files put in place: which entry, inode and time.
+    placed: RefCell<Vec<(usize, u64, Time)>>,
 }
 
 /// A file that still has to change.
@@ -435,15 +526,51 @@ impl Swap<'_> {
                     .with_context(|| format!("cannot write {}", e.path.display())),
             )?;
         }
+        self.settle_times();
         failed.map_or(Ok(()), Err)
+    }
+
+    /// A file with new content must look new, or a build tool would keep what it made of the old one. That goes for
+    /// taking back as well. But files that came together keep their order, so that nothing is made again from a
+    /// source that was written before its result. They all get the time of the last one, a nanosecond apart.
+    fn settle_times(&self) {
+        let placed = self.placed.borrow();
+        let Some(last) = placed.iter().map(|p| p.2).max() else {
+            return;
+        };
+        let source = |n: usize| {
+            let (_, to) = self.sides(&self.manifest.entries[n]);
+            Some(time(&to.source.as_ref()?.symlink_metadata().ok()?))
+        };
+        let mut order: Vec<_> = placed.iter().map(|p| (source(p.0), p)).collect();
+        order.sort_by_key(|o| std::cmp::Reverse(o.0));
+        let (mut back, mut newer) = (0, order[0].0);
+        for (written, (n, inode, put)) in order {
+            back += i64::from(written != newer);
+            newer = written;
+            let path = &self.manifest.entries[*n].path;
+            let now = self.real.node(path).ok().and_then(Node::leaf);
+            // Unless somebody saved it already.
+            if now.is_some_and(|s| s.meta.ino() == *inode && time(&s.meta) == *put)
+                && let Ok((dir, name)) = self.root.parent(path)
+            {
+                let nanos = last.0 * 1_000_000_000 + last.1 - back;
+                let at = (nanos / 1_000_000_000, nanos % 1_000_000_000);
+                let _ = fsx::set_time(dir, name, at);
+            }
+        }
+    }
+
+    fn sides<'e>(&self, e: &'e Entry) -> (&'e Side, &'e Side) {
+        match self.way {
+            Way::Forward => (&e.before, &e.after),
+            Way::Back => (&e.after, &e.before),
+        }
     }
 
     /// None when nothing is left to do. An error when somebody else changed the file since we planned.
     fn pending<'e>(&self, e: &'e Entry, repair: bool) -> Result<Option<Pending<'e>>> {
-        let (from, to) = match self.way {
-            Way::Forward => (&e.before, &e.after),
-            Way::Back => (&e.after, &e.before),
-        };
+        let (from, to) = self.sides(e);
         let node = self.real.node(&e.path)?;
         let now = print(&node);
         if now.matches(&to.print) {
@@ -507,15 +634,23 @@ impl Swap<'_> {
         let (new, old) = (self.name(n, "new"), self.name(n, "old"));
         let clear = |name: &str| unlinkat(&dir, name, AtFlags::empty());
         let _ = clear(&new);
-        let to = match self.way {
-            Way::Forward => &e.after,
-            Way::Back => &e.before,
-        };
+        let (_, to) = self.sides(e);
         let done = (|| -> Result<()> {
             write(&dir, &new, to)?;
             let Some(p) = self.pending(e, repair)? else {
                 return Ok(());
             };
+            match &p.now {
+                // Only the permissions change, which no build tool needs to know.
+                Some(now) if p.from.print.same_content(&to.print) => {
+                    fsx::set_time(&dir, new.as_str(), time(now))?;
+                }
+                _ => {
+                    let new = self.real.node(&e.path.with_file_name(&new))?;
+                    let new = new.leaf().context("the copy is gone")?.meta;
+                    self.placed.borrow_mut().push((n, new.ino(), time(&new)));
+                }
+            }
             rename(&dir, &new, &old, RenameFlags::empty())?;
             if p.now.is_none() {
                 let made = rename(&dir, &old, name, RenameFlags::NOREPLACE);

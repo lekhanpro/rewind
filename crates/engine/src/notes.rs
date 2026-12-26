@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use tokio::sync::OnceCell;
 
@@ -17,6 +18,8 @@ pub type Key = (StepId, StepId);
 pub struct Notes {
     all: Mutex<HashMap<Key, Entry>>,
     file: PathBuf,
+    /// The file ends in half a line, left by a crash.
+    torn: AtomicBool,
 }
 
 #[derive(Default)]
@@ -56,6 +59,7 @@ impl Notes {
         }
         Self {
             all: Mutex::new(all),
+            torn: AtomicBool::new(!text.is_empty() && !text.ends_with('\n')),
             file,
         }
     }
@@ -63,6 +67,11 @@ impl Notes {
     /// Where the summary is, or will be.
     pub fn cell(&self, key: Key) -> Arc<OnceCell<String>> {
         lock(&self.all).entry(key).or_default().text.clone()
+    }
+
+    /// The next one to ask for this summary writes it again.
+    pub fn forget(&self, key: Key) {
+        lock(&self.all).remove(&key);
     }
 
     /// The summary, if there is one. With `asked`, only if the user asked for it.
@@ -92,6 +101,9 @@ impl Notes {
             line.push(b'\n');
             let mut options = std::fs::File::options();
             let mut file = options.create(true).append(true).open(&self.file)?;
+            if self.torn.swap(false, Relaxed) {
+                file.write_all(b"\n")?;
+            }
             file.write_all(&line)
         };
         let _ = append();

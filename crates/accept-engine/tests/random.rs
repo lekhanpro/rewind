@@ -95,7 +95,8 @@ fn reply(seed: u64, s: &Seen) -> Vec<Act> {
     }
     match rng.below(100) {
         0..6 => return [acts, vec![Act::Fail("the stream broke")]].concat(),
-        6..10 => return [acts, vec![Act::Hang]].concat(),
+        6..8 => return [acts, vec![Act::Hang]].concat(),
+        8..10 => acts.insert(0, Act::Wait),
         10..13 => return vec![],
         13..18 => acts.push(Act::Truncated),
         18..20 => acts.push(Act::Opaque(json!({"sig": rng.below(99)}))),
@@ -113,8 +114,12 @@ fn reply(seed: u64, s: &Seen) -> Vec<Act> {
 struct Sent {
     prompts: usize,
     lanes: usize,
+    /// Runs without a prompt.
+    solos: usize,
     /// Commands that must be answered with a reply or an error that names no run.
     questions: usize,
+    /// Messages passed into a run, or to be sent when it ends.
+    handed: Vec<String>,
 }
 
 fn random_command(rng: &mut Rng, r: &Rig, sent: &mut Sent) -> Command {
@@ -137,7 +142,65 @@ fn random_command(rng: &mut Rng, r: &Rig, sent: &mut Sent) -> Command {
     };
     let ask = r.check.asks.last().map_or(rng.below(5) as u32, |a| a.id);
     let text = format!("do {}", rng.below(1 << 40));
-    match rng.below(100) {
+    match rng.below(125) {
+        100..108 => {
+            sent.handed.push(text.clone());
+            match rng.percent(50) {
+                true => Command::Steer { run, text },
+                false => Command::Queue { run, text },
+            }
+        }
+        108..112 => {
+            match valid {
+                true => sent.solos += 1,
+                false => sent.questions += 1,
+            }
+            Command::Shell {
+                at: step,
+                line: command(rng),
+            }
+        }
+        112..114 => {
+            match valid {
+                true => sent.solos += 1,
+                false => sent.questions += 1,
+            }
+            match rng.percent(50) {
+                true => Command::Compact { at: step },
+                false => Command::Bisect {
+                    at: step,
+                    line: "test -f b.txt".into(),
+                },
+            }
+        }
+        114..118 => Command::RetryNow { run },
+        118..120 => {
+            sent.questions += 1;
+            Command::Check {
+                step,
+                line: "test -f b.txt".into(),
+            }
+        }
+        120..122 => Command::AutoCheck {
+            line: rng.percent(50).then(|| "grep -q one a.txt".into()),
+        },
+        122..124 => {
+            sent.questions += 1;
+            Command::Action {
+                at: step,
+                name: rng
+                    .pick(&["cost", "permissions", "nothing-like-that"])
+                    .to_string(),
+                args: String::new(),
+            }
+        }
+        124 => {
+            sent.questions += 1;
+            Command::SetModel {
+                model: Some("other".into()),
+                effort: None,
+            }
+        }
         0..34 => {
             // Without words it carries on from a step that waits for the model, and is an error elsewhere.
             let blank = rng.percent(10);
@@ -221,10 +284,13 @@ async fn act(rng: &mut Rng, r: &mut Rig, moves: u64) {
         }
     }
     // Only the user can end a hanging model, and only an answer ends a question.
-    let started = runs + sent.prompts + sent.lanes;
+    let started = runs + sent.prompts + sent.lanes + sent.solos;
+    let mut handed = vec![];
     for round in 0.. {
         r.for_ms(20).await;
+        handed = sent.handed.iter().map(|t| arrived(&r.check, t)).collect();
         if r.check.idle()
+            && handed.iter().all(Option::is_some)
             && r.check.runs.len() >= started
             && r.check.replies - replies >= sent.questions
         {
@@ -232,10 +298,11 @@ async fn act(rng: &mut Rng, r: &mut Rig, moves: u64) {
         }
         if round > 1500 {
             r.check.fail(&format!(
-                "not idle: {} of {started} runs started, {} of {} answers",
+                "not idle: {} of {started} runs started, {} of {} answers, {handed:?} of {:?} arrived",
                 r.check.runs.len(),
                 r.check.replies - replies,
-                sent.questions
+                sent.questions,
+                sent.handed
             ));
         }
         for a in r.check.asks.clone() {
@@ -258,9 +325,30 @@ async fn act(rng: &mut Rng, r: &mut Rig, moves: u64) {
             }
         }
     }
-    if r.check.runs.len() != started {
-        r.check
-            .fail(&format!("{} runs instead of {started}", r.check.runs.len()));
+    let handed = handed.iter().flatten();
+    let own_runs = handed.filter(|own| **own).count();
+    let expected = started + own_runs;
+    if r.check.runs.len() != expected {
+        r.check.fail(&format!(
+            "{} runs instead of {expected}",
+            r.check.runs.len()
+        ));
+    }
+}
+
+/// Nothing the user typed is lost: it is in the conversation, or an error repeats it. None when it is nowhere yet, else
+/// whether it started a run of its own.
+fn arrived(check: &Checker, text: &str) -> Option<bool> {
+    let mut steps = check.tree.steps.iter();
+    let step =
+        steps.find(|s| matches!(s.messages.first(), Some(Message::User { text: t }) if t == text));
+    match step {
+        Some(s) => Some(check.runs.get(&s.run).is_some_and(|run| run.from == s.id)),
+        None => check
+            .errors
+            .iter()
+            .any(|e| e.1.contains(text))
+            .then_some(false),
     }
 }
 

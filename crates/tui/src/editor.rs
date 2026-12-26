@@ -1,44 +1,184 @@
-//! The prompt: a small multi-line editor with history.
+//! The composer: a small multi-line editor with history, folded pastes, undo and a little vim.
 
 use crate::clean::{char_width, clean};
+use std::collections::HashMap;
+
+/// Folded pastes are single characters from a private range, so the cursor and deletion treat them as one.
+const FOLD: u32 = 0xF0000;
+const FOLD_LINES: usize = 6;
+const FOLD_CHARS: usize = 1200;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Vim {
+    #[default]
+    Off,
+    Insert,
+    Normal,
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct Editor {
     text: String,
     /// Byte offset, always on a character boundary.
     at: usize,
+    pastes: Vec<String>,
     history: Vec<String>,
+    /// How prompts with folded pastes looked, by what they say in full.
+    folded: HashMap<String, (String, Vec<String>)>,
     browsing: Option<usize>,
     draft: String,
+    undo: Vec<(String, usize)>,
+    pub vim: Vim,
+    /// The first half of a vim command, such as the first d of dd.
+    pending: Option<char>,
+    yank: String,
 }
 
+/// One screen row: its characters, true where they stand for something folded.
+pub type Line = Vec<(char, bool)>;
+
 impl Editor {
-    pub fn text(&self) -> &str {
-        &self.text
+    /// With folded pastes in full.
+    pub fn text(&self) -> String {
+        let mut out = String::with_capacity(self.text.len());
+        for c in self.text.chars() {
+            match self.fold(c) {
+                Some(p) => out.push_str(p),
+                None => out.push(c),
+            }
+        }
+        out
+    }
+    fn fold(&self, c: char) -> Option<&str> {
+        let i = (c as u32).checked_sub(FOLD)? as usize;
+        self.pastes.get(i).map(String::as_str)
     }
     pub fn is_empty(&self) -> bool {
         self.text.is_empty()
     }
+    /// The text before the cursor, folds as they are.
+    pub fn before_cursor(&self) -> &str {
+        &self.text[..self.at]
+    }
+    pub fn raw(&self) -> &str {
+        &self.text
+    }
     pub fn set(&mut self, text: &str) {
-        self.text = clean(text);
+        self.remember();
+        self.text.clear();
+        self.at = 0;
+        if let Some((raw, pastes)) = self.folded.get(text).cloned() {
+            // As it was: words, a paste, words.
+            let new = self.pastes.len() as u32;
+            let there = |c: char| {
+                (c as u32)
+                    .checked_sub(FOLD)
+                    .filter(|i| (*i as usize) < pastes.len())
+            };
+            let moved = raw.chars().map(|c| {
+                there(c)
+                    .and_then(|i| char::from_u32(FOLD + new + i))
+                    .unwrap_or(c)
+            });
+            self.text = moved.collect();
+            self.pastes.extend(pastes);
+        } else {
+            self.put(text);
+        }
         self.at = self.text.len();
         self.browsing = None;
     }
-    pub fn insert(&mut self, text: &str) {
+    fn tidy(text: &str) -> String {
         let text = clean(&text.replace("\r\n", "\n").replace('\r', "\n"));
-        self.text.insert_str(self.at, &text);
-        self.at += text.len();
+        text.chars().filter(|c| (*c as u32) < FOLD).collect()
+    }
+    fn put(&mut self, text: &str) {
+        let text = Self::tidy(text);
+        if text.lines().count() > FOLD_LINES || text.len() > FOLD_CHARS {
+            let c = char::from_u32(FOLD + self.pastes.len() as u32).unwrap_or('?');
+            self.pastes.push(text);
+            self.text.insert(self.at, c);
+            self.at += c.len_utf8();
+        } else {
+            self.text.insert_str(self.at, &text);
+            self.at += text.len();
+        }
+    }
+    pub fn insert(&mut self, text: &str) {
+        // Typing is undone a word at a time.
+        if text.chars().count() != 1 || text == " " || self.undo.is_empty() {
+            self.remember();
+        }
+        self.put(text);
         self.browsing = None;
     }
-    /// Empties the prompt and remembers it.
+    /// Replace the last `n` bytes before the cursor, as completion does.
+    pub fn replace_before(&mut self, n: usize, text: &str) {
+        self.remember();
+        self.cut(self.at - n, self.at);
+        self.put(text);
+    }
+    /// Empties the composer and remembers what it held.
     pub fn take(&mut self) -> String {
-        let text = std::mem::take(&mut self.text);
+        let text = self.text();
+        if text != self.text {
+            self.folded.insert(
+                text.clone(),
+                (
+                    std::mem::take(&mut self.text),
+                    std::mem::take(&mut self.pastes),
+                ),
+            );
+        }
+        self.text.clear();
         self.at = 0;
         self.browsing = None;
-        if !text.trim().is_empty() && self.history.last() != Some(&text) {
-            self.history.push(text.clone());
+        self.pastes.clear();
+        self.undo.clear();
+        if self.vim == Vim::Normal {
+            self.vim = Vim::Insert;
         }
+        self.remember_prompt(&text);
         text
+    }
+    pub fn remember_prompt(&mut self, text: &str) {
+        if !text.trim().is_empty() && self.history.last().is_none_or(|l| l != text) {
+            self.history.push(text.to_string());
+        }
+    }
+    /// Prompts from before this session go in front of those of this one.
+    pub fn remember_older(&mut self, older: &[&String]) {
+        let mut all: Vec<String> = older
+            .iter()
+            .filter(|p| !p.trim().is_empty())
+            .map(|p| p.to_string())
+            .collect();
+        all.dedup();
+        if let Some(i) = &mut self.browsing {
+            *i += all.len();
+        }
+        all.append(&mut self.history);
+        self.history = all;
+    }
+    pub fn history(&self) -> &[String] {
+        &self.history
+    }
+
+    fn remember(&mut self) {
+        if self.undo.last().is_none_or(|u| u.0 != self.text) {
+            self.undo.push((self.text.clone(), self.at));
+            if self.undo.len() > 200 {
+                self.undo.remove(0);
+            }
+        }
+    }
+    pub fn undo(&mut self) {
+        while let Some((text, at)) = self.undo.pop() {
+            if text != self.text {
+                (self.text, self.at) = (text, at);
+                return;
+            }
+        }
     }
 
     fn before(&self, from: usize) -> usize {
@@ -46,7 +186,7 @@ impl Editor {
         while let Some(c) = self.text[..i].chars().next_back() {
             i -= c.len_utf8();
             // Step over combining marks together with their base.
-            if char_width(c) > 0 || c == '\n' {
+            if char_width(c) > 0 || c == '\n' || self.fold(c).is_some() {
                 break;
             }
         }
@@ -55,7 +195,7 @@ impl Editor {
     fn after(&self, from: usize) -> usize {
         let mut chars = self.text[from..].char_indices().skip(1);
         chars
-            .find(|(_, c)| char_width(*c) > 0 || *c == '\n')
+            .find(|(_, c)| char_width(*c) > 0 || *c == '\n' || self.fold(*c).is_some())
             .map_or(self.text.len(), |(i, _)| from + i)
     }
     fn word_before(&self) -> usize {
@@ -70,6 +210,13 @@ impl Editor {
             .find(char::is_whitespace)
             .map_or(self.text.len(), |i| self.at + lead + i)
     }
+    /// The start of the next word, as `w` moves.
+    fn word_next(&self) -> usize {
+        let rest = &self.text[self.at..];
+        let word = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        let gap = rest[word..].len() - rest[word..].trim_start().len();
+        self.at + word + gap
+    }
     fn line_start(&self) -> usize {
         self.text[..self.at].rfind('\n').map_or(0, |i| i + 1)
     }
@@ -83,11 +230,12 @@ impl Editor {
         self.at = self.before(self.at);
     }
     pub fn right(&mut self) {
-        self.at = if self.at < self.text.len() {
-            self.after(self.at)
-        } else {
-            self.at
-        };
+        if self.at < self.text.len() {
+            self.at = self.after(self.at);
+        }
+    }
+    pub fn at_end(&self) -> bool {
+        self.at == self.text.len()
     }
     pub fn word_left(&mut self) {
         self.at = self.word_before();
@@ -102,29 +250,41 @@ impl Editor {
         self.at = self.line_end();
     }
     fn cut(&mut self, from: usize, to: usize) {
-        self.text.replace_range(from..to, "");
+        if from < to {
+            self.yank = self.text[from..to].to_string();
+            self.text.replace_range(from..to, "");
+        }
         self.at = from;
         self.browsing = None;
     }
+    fn delete_range(&mut self, from: usize, to: usize) {
+        self.remember();
+        self.cut(from, to);
+    }
     pub fn backspace(&mut self) {
-        self.cut(self.before(self.at), self.at);
+        self.delete_range(self.before(self.at), self.at);
     }
     pub fn delete(&mut self) {
         if self.at < self.text.len() {
-            self.cut(self.at, self.after(self.at));
+            self.delete_range(self.at, self.after(self.at));
         }
     }
     pub fn delete_word_left(&mut self) {
-        self.cut(self.word_before(), self.at);
+        self.delete_range(self.word_before(), self.at);
     }
     pub fn delete_word_right(&mut self) {
-        self.cut(self.at, self.word_after());
+        self.delete_range(self.at, self.word_after());
     }
     pub fn delete_to_start(&mut self) {
-        self.cut(self.line_start(), self.at);
+        self.delete_range(self.line_start(), self.at);
     }
     pub fn delete_to_end(&mut self) {
-        self.cut(self.at, self.line_end());
+        self.delete_range(self.at, self.line_end());
+    }
+    pub fn paste_yank(&mut self) {
+        self.remember();
+        self.text.insert_str(self.at, &self.yank);
+        self.at += self.yank.len();
     }
 
     /// Up a line, or into history from the first one.
@@ -154,10 +314,14 @@ impl Editor {
             .map_or(b, |(i, _)| a + i);
     }
 
+    /// Going through what was said before, and nothing typed since.
+    pub fn browses(&self) -> bool {
+        self.browsing.is_some()
+    }
     pub fn older(&mut self) {
         let i = match self.browsing {
             None => {
-                self.draft = self.text.clone();
+                self.draft = self.text();
                 self.history.len()
             }
             Some(i) => i,
@@ -178,35 +342,151 @@ impl Editor {
         }
     }
 
-    /// The text broken into rows of at most `width` columns, and the cursor's column and row.
-    pub fn layout(&self, width: usize) -> (Vec<String>, (usize, usize)) {
+    /// A key in normal mode. False when it means nothing there.
+    pub fn vim_key(&mut self, c: char) -> bool {
+        if let Some(first) = self.pending.take() {
+            let from = self.at;
+            let to = match c {
+                'w' => self.word_next(),
+                'e' => self.word_after(),
+                'b' => self.word_before(),
+                '$' => self.line_end(),
+                '0' => self.line_start(),
+                c if c == first => {
+                    let (a, b) = (self.line_start(), self.line_end());
+                    if first == 'y' {
+                        self.yank = self.text[a..b].to_string();
+                    } else if first == 'd' {
+                        let b = if b < self.text.len() { b + 1 } else { b };
+                        self.delete_range(a, b);
+                    } else if first == 'c' {
+                        self.delete_range(a, b);
+                        self.vim = Vim::Insert;
+                    } else if first == 'g' {
+                        self.at = 0;
+                    }
+                    return true;
+                }
+                _ => return false,
+            };
+            let (a, b) = (from.min(to), from.max(to));
+            match first {
+                'd' => self.delete_range(a, b),
+                'c' => {
+                    self.delete_range(a, b);
+                    self.vim = Vim::Insert;
+                }
+                'y' => self.yank = self.text[a..b].to_string(),
+                _ => {}
+            }
+            return true;
+        }
+        match c {
+            'h' => self.left(),
+            'l' => self.right(),
+            'j' => self.down(),
+            'k' => self.up(),
+            'w' => self.at = self.word_next(),
+            'e' => self.word_right(),
+            'b' => self.word_left(),
+            '0' | '^' => self.home(),
+            '$' => self.end(),
+            'G' => self.at = self.text.len(),
+            'x' => self.delete(),
+            'D' => self.delete_to_end(),
+            'u' => self.undo(),
+            'p' => self.paste_yank(),
+            'd' | 'c' | 'y' | 'g' => self.pending = Some(c),
+            'i' => self.vim = Vim::Insert,
+            'a' => {
+                self.right();
+                self.vim = Vim::Insert;
+            }
+            'I' => {
+                self.home();
+                self.vim = Vim::Insert;
+            }
+            'A' => {
+                self.end();
+                self.vim = Vim::Insert;
+            }
+            'C' => {
+                self.delete_to_end();
+                self.vim = Vim::Insert;
+            }
+            'o' | 'O' => {
+                self.remember();
+                if c == 'o' {
+                    self.end();
+                    self.put("\n");
+                } else {
+                    self.home();
+                    self.put("\n");
+                    self.left();
+                }
+                self.vim = Vim::Insert;
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// The text broken into rows of at most `width` columns, at spaces where possible, and the cursor's column and
+    /// row.
+    pub fn layout(&self, width: usize) -> (Vec<Line>, (usize, usize)) {
         let width = width.max(2);
-        let mut rows = vec![String::new()];
+        let mut rows: Vec<Line> = vec![vec![]];
         let mut col = 0;
         let mut cursor = (0, 0);
+        // The cursor as an index into the row being built, so a word that moves down takes it along.
+        let mut held: Option<(usize, usize)> = None;
+        let wide = |l: &[(char, bool)]| l.iter().map(|c| char_width(c.0)).sum::<usize>();
         for (i, c) in self.text.char_indices() {
-            let w = char_width(c);
-            if c != '\n' && col + w > width {
-                rows.push(String::new());
-                col = 0;
-            }
             if i == self.at {
-                cursor = (col, rows.len() - 1);
+                held = Some((rows.len() - 1, rows[rows.len() - 1].len()));
             }
             if c == '\n' {
-                rows.push(String::new());
+                rows.push(vec![]);
                 col = 0;
-            } else {
-                rows.last_mut().expect("never empty").push(c);
+                continue;
+            }
+            let label = self
+                .fold(c)
+                .map(|p| format!("[pasted {} lines]", p.lines().count()));
+            let piece: Line = match &label {
+                Some(l) => l.chars().map(|c| (c, true)).collect(),
+                None => vec![(c, false)],
+            };
+            for p in piece {
+                let w = char_width(p.0);
+                if col + w > width {
+                    let row = rows.last_mut().expect("never empty");
+                    let space = row.iter().rposition(|c| c.0 == ' ');
+                    let tail = match space {
+                        Some(s) if p.0 != ' ' && wide(&row[s + 1..]) + w <= width / 2 => {
+                            row.split_off(s + 1)
+                        }
+                        _ => vec![],
+                    };
+                    let (r, kept) = (rows.len() - 1, rows[rows.len() - 1].len());
+                    if let Some(h) = held.filter(|h| h.0 == r && h.1 >= kept) {
+                        held = Some((r + 1, h.1 - kept));
+                    }
+                    col = wide(&tail);
+                    rows.push(tail);
+                }
+                rows.last_mut().expect("never empty").push(p);
                 col += w;
             }
         }
         if self.at == self.text.len() {
             if col >= width {
-                rows.push(String::new());
-                col = 0;
+                rows.push(vec![]);
             }
-            cursor = (col, rows.len() - 1);
+            held = Some((rows.len() - 1, rows[rows.len() - 1].len()));
+        }
+        if let Some((r, i)) = held {
+            cursor = (wide(&rows[r][..i]), r);
         }
         (rows, cursor)
     }
@@ -221,6 +501,13 @@ mod tests {
         e.set(text);
         e
     }
+    fn rows(e: &Editor, w: usize) -> (Vec<String>, (usize, usize)) {
+        let (r, at) = e.layout(w);
+        (
+            r.iter().map(|l| l.iter().map(|c| c.0).collect()).collect(),
+            at,
+        )
+    }
 
     #[test]
     fn moves_and_deletes_by_word() {
@@ -232,6 +519,8 @@ mod tests {
         e.word_right();
         e.delete_word_right();
         assert_eq!(e.text(), "fix");
+        e.undo();
+        assert_eq!(e.text(), "fix parser");
     }
 
     #[test]
@@ -263,18 +552,72 @@ mod tests {
 
     #[test]
     fn wraps_with_the_cursor_inside() {
-        let e = with("日本語abc\nx");
-        let (rows, at) = e.layout(5);
-        assert_eq!(rows, ["日本", "語abc", "x"]);
-        assert_eq!(at, (1, 2));
-        let (rows, at) = with("abcd").layout(4);
-        assert_eq!((rows.len(), at), (2, (0, 1)));
+        assert_eq!(
+            rows(&with("日本語abc\nx"), 5),
+            (vec!["日本".into(), "語abc".into(), "x".into()], (1, 2))
+        );
+        let (r, at) = rows(&with("abcd"), 4);
+        assert_eq!((r.len(), at), (2, (0, 1)));
+        let mut e = with("one two three");
+        assert_eq!(
+            rows(&e, 10),
+            (vec!["one two ".into(), "three".into()], (5, 1))
+        );
+        e.word_left();
+        assert_eq!(rows(&e, 10).1, (0, 1));
     }
 
     #[test]
-    fn paste_is_cleaned() {
+    fn every_place_of_the_cursor_is_on_a_row() {
+        let mut e = with("a bb ccc 日本語 dddddddddddddd e\n\nf ");
+        for w in 2..20 {
+            e.at = 0;
+            loop {
+                let (r, (x, y)) = e.layout(w);
+                assert!(y < r.len() && x <= w, "{w} {x} {y}");
+                if e.at_end() {
+                    break;
+                }
+                e.right();
+            }
+        }
+    }
+
+    #[test]
+    fn paste_is_cleaned_and_folded() {
         let mut e = Editor::default();
-        e.insert("a\x1b[31mb\r\nc\rd");
+        e.insert("a\x1b[31mb\r\nc\rd\u{f0000}");
         assert_eq!(e.text(), "ab\nc\nd");
+        let long = "line\n".repeat(84);
+        let mut e = with("see ");
+        e.insert(&long);
+        e.insert("ok");
+        assert_eq!(e.text(), format!("see {long}ok"));
+        assert_eq!(rows(&e, 60).0, ["see [pasted 84 lines]ok"]);
+        let all = e.take();
+        e.up();
+        assert_eq!(
+            (e.text(), rows(&e, 60).0),
+            (all, vec!["see [pasted 84 lines]ok".to_string()])
+        );
+        e.left();
+        e.left();
+        e.backspace();
+        assert_eq!(e.text(), "see ok");
+    }
+
+    #[test]
+    fn a_little_vim() {
+        let mut e = with("one two three");
+        e.vim = Vim::Normal;
+        "0dw".chars().for_each(|c| assert!(e.vim_key(c)));
+        assert_eq!(e.text(), "two three");
+        "$b".chars().for_each(|c| assert!(e.vim_key(c)));
+        assert!(e.vim_key('C'));
+        assert_eq!((e.text().as_str(), e.vim), ("two ", Vim::Insert));
+        e.vim = Vim::Normal;
+        "uggddo".chars().for_each(|c| assert!(e.vim_key(c)));
+        assert_eq!(e.vim, Vim::Insert);
+        assert!(!with("x").vim_key('z'));
     }
 }

@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# The full demo: drives a built rewind in a terminal nobody sees, and writes pictures and an honest report.
+#
+#   scripts/demo/run PATH/TO/rewind [--out DIR] [--only home,themes,work,commands,hub] [--themes koi,wave]
+#
+# Pictures, report.md and report.json go to target/demo-final. Exit code 0: nothing failed. 1: something did. 2: it could not run.
+#
+# Everything happens in a closed room made with bubblewrap: an empty home folder of somebody called Sam, a computer called workshop, no
+# network at all, and none of the agents that may be installed here. So nothing of the person who runs it can appear in a
+# picture, be read, or be reached. The fake servers live inside the room.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$here/../.." && pwd)
+die() { echo "$*" >&2; exit 2; }
+[ $# -ge 1 ] && [ "${1#-}" = "$1" ] || die "Usage: scripts/demo/run PATH/TO/rewind [--out DIR] [--only PARTS] [--themes IDS]"
+bin=$(realpath -e "$1") || die "There is no $1."
+[ -x "$bin" ] || die "$bin is not a program."
+shift
+out=$root/target/demo-final
+pass=()
+while [ $# -gt 0 ]; do
+  case $1 in
+    --out) out=$(realpath -m "${2:?--out needs a folder}"); shift 2 ;;
+    --only|--themes) pass+=("$1" "${2:?$1 needs a list}"); shift 2 ;;
+    *) die "What is $1?" ;;
+  esac
+done
+for p in bwrap uv git fc-match; do command -v "$p" >/dev/null || die "This needs $p."; done
+
+mkdir -p "$out"
+out=$(realpath "$out")
+# Only a folder this script made is emptied again.
+if [ -n "$(ls -A "$out")" ] && [ ! -e "$out/.rewind-demo" ]; then die "$out holds something else. Choose another folder with --out."; fi
+touch "$out/.rewind-demo"
+rm -rf "$out/room" "$out/pictures" "$out/overviews" "$out/report.md" "$out/report.json"
+room=$out/room
+mkdir -p "$room/home" "$room/tmp" "$room/etc" "$room/bin" "$out/pictures"
+chmod 700 "$room/tmp"
+trap 'rm -rf "$room"' EXIT
+# A copy, because somebody may build again meanwhile.
+cp "$bin" "$room/bin/rewind"
+printf 'root:x:0:0::/root:/bin/sh\nsam:x:%s:%s:Sam:/home/sam:/bin/sh\n' "$(id -u)" "$(id -g)" >"$room/etc/passwd"
+printf 'root:x:0:\nsam:x:%s:\n' "$(id -g)" >"$room/etc/group"
+printf 'workshop\n' >"$room/etc/hostname"
+printf '127.0.0.1 localhost workshop\n' >"$room/etc/hosts"
+
+# uv brings the Python packages; inside only their folders are needed.
+libs=$(uv run --quiet --no-project --python /usr/bin/python3 --with pyte --with pillow --with ptyprocess --with numpy \
+  python -c 'import sys; print("\n".join(p for p in sys.path if p.endswith("site-packages") and not p.startswith("/usr")))') || die "uv could not get the Python packages."
+args=(); path=/demo/scripts/demo:/demo/scripts/pty; n=0
+while read -r dir; do
+  [ -d "$dir" ] || continue
+  args+=(--ro-bind "$dir" "/demo/lib$n"); path+=:/demo/lib$n; n=$((n + 1))
+done <<<"$libs"
+for name in passwd group hostname hosts; do [ -e "/etc/$name" ] && args+=(--ro-bind "$room/etc/$name" "/etc/$name"); done
+# Agents that are installed here are not there in the room: never started, and not shown in a picture either.
+for name in claude codex agy antigravity gemini opencode qoder qodercli cursor-agent goose aider amp crush ollama lms llama-server; do
+  [ -e "/usr/bin/$name" ] && args+=(--ro-bind /dev/null "/usr/bin/$name")
+done
+[ -d /var/cache/fontconfig ] && args+=(--ro-bind /var/cache/fontconfig /var/cache/fontconfig)
+for d in bin sbin lib lib64; do
+  if [ -L "/$d" ]; then args+=(--symlink "$(readlink "/$d")" "/$d"); elif [ -d "/$d" ]; then args+=(--ro-bind "/$d" "/$d"); fi
+done
+
+set +e
+bwrap --tmpfs / --dev-bind /dev /dev --tmpfs /dev/shm --bind /proc /proc --ro-bind /sys /sys --ro-bind /usr /usr --ro-bind /etc /etc --dir /run \
+  --bind "$room/home" /home/sam --bind "$room/tmp" /tmp --bind "$out" /demo/out --ro-bind "$root/scripts" /demo/scripts \
+  --ro-bind "$room/bin" /opt/rewind "${args[@]}" \
+  --unshare-net --unshare-uts --hostname workshop --die-with-parent --clearenv \
+  --setenv HOME /home/sam --setenv USER sam --setenv LOGNAME sam --setenv SHELL /bin/sh --setenv LANG C.UTF-8 \
+  --setenv PATH /usr/bin:/bin --setenv PYTHONPATH "$path" --setenv PYTHONDONTWRITEBYTECODE 1 --setenv PYTHONUNBUFFERED 1 \
+  --chdir /home/sam /usr/bin/python3 /demo/scripts/demo/demo.py "${pass[@]}"
+code=$?
+echo "See $out/report.md"
+exit $code

@@ -4,7 +4,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::Stdio,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::{process::Command, sync::OnceCell, time::timeout};
 
@@ -14,11 +14,11 @@ use tokio::{process::Command, sync::OnceCell, time::timeout};
 pub struct Limits {
     /// Processes and threads.
     pub processes: u32,
-    /// Bytes of memory, files in /tmp included. Where the systemd user session cannot enforce this for all processes
+    /// Bytes of memory, files in /dev/shm included. Where the systemd user session cannot enforce this for all processes
     /// together, it holds for each one alone.
     pub memory: u64,
-    /// Bytes of new or changed files that a layer may hold, caches included. Checked a few times a second, and never
-    /// more than nine tenths of what is free.
+    /// Bytes of new or changed files that a layer may hold, caches included. Checked many times a second, and never
+    /// more than nine tenths of what is free. A step that goes over it is given up, so that its files are gone at once.
     pub disk: u64,
 }
 
@@ -119,51 +119,154 @@ pub fn environment() -> Vec<(&'static str, String)> {
     out
 }
 
-/// Comes back when `dirs`, all on one disk, hold more than they may, with the reason.
-pub async fn disk(dirs: Vec<PathBuf>, limit: u64) -> String {
-    let free = || {
-        let s = rustix::fs::statvfs(&dirs[0]).ok()?;
-        Some(s.f_bavail * s.f_frsize)
-    };
-    let (Some(start), true) = (free(), limit > 0) else {
-        return std::future::pending().await;
-    };
-    let room = limit.min(start / 10 * 9);
-    // Adding up the files is slow, so it is done only when the disk says that it could be too much.
-    let mut next = room / 2;
-    loop {
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        let Some(now) = free() else { continue };
-        let gone = start.saturating_sub(now);
-        if gone < next {
-            continue;
+/// Watches how much the folders of a command take.
+#[derive(Clone)]
+pub struct Disk {
+    /// All on one disk.
+    dirs: Vec<PathBuf>,
+    /// Free at the start.
+    start: u64,
+    /// The most they may hold. None for no limit.
+    room: Option<u64>,
+}
+
+/// With less than this free, a fast program can fill the disk between two looks. Then no single file may be larger than
+/// what there is room for.
+const TIGHT: u64 = 20 << 30;
+
+impl Disk {
+    pub fn new(dirs: Vec<PathBuf>, limit: u64) -> Disk {
+        let start = dirs.first().and_then(|d| free(d));
+        Disk {
+            dirs,
+            start: start.unwrap_or(0),
+            room: start.filter(|_| limit > 0).map(|s| limit.min(s / 10 * 9)),
         }
-        let list = dirs.clone();
-        let used = tokio::task::spawn_blocking(move || list.iter().map(|d| size(d)).sum::<u64>());
-        let used = used.await.unwrap_or(0);
+    }
+
+    /// The largest file that the kernel lets the command write.
+    pub fn largest_file(&self) -> Option<u64> {
+        self.room.filter(|_| self.start < TIGHT)
+    }
+
+    /// Comes back when they hold more than they may, with the reason.
+    pub async fn watch(&self) -> String {
+        let Some(room) = self.room else {
+            return std::future::pending().await;
+        };
+        // A disk with little room is full in no time.
+        let (pause, share) = if self.start < TIGHT {
+            (25, 4)
+        } else {
+            (200, 20)
+        };
+        let pause = Duration::from_millis(pause);
+        // Adding up many files is slow, so it gets a small share of the time. When the disk says that it could be too much
+        // it is done at once. It may say so late or never: on btrfs its numbers change only twice a minute, and others may
+        // free as much as the command takes.
+        let (mut next, mut due) = (room / 2, Instant::now());
+        loop {
+            tokio::time::sleep(pause).await;
+            let gone = self.gone();
+            let begin = Instant::now();
+            if gone < next && begin < due {
+                continue;
+            }
+            let me = self.clone();
+            let found = tokio::task::spawn_blocking(move || me.look()).await;
+            due = Instant::now() + begin.elapsed() * share;
+            match found.unwrap_or(Err(0)) {
+                Ok(why) => return why,
+                Err(used) => next = gone + room.saturating_sub(used) / 2 + 1,
+            }
+        }
+    }
+
+    /// The same once the command is over.
+    pub fn over(&self) -> Option<String> {
+        self.room?;
+        self.look().ok()
+    }
+
+    fn gone(&self) -> u64 {
+        let now = self.dirs.first().and_then(|d| free(d));
+        now.map_or(0, |n| self.start.saturating_sub(n))
+    }
+
+    /// Why it is too much, or how much it is.
+    fn look(&self) -> Result<String, u64> {
+        let room = self.room.unwrap_or(u64::MAX);
+        let (mut used, mut largest) = (0, (0, PathBuf::new()));
+        for dir in &self.dirs {
+            used += size(dir, dir, &mut largest);
+        }
+        let left = self.start.saturating_sub(self.gone());
         // The second happens with files that were deleted while they are still being written.
-        if used > room || now < start / 50 {
-            return format!(
-                "its files take more than {} MB of disk space",
-                room.div_ceil(1 << 20)
-            );
+        // A file that was cut at the limit is just as large.
+        if used < room / 100 * 99 && left >= self.start / 50 {
+            return Err(used);
         }
-        next = gone + (room - used) / 2 + 1;
+        let mb = |n: u64| n.div_ceil(1 << 20);
+        let most = match largest {
+            (n, path) if n > used / 2 => {
+                format!(", most of it {} with {} MB", path.display(), mb(n))
+            }
+            _ => String::new(),
+        };
+        Ok(format!(
+            "its files take more than {} MB of disk space{most}",
+            mb(room)
+        ))
     }
 }
 
-/// Bytes on disk below `dir`, as far as it can be read.
-fn size(dir: &Path) -> u64 {
+fn free(dir: &Path) -> Option<u64> {
+    let s = rustix::fs::statvfs(dir).ok()?;
+    Some(s.f_bavail * s.f_frsize)
+}
+
+/// Bytes on disk below `dir`, as far as it can be read, and the largest file with its path below `top`.
+fn size(top: &Path, dir: &Path, largest: &mut (u64, PathBuf)) -> u64 {
     use std::os::unix::fs::MetadataExt;
     let (mut total, mut todo) = (0, vec![dir.to_path_buf()]);
     while let Some(dir) = todo.pop() {
         for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
             let Ok(meta) = entry.metadata() else { continue };
-            total += meta.blocks() * 512;
+            let bytes = meta.blocks() * 512;
+            total += bytes;
             if meta.is_dir() {
                 todo.push(entry.path());
+            } else if bytes > largest.0 {
+                let path = entry.path();
+                *largest = (bytes, path.strip_prefix(top).unwrap_or(&path).into());
             }
         }
     }
     total
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// On btrfs the numbers of the disk change only every half a minute, so they cannot be what the limit rests on.
+    #[tokio::test]
+    async fn a_file_that_grows_is_noticed_whatever_the_disk_says() {
+        let dir = tempfile::tempdir().unwrap();
+        let disk = Disk::new(vec![dir.path().into()], 8 << 20);
+        let file = dir.path().join("big");
+        fs::write(&file, vec![7; 2 << 20]).unwrap();
+        assert_eq!(disk.over(), None);
+        let grow = async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            fs::write(&file, vec![7; 12 << 20]).unwrap();
+            std::future::pending::<()>().await;
+        };
+        let why = tokio::select! {
+            why = timeout(Duration::from_secs(5), disk.watch()) => why.expect("noticed"),
+            () = grow => unreachable!(),
+        };
+        assert!(why.contains("more than 8 MB"), "{why}");
+        assert!(disk.over().is_some());
+    }
 }

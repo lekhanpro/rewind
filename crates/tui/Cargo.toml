@@ -6,13 +6,17 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+rustix.workspace = true
+rw-buddy = { path = "../buddy" }
 rw-core.workspace = true
+rw-crew = { path = "../crew" }
 anyhow.workspace = true
 crossterm.workspace = true
 futures.workspace = true
+ignore.workspace = true
+jiff = { version = "0.2", default-features = false, features = ["std", "tz-system"] }
 ratatui.workspace = true
-serde.workspace = true
 serde_json.workspace = true
-tachyonfx.workspace = true
+tempfile.workspace = true
 tokio.workspace = true
 unicode-width.workspace = true

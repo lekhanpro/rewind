@@ -1,32 +1,178 @@
-//! The interface of Rewind. [`App`] holds the state and [`draw`] paints it; neither needs a terminal. [`run`] puts
-//! the two in one.
+//! The interface of Rewind. [`App`] holds the state and [`draw`] paints it; neither needs a terminal. [`Ui`] puts the
+//! two in one, and [`run`] is the short way to it.
 
 mod anim;
 mod app;
+mod approve;
+mod bind;
 mod clean;
+mod clip;
+mod commits;
+pub mod connect;
+mod crew;
 mod diff;
 mod draw;
 mod editor;
+mod jobs;
 mod keys;
 mod lanes;
 mod md;
+mod popup;
+mod risk;
+mod row;
+pub mod shelf;
 mod term;
 mod theme;
+mod verdict;
 
-pub use app::{App, At, Overlay, View};
+pub use app::{App, At, Effect, Page};
+pub use approve::{Approval, Approve};
+pub use bind::Bindings;
 pub use clean::clean;
+pub use clip::Clip;
+pub use crew::Open;
 pub use draw::draw;
-pub use term::run;
+pub use term::{Ui, run};
 pub use theme::{Colors, Mode, Theme};
 
-#[derive(Clone, Debug)]
+use rw_core::Usage;
+use std::{fmt, future::Future, pin::Pin, sync::Arc};
+
+/// What the interface can ask of the program around it.
+pub trait Host: Send + Sync {
+    /// The models to choose from. Only called when the user opens that list, since it may go over the network.
+    fn models(&self) -> Pin<Box<dyn Future<Output = Result<Vec<ModelChoice>, String>> + Send>>;
+    /// Earlier sessions of the project, newest first. Read in the background, since they can be long.
+    fn past(&self) -> Pin<Box<dyn Future<Output = Vec<SessionInfo>> + Send>> {
+        Box::pin(async { vec![] })
+    }
+    /// Dollars for one reply, where the price is known. `model` is None for the one the session started with.
+    fn cost(&self, model: Option<&str>, usage: &Usage) -> Option<f64>;
+    /// The effort levels of a model, lowest first. Empty when unknown.
+    fn efforts(&self, model: Option<&str>) -> Vec<String>;
+    /// A few words to show beside the model all the time, such as whose plan it uses.
+    fn beside(&self, _model: Option<&str>) -> Option<String> {
+        None
+    }
+    /// Whether `connect` does anything. Without it `/model` is a plain list of `models`.
+    fn can_connect(&self) -> bool {
+        false
+    }
+    /// Does what the user asked for on the screen of `/model` and `/connect`. Returns at once; `tell` gets the answers.
+    fn connect(&self, _ask: connect::Ask, _tell: connect::Tell) {}
+    /// Whether `shelf` does anything. Without it `/mcp` only says how the servers are doing.
+    fn has_shelf(&self) -> bool {
+        false
+    }
+    /// Does what the user asked for on the screen of `/plugins` and `/mcp`. Returns at once; `tell` gets the answers.
+    fn shelf(&self, _ask: shelf::Ask, _tell: shelf::Tell) {}
+    /// Remember how the user wants the home screen, for the next start. The error is for the user.
+    fn keep(&self, _: &HomeLook) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// When the user is told that something is finished or waits for an answer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Notify {
+    /// Only while another window has the focus, as far as the terminal says so.
+    #[default]
+    Away,
+    Always,
+    Never,
+}
+
+/// How the home screen looks.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HomeLook {
+    /// The id of a theme, "surprise" for another one every day, or "off".
+    pub theme: String,
+    /// Its dark or light version; Auto follows the terminal.
+    pub version: Mode,
+    /// The picture whole and in a frame, instead of filling the window.
+    pub gallery: bool,
+}
+
+impl Default for HomeLook {
+    fn default() -> Self {
+        HomeLook {
+            theme: "koi".into(),
+            version: Mode::Auto,
+            gallery: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ModelChoice {
+    /// What `SetModel` takes.
+    pub id: String,
+    /// Size and price, for people.
+    pub about: String,
+}
+
+/// An earlier session of this project.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SessionInfo {
+    pub id: String,
+    pub title: String,
+    /// "2 h ago".
+    pub when: String,
+    pub steps: usize,
+    /// What was asked in it, oldest first, to find again.
+    pub prompts: Vec<String>,
+}
+
+/// Why the interface closed.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Leave {
+    #[default]
+    Quit,
+    /// Go on with this session.
+    Open(String),
+}
+
+#[derive(Clone)]
 pub struct UiOptions {
     pub theme: Mode,
     pub colors: Colors,
     /// No motion at all. REWIND_REDUCED_MOTION turns it on too.
     pub reduced_motion: bool,
     pub mouse: bool,
-    pub intro: bool,
+    /// Begin with the home screen when nothing has been said yet.
+    pub home: bool,
+    pub look: HomeLook,
+    /// This is the first start, so the home screen says how to change it.
+    pub welcome: bool,
+    pub name: String,
+    /// Shown until the engine says so itself.
+    pub project: Option<std::path::PathBuf>,
+    pub model: String,
+    pub version: String,
+    /// Whether Hue is there.
+    pub companion: bool,
+    pub vim: bool,
+    /// When to ring and to tell the desktop.
+    pub notify: Notify,
+    /// Keys of the user's own.
+    pub keys: Bindings,
+    /// The program can go on with another session after [`Leave::Open`].
+    pub can_switch: bool,
+    /// Something to ask that fits this project.
+    pub example: Option<String>,
+    /// The usual check, for races.
+    pub check: Option<String>,
+    /// Beside the session: what its agents did, so that the crew view has them again after a restart.
+    pub crew: Option<std::path::PathBuf>,
+    pub host: Option<Arc<dyn Host>>,
+}
+
+impl fmt::Debug for UiOptions {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.debug_struct("UiOptions")
+            .field("name", &self.name)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for UiOptions {
@@ -36,17 +182,33 @@ impl Default for UiOptions {
             colors: Colors::Auto,
             reduced_motion: false,
             mouse: true,
-            intro: true,
+            home: true,
+            look: HomeLook::default(),
+            welcome: false,
+            name: "rewind".into(),
+            project: None,
+            model: String::new(),
+            version: String::new(),
+            companion: true,
+            vim: false,
+            notify: Notify::default(),
+            keys: Bindings::default(),
+            can_switch: false,
+            example: None,
+            check: None,
+            crew: None,
+            host: None,
         }
     }
 }
 
 impl UiOptions {
+    fn still(&self) -> bool {
+        self.reduced_motion
+            || std::env::var("REWIND_REDUCED_MOTION").is_ok_and(|v| !v.is_empty() && v != "0")
+    }
+
     pub fn app(&self) -> App {
-        let asked = std::env::var("REWIND_REDUCED_MOTION").is_ok_and(|v| !v.is_empty() && v != "0");
-        App::new(
-            Theme::new(self.theme, self.colors),
-            self.reduced_motion || asked,
-        )
+        App::with(Theme::new(self.theme, self.colors), self.still(), self)
     }
 }

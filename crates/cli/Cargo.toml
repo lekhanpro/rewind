@@ -9,19 +9,35 @@ rust-version.workspace = true
 rw-core.workspace = true
 rw-layers.workspace = true
 rw-llm.workspace = true
+rw-connect = { path = "../connect" }
 rw-engine.workspace = true
 rw-tui.workspace = true
+rw-acp = { path = "../acp" }
 rw-ext = { path = "../ext" }
+rw-flow = { path = "../flow" }
+rw-guests = { path = "../guests" }
+rw-lsp = { path = "../lsp" }
 rw-mcp = { path = "../mcp" }
+rw-plugins = { path = "../plugins" }
 async-trait.workspace = true
+futures.workspace = true
 anyhow.workspace = true
 blake3.workspace = true
 clap.workspace = true
+clap_complete = "4.6"
+rustix = { workspace = true, features = ["event", "termios"] }
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 toml.workspace = true
+toml_edit = "0.25"
 strsim = "0.11"
+# The local time, from the files of the system.
+jiff = { version = "0.2", default-features = false, features = ["std", "tz-system"] }
 
 [dev-dependencies]
+# For the servers in the tests of rw-connect, which are used here too.
+aws-lc-rs = { version = "1", default-features = false, features = ["ring-io"] }
+base64 = "0.22"
+reqwest.workspace = true
 tempfile.workspace = true

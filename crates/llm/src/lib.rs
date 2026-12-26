@@ -10,12 +10,19 @@
 
 mod anthropic;
 mod env;
+pub mod fake;
 mod http;
+pub mod keys;
+mod login;
+mod media;
 mod models;
+mod ollama;
 mod openai;
+mod picture;
 mod responses;
 pub mod scripted;
 mod sse;
+mod textcalls;
 
 use anyhow::bail;
 use rw_core::Provider;
@@ -23,7 +30,8 @@ use serde_json::{Value, json};
 use std::{fmt, sync::Arc};
 
 pub use env::{from_env, from_lookup};
-pub use http::Timing;
+pub use http::{Interrupted, NO_LIST, Timing};
+pub use login::{Login, NoToken};
 pub use models::{ModelInfo, Price, Rates, model_info};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,7 +103,21 @@ impl Server {
 
     pub fn with_timing(config: Config, timing: Timing) -> anyhow::Result<Self> {
         Ok(Self {
-            shared: http::Shared::new(&config)?,
+            shared: http::Shared::new(&config, None)?,
+            config,
+            timing,
+        })
+    }
+
+    /// For an account that the user signed in to. `config` has no key: `login` gives a fresh token for each request.
+    /// Requests keep to what a ChatGPT plan can be used for.
+    pub fn with_login(
+        config: Config,
+        timing: Timing,
+        login: Arc<dyn Login>,
+    ) -> anyhow::Result<Self> {
+        Ok(Self {
+            shared: http::Shared::new(&config, Some(login))?,
             config,
             timing,
         })
@@ -140,6 +162,17 @@ impl Server {
             self.timing,
             shared,
         )))
+    }
+
+    /// What the server says about `model`, or about the one in the config, such as its size, and what the user should
+    /// know before starting: that Ollama gives it too little context, for example. Afterwards `model_info` knows it too.
+    /// For models that the docs describe this asks nobody.
+    pub async fn inspect(&self, model: Option<&str>) -> (ModelInfo, Vec<String>) {
+        let mut config = self.config.clone();
+        if let Some(model) = model {
+            config.model = model.trim().into();
+        }
+        self.shared.inspect(&config).await
     }
 
     /// See the function `list_models`.

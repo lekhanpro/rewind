@@ -1,43 +1,135 @@
 //! What each key, click and slash command does.
 
 use crate::{
-    app::{ASK_ARMS, App, Armed, At, Overlay, Tone, View, ms},
+    Leave,
+    app::{
+        ASK_ARMS, ASK_QUIET, App, Armed, At, Confirm, Effect, Page, Ruling, Selection, Tone, ms,
+    },
+    bind::Does,
     clean::one_line,
     draw::contains,
+    editor::Vim,
+    popup::Kind,
+    row::Act,
+    theme::Mode,
 };
 use crossterm::event::{
     KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
-use rw_core::{Command, RunId};
+use ratatui::layout::Rect;
+use rw_buddy::Act as Pose;
+use rw_core::{Command, Message, ROOT, StepKind};
+use std::time::Duration;
 
-pub(crate) const COMMANDS: &[(&str, &str)] = &[
-    ("/race", "/race 3 cargo test"),
-    ("/diff", "everything since the start"),
-    ("/apply", "copy these files into the folder"),
-    ("/unapply", "undo the last copy"),
-    ("/help", "all keys"),
-    ("/quit", ""),
-];
+/// As many as the engine runs side by side.
+pub(crate) const MOST_LANES: usize = 16;
+/// Two clicks on one place within this time are a double one.
+const DOUBLE: Duration = ms(400);
+
+/// What a key means to a question.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Meant {
+    Nothing,
+    /// The answer with this number, from zero.
+    Answer(usize),
+    No,
+}
 
 impl App {
     pub fn on_key(&mut self, key: KeyEvent) -> Vec<Command> {
         if key.kind != KeyEventKind::Release {
-            self.touch();
-            // The opening never costs a keystroke: it ends, and the key still counts.
-            self.intro = None;
-            self.key(key);
+            self.wake();
+            self.welcome = false;
+            self.selection = None;
+            match self.keys.of(&key).cloned() {
+                Some(Does::Key(other)) => self.key(other),
+                Some(Does::Command(name, args)) => self.own_command(&name, &args),
+                Some(Does::Nothing) => {}
+                None => self.key(key),
+            }
         }
         self.take_commands()
     }
 
-    pub fn on_paste(&mut self, text: &str) -> Vec<Command> {
-        self.touch();
-        self.intro = None;
-        if self.overlay.is_some() {
-            self.close_panel();
+    /// A command on a key of the user's own. What is being written stays.
+    fn own_command(&mut self, name: &str, args: &str) {
+        let free = self.page.is_none() && self.asks.is_empty() && self.confirm.is_none();
+        if !free || self.desk.open {
+            return;
         }
-        self.editor.insert(text);
+        if !self.ready {
+            return self.say("The session is not open yet", Tone::Plain);
+        }
+        if !self.knows(name) {
+            return self.say(
+                format!("There is no /{}, which your key is set to", one_line(name)),
+                Tone::Bad,
+            );
+        }
+        self.close_popup();
+        self.end_travel(true);
+        self.command(name, args);
+    }
+
+    pub fn on_paste(&mut self, text: &str) -> Vec<Command> {
+        self.wake();
+        if self.desk.open {
+            self.desk.view.paste(text);
+        } else if self.on_connect() && self.asks.is_empty() && self.confirm.is_none() {
+            self.connect_paste(text);
+        } else if self.on_shelf() && self.asks.is_empty() && self.confirm.is_none() {
+            self.shelf_paste(text);
+        } else if self.asks.front().is_some_and(|q| q.open.is_none()) {
+            // It belongs to what is being written, and not to the question.
+            self.wrote = Some(self.now);
+            if self.drafts() {
+                self.editor.insert(text);
+            }
+        } else if self.page.is_none() && self.asks.is_empty() && self.confirm.is_none() {
+            self.end_travel(true);
+            self.wrote = Some(self.now);
+            match crate::clip::attach(text) {
+                Some((text, n)) => {
+                    self.editor.insert(&text);
+                    let what = if n == 1 {
+                        "The file goes".into()
+                    } else {
+                        format!("{n} files go")
+                    };
+                    self.say(format!("{what} along with your prompt"), Tone::Good);
+                }
+                None => self.editor.insert(text),
+            }
+            self.refresh_popup();
+        }
         self.take_commands()
+    }
+
+    /// What ctrl+v found on the clipboard.
+    pub fn on_clip(&mut self, clip: crate::Clip) -> Vec<Command> {
+        match clip {
+            crate::Clip::Text(text) => return self.on_paste(&text),
+            crate::Clip::Picture(path) => {
+                self.wrote = Some(self.now);
+                self.editor
+                    .insert(&(crate::clip::mention(&path.to_string_lossy()) + " "));
+                self.refresh_popup();
+                self.say("The picture goes along with your prompt", Tone::Good);
+            }
+            crate::Clip::Not(why) => self.say(why, Tone::Bad),
+        }
+        self.take_commands()
+    }
+
+    /// What the user wrote in their own editor.
+    pub fn edited(&mut self, result: Result<String, String>) {
+        match result {
+            Ok(text) => {
+                self.editor.set(text.strip_suffix('\n').unwrap_or(&text));
+                self.refresh_popup();
+            }
+            Err(why) => self.say(why, Tone::Bad),
+        }
     }
 
     fn key(&mut self, key: KeyEvent) {
@@ -46,497 +138,1708 @@ impl App {
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
         let plain = !ctrl && !alt;
         if ctrl && key.code == KeyCode::Char('c') {
-            return self.interrupt();
+            return if self.desk.open {
+                self.close_crew()
+            } else {
+                self.interrupt()
+            };
         }
-        if self.overlay.is_some() && !self.panel_key(key.code, plain) {
+        if self.desk.open {
+            return if self.outside_ask() {
+                self.question_key(key.code, plain)
+            } else {
+                self.crew_key(key)
+            };
+        }
+        if self.strip_key(key) {
             return;
         }
-        if let Some(q) = self.asks.front() {
-            let armed = q.shown.is_some_and(|s| self.now >= s + ASK_ARMS);
-            let direct = plain && self.editor.is_empty();
-            let yes = match key.code {
-                KeyCode::Char('y' | 'Y') if alt || direct => Some(true),
-                KeyCode::Char('n' | 'N') if alt || direct => Some(false),
-                KeyCode::Esc if direct => Some(false),
-                _ => None,
-            };
-            if let Some(yes) = yes {
-                if armed {
-                    let id = q.id;
-                    self.asks.pop_front();
-                    self.outbox.push(Command::Answer { id, yes });
-                    self.show_ask();
+        if ctrl && key.code == KeyCode::Char('d') && self.editor.is_empty() {
+            return self.interrupt();
+        }
+        // A question comes before everything else that is open.
+        if self.asks.front().is_some() {
+            return self.question_key(key.code, plain);
+        }
+        if self.confirm.is_some() {
+            return self.confirm_key(key.code, plain);
+        }
+        if plain && matches!(key.code, KeyCode::Char(_)) && !self.drafts() {
+            self.wrote = Some(self.now);
+        }
+        if self.on_connect() {
+            return self.connect_key(key);
+        }
+        if self.on_shelf() {
+            return self.shelf_key(key);
+        }
+        if self.page.is_some() {
+            return self.page_key(key.code, ctrl);
+        }
+        if std::mem::take(&mut self.chord) && (ctrl || plain) && key.code == KeyCode::Char('e') {
+            return self.effects.push(Effect::Edit(self.editor.text()));
+        }
+        if ctrl {
+            match key.code {
+                KeyCode::Char('v') => {
+                    self.end_travel(true);
+                    return self.effects.push(Effect::Clipboard);
+                }
+                KeyCode::Char('z') => return self.effects.push(Effect::Suspend),
+                // In the list of programs it stops one.
+                KeyCode::Char('x') if self.popup.as_ref().is_none_or(|p| p.kind != Kind::Jobs) => {
+                    self.chord = true;
+                    return self.say("ctrl+e now opens your editor", Tone::Plain);
+                }
+                KeyCode::Char('f') if self.talk.total > 0 && !self.at_home() => {
+                    self.end_travel(true);
+                    return self.choose(Kind::Find);
+                }
+                KeyCode::Char('o') => {
+                    self.detail = !self.detail;
+                    self.toggled.clear();
+                    self.say(
+                        if self.detail {
+                            "Showing everything"
+                        } else {
+                            "Showing the short version"
+                        },
+                        Tone::Plain,
+                    );
+                    return self.changed();
+                }
+                KeyCode::Char('t') => {
+                    self.tape_open = !self.tape_open;
+                    self.moving(ms(220));
+                    return;
+                }
+                KeyCode::Char('g') if self.race_view.is_some() => {
+                    self.columns = !self.columns;
+                    if self.columns && self.hits.width < 120 {
+                        self.say("Columns need a window of 120 or wider", Tone::Plain);
+                    }
+                    return self.changed();
+                }
+                KeyCode::Char('g') if self.at_home() && self.theme_id().is_some() => {
+                    self.look.gallery = !self.look.gallery;
+                    if self.old_look.is_none() {
+                        self.effects.push(Effect::Keep(self.look.clone()));
+                    }
+                    return self.apply_look();
+                }
+                KeyCode::Char('g') => return self.effects.push(Effect::Edit(self.editor.text())),
+                _ => {}
+            }
+        }
+        if self.travel.is_some() && self.travel_key(key.code, plain) {
+            return;
+        }
+        if self.popup.is_some() && self.popup_key(key.code, ctrl) {
+            return;
+        }
+        if self.editor.vim == Vim::Normal
+            && plain
+            && let KeyCode::Char(c) = key.code
+        {
+            if !self.editor.vim_key(c) && c == '/' && self.editor.is_empty() {
+                self.editor.vim = Vim::Insert;
+                self.editor.insert("/");
+                self.refresh_popup();
+            }
+            return;
+        }
+        let empty = self.editor.is_empty();
+        match key.code {
+            KeyCode::Esc => return self.escape(),
+            KeyCode::BackTab => {
+                self.plan = !self.plan;
+                self.say(
+                    if self.plan {
+                        "Plan mode: it looks and thinks, and changes nothing"
+                    } else {
+                        "Build mode"
+                    },
+                    Tone::Plain,
+                );
+            }
+            KeyCode::Tab if empty && self.tree.steps.len() <= 1 => {
+                if let Some(e) = self.example.clone() {
+                    self.editor.set(&e);
+                }
+            }
+            KeyCode::Enter if alt || shift || ctrl => self.editor.insert("\n"),
+            // For terminals that cannot tell shift+enter from enter.
+            KeyCode::Enter
+                if self.editor.before_cursor().ends_with('\\')
+                    && self.editor.vim != Vim::Normal =>
+            {
+                self.editor.replace_before(1, "\n");
+            }
+            KeyCode::Char('j') if ctrl => self.editor.insert("\n"),
+            KeyCode::Enter => return self.submit(),
+            KeyCode::PageUp => return self.talk.page(-1, self.now),
+            KeyCode::PageDown => return self.talk.page(1, self.now),
+            KeyCode::Up if shift => return self.talk.scroll_by(-1, self.now),
+            KeyCode::Down if shift => return self.talk.scroll_by(1, self.now),
+            KeyCode::Home if ctrl => return self.talk.go_to_top(self.now),
+            KeyCode::End if ctrl => return self.talk.follow(),
+            KeyCode::Up if empty && !self.queued.is_empty() => {
+                let text = self.queued.pop().unwrap_or_default();
+                self.editor.set(&text);
+                self.say("Taken back out of the queue", Tone::Plain);
+            }
+            KeyCode::Up => self.editor.up(),
+            KeyCode::Down => self.editor.down(),
+            KeyCode::Left if empty && plain => {
+                if self.tree.steps.len() > 1 || self.live().next().is_some() {
+                    self.enter_travel();
+                    self.back();
                 }
                 return;
             }
-        }
-        let empty = self.editor.is_empty();
-        let racing = matches!(self.view, View::Race(_));
-        match key.code {
-            KeyCode::Left if ctrl || alt || empty => self.sideways(false, racing && plain),
-            KeyCode::Right if ctrl || alt || empty => self.sideways(true, racing && plain),
-            KeyCode::Up if ctrl || alt || empty => self.change_lane(false),
-            KeyCode::Down if ctrl || alt || empty => self.change_lane(true),
-            KeyCode::Home if ctrl || alt || empty => self.go_to_start(),
-            KeyCode::End if ctrl || alt || empty => self.go_to_end(),
-            KeyCode::PageUp if shift => self.side_scroll = self.side_scroll.saturating_sub(10),
-            KeyCode::PageDown if shift => self.side_scroll += 10,
-            KeyCode::PageUp => self.talk_scroll += 10,
-            KeyCode::PageDown => self.talk_scroll = self.talk_scroll.saturating_sub(10),
-            KeyCode::Enter if alt || shift => self.editor.insert("\n"),
-            KeyCode::Char('j') if ctrl => self.editor.insert("\n"),
-            KeyCode::Enter => self.submit(),
-            KeyCode::Esc => self.escape(),
-            KeyCode::Tab => self.tab(),
-            KeyCode::BackTab => self.jump_file(self.file.saturating_sub(1)),
-            KeyCode::Char('r') if ctrl => self.arm_race(None),
-            KeyCode::Char('g') if ctrl => self.toggle_race(),
-            KeyCode::Char('o') if ctrl => {
-                self.expand_all = !self.expand_all;
-                self.toggled.clear();
-                self.rows.clear();
-            }
-            KeyCode::Char('d') if ctrl => self.toggle_whole(),
-            KeyCode::Char('p') if ctrl => self.editor.older(),
-            KeyCode::Char('n') if ctrl => self.editor.newer(),
-            KeyCode::Char('a') if alt => self.open_apply(),
-            KeyCode::Char('a') if ctrl => self.editor.home(),
-            KeyCode::Char('e') if ctrl => self.editor.end(),
-            KeyCode::Char('w' | 'h') if ctrl => self.editor.delete_word_left(),
-            KeyCode::Char('u') if ctrl => self.editor.delete_to_start(),
-            KeyCode::Char('k') if ctrl => self.editor.delete_to_end(),
-            KeyCode::Char('b') if alt => self.editor.word_left(),
-            KeyCode::Char('f') if alt => self.editor.word_right(),
-            KeyCode::Char('d') if alt => self.editor.delete_word_right(),
-            KeyCode::Backspace if ctrl || alt => self.editor.delete_word_left(),
-            KeyCode::Delete if ctrl || alt => self.editor.delete_word_right(),
+            KeyCode::Left if ctrl || alt => self.editor.word_left(),
+            KeyCode::Right if ctrl || alt => self.editor.word_right(),
             KeyCode::Left => self.editor.left(),
             KeyCode::Right => self.editor.right(),
-            KeyCode::Up => self.editor.up(),
-            KeyCode::Down => self.editor.down(),
             KeyCode::Home => self.editor.home(),
             KeyCode::End => self.editor.end(),
-            KeyCode::Backspace => self.editor.backspace(),
+            KeyCode::Backspace if ctrl || alt => self.editor.delete_word_left(),
+            KeyCode::Backspace if empty && self.armed.is_some() => self.armed = None,
+            KeyCode::Backspace => {
+                self.wrote = Some(self.now);
+                self.editor.backspace();
+            }
+            KeyCode::Delete if ctrl || alt => self.editor.delete_word_right(),
             KeyCode::Delete => self.editor.delete(),
-            KeyCode::Char(c) if plain => {
-                if empty && self.shortcut(c) {
-                    return;
+            KeyCode::Char(c) if ctrl => match c {
+                'a' => self.editor.home(),
+                'e' => self.editor.end(),
+                'b' => self.editor.left(),
+                'f' => self.editor.right(),
+                'w' => self.editor.delete_word_left(),
+                'u' => self.editor.delete_to_start(),
+                'k' => self.editor.delete_to_end(),
+                'y' => self.editor.paste_yank(),
+                // What terminals make of ctrl+_ and ctrl+/, the undo of a shell.
+                '_' | '/' | '-' | '7' => self.editor.undo(),
+                'd' => self.editor.delete(),
+                'p' => self.editor.older(),
+                'n' => self.editor.newer(),
+                'h' => self.editor.backspace(),
+                'l' => self.talk.follow(),
+                'r' => return self.choose(Kind::History),
+                _ => return,
+            },
+            KeyCode::Char(c @ '1'..='9') if alt => return self.watch_lane(c as u32 - '1' as u32),
+            KeyCode::Char(c) if alt => match c {
+                'b' => self.editor.word_left(),
+                'f' => self.editor.word_right(),
+                'd' => self.editor.delete_word_right(),
+                _ => return,
+            },
+            KeyCode::Char('?') if empty => return self.open_page(Page::Help),
+            KeyCode::Char(c) => {
+                // A command after /undo is meant to stand alone. ctrl+_ brings the prompt back.
+                if c == '/'
+                    && self
+                        .undone
+                        .take()
+                        .is_some_and(|text| text == self.editor.text())
+                {
+                    self.editor.set("");
                 }
+                self.wrote = Some(self.now);
                 self.editor.insert(c.encode_utf8(&mut [0; 4]));
+            }
+            _ => return,
+        }
+        self.refresh_popup();
+    }
+
+    fn interrupt(&mut self) {
+        if self.now < self.quit_until {
+            self.outbox.push(Command::Quit);
+            self.quit = true;
+            return;
+        }
+        // Longer when there is something to read first.
+        let left = self.unapplied();
+        self.quit_until = self.now + ms(if left > 0 { 4000 } else { 2500 });
+        if self.popup.is_some() {
+            self.close_popup();
+        }
+        let stopped = self.stop();
+        let word = if stopped {
+            "Stopping. "
+        } else if !self.editor.is_empty() {
+            let text = self.editor.take();
+            // Nothing is lost: up brings it back.
+            drop(text);
+            ""
+        } else {
+            ""
+        };
+        let rest = match left {
+            0 => "",
+            1 => "1 changed file is not in your folder yet. ",
+            n => &format!("{n} changed files are not in your folder yet. "),
+        };
+        self.say(format!("{word}{rest}ctrl+c again leaves"), Tone::Plain);
+    }
+
+    /// Stop what is being watched. False when nothing runs there.
+    fn stop(&mut self) -> bool {
+        let runs: Vec<_> = match (self.race_view, self.at) {
+            (Some(r), _) => self.races.get(&r).map_or(vec![], |r| r.runs.clone()),
+            (_, At::Live(r)) => vec![r],
+            _ => vec![],
+        };
+        let runs: Vec<_> = runs
+            .into_iter()
+            .filter(|r| self.runs.get(r).is_some_and(|r| r.active()))
+            .collect();
+        self.outbox
+            .extend(runs.iter().map(|&run| Command::Cancel { run }));
+        !runs.is_empty()
+    }
+
+    fn escape(&mut self) {
+        if self.editor.vim == Vim::Insert && !self.editor.is_empty() {
+            self.editor.vim = Vim::Normal;
+            self.editor.left();
+            return;
+        }
+        let runs = match (self.race_view, self.at) {
+            (Some(race), _) => self.races.get(&race).is_some_and(|r| r.over.is_none()),
+            (_, At::Live(run)) => self.runs.get(&run).is_some_and(|r| r.active()),
+            _ => false,
+        };
+        // The status line says that esc stops what runs, wherever the view is.
+        if self.talk.away() && !runs {
+            return self.talk.follow();
+        }
+        // From one lane back to the whole race.
+        if self.race_view.is_none()
+            && let At::Live(r) = self.at
+            && let Some(race) = self.runs.get(&r).and_then(|r| r.race)
+        {
+            self.race_view = Some(race);
+            return self.changed();
+        }
+        if self.stop() {
+            return self.say("Stopping", Tone::Plain);
+        }
+        if self.armed.take().is_some() {
+            return;
+        }
+        if self.now < self.esc_until {
+            self.esc_until = ms(0);
+            self.notice = None;
+            self.enter_travel();
+        } else if self.tree.steps.len() > 1 {
+            self.esc_until = self.now + ms(1500);
+            self.say("esc again goes back in time", Tone::Plain);
+        }
+    }
+
+    fn watch_lane(&mut self, lane: u32) {
+        let race = self.race_view.or_else(|| {
+            self.run_at()
+                .and_then(|r| self.runs.get(&r))
+                .and_then(|r| r.race)
+        });
+        let run = race
+            .and_then(|r| self.races.get(&r))
+            .and_then(|r| r.runs.get(lane as usize))
+            .copied();
+        if let Some(run) = run {
+            self.open_lane(run);
+        }
+    }
+
+    fn open_lane(&mut self, run: u32) {
+        let Some(r) = self.runs.get(&run) else { return };
+        let at = if r.active() {
+            At::Live(run)
+        } else {
+            At::Step(r.last)
+        };
+        self.race_view = None;
+        self.select(at);
+    }
+
+    // ------------------------------------------------------------ in place of the composer
+
+    /// Whether what is typed while a question stands belongs to the composer. On the screens for accounts and plugins it
+    /// may be a key or a password, which must not show up anywhere else.
+    pub(crate) fn drafts(&self) -> bool {
+        !self.desk.open && !matches!(self.page, Some(Page::Connect(_) | Page::Shelf(_)))
+    }
+
+    /// What a key means to a question with `n` answers. An answer is marked first, by an arrow or its number, and only
+    /// enter gives it. Letters are never one: they belong to what the user is writing, and are kept there.
+    fn answer_key(
+        &mut self,
+        code: KeyCode,
+        plain: bool,
+        n: usize,
+        shown: Option<Duration>,
+    ) -> Meant {
+        let now = self.now;
+        // Someone who was typing when it appeared did not mean it.
+        let armed = shown.is_some_and(|s| now >= s + ASK_ARMS);
+        let writing = self.wrote.is_some_and(|t| now < t + ASK_QUIET);
+        let writes = self.drafts();
+        let busy = writing || writes && !self.editor.is_empty();
+        let more = self.hits.ask_more;
+        match code {
+            KeyCode::Char(' ') if more && !busy => self.ask_scroll += 4,
+            KeyCode::Char(c) if plain => {
+                let digit = c
+                    .to_digit(10)
+                    .map(|d| d as usize)
+                    .filter(|d| (1..=n).contains(d));
+                if let Some(d) = digit.filter(|_| !busy) {
+                    (self.mark, self.digit) = (Some(d - 1), Some(c));
+                    return Meant::Nothing;
+                }
+                // A number may have been the first word of the sentence.
+                let first = self.digit.take();
+                self.mark = None;
+                self.wrote = Some(now);
+                if writes {
+                    first
+                        .into_iter()
+                        .chain([c])
+                        .for_each(|c| self.editor.insert(c.encode_utf8(&mut [0; 4])));
+                }
+            }
+            KeyCode::Backspace if self.digit.take().is_some() => self.mark = None,
+            KeyCode::Backspace if writes && !self.editor.is_empty() => {
+                self.wrote = Some(now);
+                self.mark = None;
+                self.editor.backspace();
+            }
+            KeyCode::PageUp => self.ask_scroll = self.ask_scroll.saturating_sub(4),
+            KeyCode::PageDown if more => self.ask_scroll += 4,
+            KeyCode::Enter if !armed => (self.mark, self.digit) = (None, None),
+            _ if !armed => {}
+            KeyCode::Esc => return Meant::No,
+            KeyCode::Up if more => self.ask_scroll = self.ask_scroll.saturating_sub(4),
+            KeyCode::Down if more => self.ask_scroll += 4,
+            KeyCode::Down | KeyCode::Tab => {
+                self.mark = Some(self.mark.map_or(0, |m| (m + 1) % n));
+                self.digit = None;
+            }
+            // Up and enter also bring back and send the last prompt, so that must never agree to anything.
+            KeyCode::Up | KeyCode::BackTab => {
+                self.mark = Some(self.mark.map_or(n - 1, |m| (m + n - 1) % n));
+                self.digit = None;
+            }
+            KeyCode::Enter => match self.mark.take() {
+                Some(m) => {
+                    self.digit = None;
+                    return Meant::Answer(m);
+                }
+                None if writing => self.wrote = Some(now),
+                None => self.say("↑ ↓ marks an answer, enter gives it", Tone::Plain),
+            },
+            _ => {}
+        }
+        Meant::Nothing
+    }
+
+    fn question_key(&mut self, code: KeyCode, plain: bool) {
+        let Some(q) = self.asks.front() else { return };
+        let (id, shown, always) = (q.id, q.shown, q.always.is_some());
+        let command = if q.open.is_some() {
+            self.open_key(code, plain)
+        } else {
+            let meant = self.answer_key(code, plain, 2 + always as usize, shown);
+            // Nobody agrees to something they were not shown to the end.
+            // The no is the last one, after both ways to agree.
+            let no = 1 + always as usize;
+            if self.hits.ask_more && matches!(meant, Meant::Answer(i) if i < no) {
+                self.ask_scroll += 4;
+                return;
+            }
+            match meant {
+                Meant::Nothing => None,
+                Meant::Answer(0) => Some(Command::Answer { id, yes: true }),
+                Meant::Answer(1) if always => Some(Command::AnswerAlways { id }),
+                Meant::Answer(_) | Meant::No => {
+                    self.acts(Pose::Block, ms(2200));
+                    Some(Command::Answer { id, yes: false })
+                }
+            }
+        };
+        let Some(command) = command else { return };
+        self.asks.pop_front();
+        self.desk.answered(self.now, id);
+        self.outbox.push(command);
+        self.moving(ms(200));
+        self.show_ask();
+    }
+
+    /// The keys of a question that wants one of several answers, or words. None: nothing is decided yet.
+    fn open_key(&mut self, code: KeyCode, plain: bool) -> Option<Command> {
+        let (now, drafts) = (self.now, self.drafts());
+        let q = self.asks.front_mut()?;
+        let (id, shown) = (q.id, q.shown);
+        let o = q.open.as_mut()?;
+        let n = o.choices.len();
+        if let Some(text) = &mut o.text {
+            match code {
+                KeyCode::Char(c) if plain => text.push(c),
+                KeyCode::Char('u') => text.clear(),
+                KeyCode::Backspace => drop(text.pop()),
+                KeyCode::Enter if !text.trim().is_empty() => {
+                    return Some(Command::Reply {
+                        id,
+                        said: vec![text.trim().into()],
+                    });
+                }
+                KeyCode::Esc if n == 0 => return Some(Command::Answer { id, yes: false }),
+                KeyCode::Esc => o.text = None,
+                _ => {}
+            }
+            return None;
+        }
+        let writing = self.wrote.is_some_and(|t| now < t + ASK_QUIET);
+        let busy = writing || drafts && !self.editor.is_empty();
+        let armed = shown.is_some_and(|s| now >= s + ASK_ARMS);
+        // Without choices the first letter begins the answer, unless something else is being written.
+        if let (0, KeyCode::Char(c), true) = (n, code, plain && !busy && armed) {
+            o.text = Some(c.into());
+            return None;
+        }
+        let several = o.several;
+        let marked = self.mark.filter(|&m| m < n);
+        let pick = match code {
+            KeyCode::Char(' ') if !busy => marked,
+            KeyCode::Char(c) if plain && !busy => c
+                .to_digit(10)
+                .map(|d| d as usize)
+                .filter(|d| (1..=n).contains(d))
+                .map(|d| d - 1),
+            _ => None,
+        };
+        if let Some(i) = pick.filter(|_| several) {
+            match o.picked.iter().position(|p| *p == i) {
+                Some(at) => drop(o.picked.remove(at)),
+                None => o.picked.push(i),
+            }
+            (self.mark, self.digit) = (Some(i), None);
+            return None;
+        }
+        let other = (o.typed || n == 0) as usize;
+        match self.answer_key(code, plain, n + other, shown) {
+            Meant::Nothing => None,
+            Meant::No => Some(Command::Answer { id, yes: false }),
+            Meant::Answer(i) => {
+                let o = self.asks.front_mut()?.open.as_mut()?;
+                if i >= n {
+                    o.text = Some(String::new());
+                    return None;
+                }
+                let mut picked = std::mem::take(&mut o.picked);
+                if picked.is_empty() {
+                    picked.push(i);
+                }
+                picked.sort_unstable();
+                let said = picked.iter().map(|&n| o.choices[n].label.clone()).collect();
+                Some(Command::Reply { id, said })
+            }
+        }
+    }
+
+    fn confirm_key(&mut self, code: KeyCode, plain: bool) {
+        self.hits.ask_more = false;
+        let yes = match self.answer_key(code, plain, 2, Some(self.asked_at)) {
+            Meant::Nothing => return,
+            Meant::Answer(i) => i == 0,
+            Meant::No => false,
+        };
+        let Some(c) = self.confirm.take() else { return };
+        self.moving(ms(200));
+        match c {
+            Confirm::Unapply { id, .. } if yes => self.outbox.push(Command::Unapply { id }),
+            Confirm::Restore { id, .. } if yes => self.outbox.push(Command::Restore { id }),
+            Confirm::Restore { .. } => self.say(
+                "Left as it is. Nothing can be applied until those files are put back",
+                Tone::Bad,
+            ),
+            Confirm::Unapply { .. } => {}
+        }
+    }
+
+    fn page_key(&mut self, code: KeyCode, ctrl: bool) {
+        if let Some(Page::Review {
+            picking: Some(_), ..
+        }) = self.page
+        {
+            return self.choose_files(code);
+        }
+        let room = (self.hits.text.height as usize).saturating_sub(2).max(1);
+        let bottom = usize::MAX / 2;
+        let answers = self.rulings();
+        let asks = !answers.is_empty();
+        match code {
+            KeyCode::Down | KeyCode::Tab | KeyCode::Right if asks => {
+                self.mark = Some(self.mark.map_or(0, |m| (m + 1) % answers.len()));
+            }
+            KeyCode::Up | KeyCode::BackTab | KeyCode::Left if asks => {
+                self.mark = Some(self.mark.map_or(answers.len() - 1, |m| {
+                    (m + answers.len() - 1) % answers.len()
+                }));
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.page_scroll = self.page_scroll.saturating_sub(1)
+            }
+            KeyCode::Down | KeyCode::Char('j') => self.page_scroll += 1,
+            KeyCode::PageUp | KeyCode::Char('b') => {
+                self.page_scroll = self.page_scroll.saturating_sub(room);
+            }
+            KeyCode::PageDown | KeyCode::Char(' ' | 'f') => self.page_scroll += room,
+            KeyCode::Home | KeyCode::Char('g') => self.page_scroll = 0,
+            KeyCode::End | KeyCode::Char('G') => self.page_scroll = bottom,
+            KeyCode::Char('a') if matches!(self.page, Some(Page::Diff { .. })) => {
+                if let Some(Page::Diff { step }) = self.page {
+                    self.review(step);
+                }
+            }
+            KeyCode::Char(c @ '1'..='9')
+                if !ctrl && (c as usize - '1' as usize) < answers.len() =>
+            {
+                self.mark = Some(c as usize - '1' as usize);
+            }
+            // That was meant for what stood there before.
+            KeyCode::Enter if self.now < self.asked_at + ASK_ARMS => self.mark = None,
+            KeyCode::Enter => match self.mark.take().and_then(|m| answers.get(m)).map(|a| a.0) {
+                Some(Ruling::Apply) => self.agree(),
+                Some(Ruling::Commits) => self.agree_commits(false),
+                Some(Ruling::Refs) => self.agree_commits(true),
+                Some(Ruling::Choose) => {
+                    if let Some(Page::Review { picking, .. }) = &mut self.page {
+                        *picking = Some(0);
+                    }
+                    self.page_scroll = 0;
+                    self.changed();
+                }
+                Some(Ruling::No) => self.close_page(),
+                None => {}
+            },
+            // The next command, note, shell line or file can be typed at once.
+            KeyCode::Char('/' | '#' | '!' | '@')
+                if !ctrl && matches!(self.page, Some(Page::Report { .. })) =>
+            {
+                self.close_page();
+                self.key(KeyEvent::new(code, KeyModifiers::NONE));
+            }
+            KeyCode::Esc | KeyCode::Char('q') => self.close_page(),
+            _ => {}
+        }
+    }
+
+    /// Which files of the review are to be applied.
+    fn choose_files(&mut self, code: KeyCode) {
+        let room = (self.hits.text.height as usize).saturating_sub(4).max(1);
+        let Some(Page::Review {
+            plan: Some(p),
+            out,
+            picking,
+            ..
+        }) = &mut self.page
+        else {
+            return;
+        };
+        let n = p.changes.len();
+        let Some(at) = picking.filter(|_| n > 0) else {
+            return;
+        };
+        let free = |i: &usize| !p.conflicts.contains(&p.changes[*i].path);
+        match code {
+            KeyCode::Up | KeyCode::Char('k') => *picking = Some(at.saturating_sub(1)),
+            KeyCode::Down | KeyCode::Char('j') => *picking = Some((at + 1).min(n - 1)),
+            KeyCode::PageUp => *picking = Some(at.saturating_sub(room)),
+            KeyCode::PageDown => *picking = Some((at + room).min(n - 1)),
+            KeyCode::Char(' ' | 'x') if free(&at) => {
+                if !out.remove(&at) {
+                    out.insert(at);
+                }
+            }
+            KeyCode::Char('a') => {
+                let all: std::collections::HashSet<usize> = (0..n).filter(free).collect();
+                *out = if out.is_empty() {
+                    all
+                } else {
+                    Default::default()
+                };
+            }
+            KeyCode::Enter | KeyCode::Esc => *picking = None,
+            _ => return,
+        }
+        match picking {
+            // The marked one stays in view. Two rows stand above the first.
+            Some(at) => {
+                self.page_scroll = self.page_scroll.clamp((*at + 3).saturating_sub(room), *at)
+            }
+            None => {
+                self.page_scroll = 0;
+                self.ask_anew();
+            }
+        }
+        self.changed();
+    }
+
+    /// Yes to the review.
+    fn agree(&mut self) {
+        // As words of a line, where a space and a quote need a backslash. An @ in front would be taken off.
+        let name = |c: &rw_core::Change| {
+            let shown = c.path.to_string_lossy();
+            let odd = |c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '\\');
+            let quoted = shown.chars().fold(
+                String::new(),
+                |s, c| if odd(c) { s + "\\" } else { s } + &c.to_string(),
+            );
+            if quoted.starts_with('@') {
+                format!("./{quoted}")
+            } else {
+                quoted
+            }
+        };
+        let names = self
+            .wanted_files()
+            .into_iter()
+            .map(name)
+            .collect::<Vec<_>>()
+            .join(" ");
+        if let Some(Page::Review {
+            step,
+            plan: Some(p),
+            sent,
+            out,
+            ..
+        }) = &mut self.page
+            && !*sent
+            && !names.is_empty()
+        {
+            *sent = true;
+            self.outbox
+                .push(match out.is_empty() && p.conflicts.is_empty() {
+                    true => Command::Apply { step: *step },
+                    false => Command::Action {
+                        at: *step,
+                        name: "apply-only".into(),
+                        args: names,
+                    },
+                });
+        }
+    }
+
+    /// True when the key is used up.
+    fn travel_key(&mut self, code: KeyCode, plain: bool) -> bool {
+        match code {
+            KeyCode::Left => self.back(),
+            KeyCode::Right => self.forward(),
+            KeyCode::Up => self.change_lane(false),
+            KeyCode::Down => self.change_lane(true),
+            KeyCode::Home => self.go_to_start(),
+            KeyCode::End => self.go_to_end(),
+            KeyCode::PageUp => self.talk.page(-1, self.now),
+            KeyCode::PageDown => self.talk.page(1, self.now),
+            KeyCode::Enter => {
+                self.end_travel(true);
+                if self.forks() {
+                    self.say("Your next prompt starts a new branch here", Tone::Plain);
+                }
+            }
+            KeyCode::Esc => self.end_travel(false),
+            // The tape is still there when it closes.
+            KeyCode::Char('?') if plain => self.open_page(Page::Help),
+            KeyCode::Char('+' | '=') => self.zoom(-1),
+            KeyCode::Char('-') => self.zoom(1),
+            KeyCode::Char('a') if plain => self.command("apply", ""),
+            KeyCode::Char('d') if plain => self.command("diff", ""),
+            KeyCode::Char('c') if plain => match self.last_check.clone() {
+                Some(line) => self.command("check", &line),
+                None => {
+                    self.end_travel(true);
+                    self.editor.set("/check ");
+                }
+            },
+            // Anything else is the start of a prompt, from here.
+            KeyCode::Char(_) if plain => {
+                self.end_travel(true);
+                return false;
+            }
+            _ => {}
+        }
+        true
+    }
+
+    fn zoom(&mut self, by: isize) {
+        let n = crate::draw::tape::ZOOMS.len() as isize;
+        let to = (self.hits.zoom as isize + by).clamp(0, n);
+        self.tape.manual = Some(to as usize);
+        self.touch();
+    }
+
+    fn popup_key(&mut self, code: KeyCode, ctrl: bool) -> bool {
+        let kind = self.popup.as_ref().map(|p| p.kind);
+        let themes = kind == Some(Kind::Theme);
+        match code {
+            KeyCode::Left | KeyCode::Char('-') if kind == Some(Kind::Race) => {
+                self.more_lanes(false)
+            }
+            KeyCode::Right | KeyCode::Char('+' | '=') if kind == Some(Kind::Race) => {
+                self.more_lanes(true)
+            }
+            // That is the prompt already.
+            KeyCode::Char(_) if kind == Some(Kind::Race) && !ctrl => {
+                self.close_popup();
+                return false;
+            }
+            KeyCode::Left | KeyCode::Right if themes && self.editor.is_empty() => {
+                const ALL: [Mode; 3] = [Mode::Auto, Mode::Dark, Mode::Light];
+                let now = ALL
+                    .iter()
+                    .position(|m| *m == self.look.version)
+                    .unwrap_or(0);
+                self.look.version = ALL[(now + if code == KeyCode::Left { 2 } else { 1 }) % 3];
+                self.apply_look();
+            }
+            KeyCode::Delete if kind == Some(Kind::Jobs) => self.stop_job(),
+            KeyCode::Char('x') if ctrl && kind == Some(Kind::Jobs) => self.stop_job(),
+            KeyCode::Up => self.popup_move(-1),
+            KeyCode::Down => self.popup_move(1),
+            KeyCode::Char('p') if ctrl => self.popup_move(-1),
+            KeyCode::Char('n') if ctrl => self.popup_move(1),
+            KeyCode::Char('r') if ctrl => self.popup_move(1),
+            KeyCode::PageUp => self.popup_move(-5),
+            KeyCode::PageDown => self.popup_move(5),
+            KeyCode::Esc => {
+                let word = self.popup.as_ref().is_some_and(|p| p.draft.is_none());
+                self.close_popup();
+                // The word stays; only the list goes.
+                if word && self.editor.raw() == "/" {
+                    self.editor.set("");
+                }
+                match kind {
+                    Some(Kind::Race) => self.armed = None,
+                    Some(Kind::Runner) => self.race_list(self.lane + 1),
+                    Some(Kind::Find) => self.talk.follow(),
+                    _ => {}
+                }
+            }
+            // No model has that name. What was typed stays, to be corrected.
+            KeyCode::Tab | KeyCode::Enter
+                if self.popup.as_ref().is_some_and(|p| {
+                    matches!(p.kind, Kind::Model | Kind::Runner) && p.list.is_empty()
+                }) => {}
+            KeyCode::Tab => self.pick(false),
+            // What was typed runs, not what is only similar to it.
+            KeyCode::Enter
+                if self
+                    .popup
+                    .as_ref()
+                    .is_some_and(|p| p.kind == Kind::Shell && !p.moved) =>
+            {
+                self.popup = None;
+                return false;
+            }
+            KeyCode::Enter => self.pick(true),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Take the marked line of the list. `go` runs it if it needs nothing more.
+    pub(crate) fn pick(&mut self, go: bool) {
+        let Some(p) = self.popup.take() else { return };
+        self.wrote = None;
+        self.moving(ms(120));
+        let Some(pick) = p.list.get(p.at).cloned() else {
+            self.end_theme(false);
+            if let Some(d) = p.draft {
+                self.editor.set(&d);
+            }
+            return;
+        };
+        let word = |c: char| {
+            let b = self.editor.before_cursor();
+            b.len() - b.rfind(c).unwrap_or(0)
+        };
+        match p.kind {
+            Kind::Command => {
+                let n = word('/');
+                if go && !pick.args.starts_with('<') {
+                    self.editor.take();
+                    return self.command(&pick.value, "");
+                }
+                self.editor.replace_before(n, &format!("/{} ", pick.value));
+            }
+            Kind::File => {
+                let n = word('@');
+                self.editor.replace_before(n, &format!("@{} ", pick.value));
+            }
+            Kind::Shell => self.editor.set(&format!("!{}", pick.value)),
+            Kind::History => self.editor.set(&pick.value),
+            kind => {
+                self.editor.set(p.draft.as_deref().unwrap_or(""));
+                self.chosen(kind, &pick.value);
+            }
+        }
+    }
+
+    fn chosen(&mut self, kind: Kind, value: &str) {
+        match kind {
+            Kind::Theme => {
+                self.old_look.get_or_insert(self.look.clone());
+                self.look.theme = value.into();
+                self.end_theme(true);
+            }
+            Kind::Model => {
+                self.wants_model = Some(value.into());
+                self.outbox.push(Command::SetModel {
+                    model: Some(value.into()),
+                    effort: None,
+                });
+            }
+            Kind::Jobs => self.open_job(value),
+            Kind::Effort => self.outbox.push(Command::SetModel {
+                model: None,
+                effort: Some(value.into()),
+            }),
+            Kind::Race => match value.parse::<usize>() {
+                Ok(lane) => {
+                    self.lane = lane;
+                    self.choose(Kind::Runner);
+                }
+                // The command as it would be typed, to write the check behind it.
+                Err(_) if value == "check" => {
+                    let a = self.armed.as_ref();
+                    let (n, check) = a.map_or((3, ""), |a| {
+                        (a.lanes.len(), a.check.as_deref().unwrap_or(""))
+                    });
+                    self.editor.set(&format!("/race {n} {check}"));
+                    self.say(
+                        "Write the command that says which lane is right",
+                        Tone::Plain,
+                    );
+                }
+                Err(_) => {}
+            },
+            Kind::Runner => {
+                let lane = self.lane;
+                if let Some(l) = self.armed.as_mut().and_then(|a| a.lanes.get_mut(lane)) {
+                    *l = Some(value.to_string()).filter(|v| !v.is_empty());
+                }
+                // The next lane is the likely next thing to choose.
+                self.race_list(lane + 2);
+            }
+            Kind::Session if self.can_switch => {
+                self.leave = Leave::Open(value.into());
+                self.outbox.push(Command::Quit);
+                self.quit = true;
+            }
+            Kind::Session => {
+                let how = format!("{} --session {value}", self.name);
+                self.effects.push(Effect::Copy(how.clone()));
+                self.say(format!("Copied: {how}"), Tone::Good);
             }
             _ => {}
         }
     }
 
-    /// Single letters that act on an empty prompt. Since a prompt may well start with one of them, `panel_key` turns
-    /// the letter back into text as soon as another one follows.
-    fn shortcut(&mut self, c: char) -> bool {
-        match c {
-            'a' if self.layer_step().is_some() => self.open_apply(),
-            'u' if self.applied.is_some() => self.open_unapply(),
-            '?' => self.open_help(),
-            '-' => self.zoom(true),
-            '=' | '+' => self.zoom(false),
-            _ => return false,
-        }
-        self.opened_by = Some(c);
-        true
-    }
+    // ------------------------------------------------------------ sending
 
-    /// Whether the key should go on to its normal meaning.
-    fn panel_key(&mut self, code: KeyCode, plain: bool) -> bool {
-        let opened_by = self.opened_by;
-        match (&mut self.overlay, code) {
-            (Some(Overlay::Apply { scroll, .. }), KeyCode::Up) => {
-                *scroll = scroll.saturating_sub(1)
-            }
-            (Some(Overlay::Apply { scroll, .. }), KeyCode::Down) => *scroll += 1,
-            (Some(Overlay::Apply { scroll, .. }), KeyCode::PageUp) => {
-                *scroll = scroll.saturating_sub(15)
-            }
-            (Some(Overlay::Apply { scroll, .. }), KeyCode::PageDown) => *scroll += 15,
-            (
-                Some(Overlay::Apply {
-                    step,
-                    plan: Some(plan),
-                    sent,
-                    error,
-                    ..
-                }),
-                KeyCode::Enter,
-            ) => {
-                if !*sent && plan.conflicts.is_empty() && !plan.changes.is_empty() {
-                    (*sent, *error) = (true, None);
-                    self.outbox.push(Command::Apply { step: *step });
-                }
-            }
-            (Some(Overlay::Apply { .. }), KeyCode::Enter) => {}
-            (Some(Overlay::Unapply { id, .. }), KeyCode::Enter) => {
-                self.outbox.push(Command::Unapply { id: id.clone() });
-                self.close_panel();
-            }
-            (_, KeyCode::Char(c)) if plain => {
-                let typing = !matches!(self.overlay, Some(Overlay::Help));
-                self.close_panel();
-                if typing {
-                    let mut text: String = opened_by.into_iter().collect();
-                    text.push(c);
-                    self.editor.insert(&text);
-                } else {
-                    return !matches!(c, '?' | 'q');
-                }
-            }
-            (_, KeyCode::Esc | KeyCode::Enter) => self.close_panel(),
-            _ => {
-                self.close_panel();
-                return true;
-            }
-        }
-        false
-    }
-
-    fn sideways(&mut self, right: bool, columns: bool) {
-        match (self.view, columns) {
-            (View::Race(id), true) => {
-                let runs = self
-                    .races
-                    .get(&id)
-                    .map(|r| r.runs.clone())
-                    .unwrap_or_default();
-                let here = runs
-                    .iter()
-                    .position(|&r| Some(r) == self.run_at())
-                    .unwrap_or(0);
-                let to = if right {
-                    here + 1
-                } else {
-                    here.saturating_sub(1)
-                };
-                if let Some(&r) = runs.get(to) {
-                    self.select_run(r);
-                }
-            }
-            _ if right => self.forward(),
-            _ => self.back(),
-        }
-    }
-
-    pub(crate) fn select_run(&mut self, id: RunId) {
-        if let Some(r) = self.runs.get(&id) {
-            self.select(if r.active() {
-                At::Live(id)
+    pub(crate) fn submit(&mut self) {
+        // Whoever sends it has finished writing, and may answer what it brings up.
+        self.wrote = None;
+        let text = self.editor.text();
+        let line = text.trim();
+        if line.is_empty() {
+            // Enter once more passes the newest of what waits into the run that is going.
+            let run = if self.race_view.is_some() {
+                None
             } else {
-                At::Step(r.last)
-            });
-        }
-    }
-
-    fn escape(&mut self) {
-        if self.armed.take().is_some() {
-            return;
-        }
-        if !self.editor.is_empty() {
-            self.editor.take();
-        } else if self.show_files {
-            self.show_files = false;
-        } else if self.whole {
-            self.toggle_whole();
-        } else if let View::Race(_) = self.view {
-            self.toggle_race();
-        } else {
-            self.go_to_end();
-        }
-    }
-
-    fn tab(&mut self) {
-        let text = self.editor.text().to_string();
-        if text.starts_with('/') && !text.contains(' ') {
-            if let Some((name, _)) = COMMANDS.iter().find(|(n, _)| n.starts_with(&text)) {
-                self.editor.set(&format!(
-                    "{name}{}",
-                    if *name == "/race" { " " } else { "" }
-                ));
-            }
-        } else if text.is_empty() && self.tree.steps.len() <= 1 {
-            self.editor.set(crate::draw::panels::EXAMPLE);
-        } else if !self.hits.wide {
-            self.show_files = !self.show_files;
-        } else {
-            let files = self
-                .side_step()
-                .and_then(|s| self.tree.get(s))
-                .map_or(0, |s| s.changes.len());
-            self.jump_file(if self.file + 1 < files {
-                self.file + 1
+                Some(self.at)
+            };
+            if let Some(At::Live(run)) = run
+                && let Some(text) = self.queued.pop()
+            {
+                self.passed.push((run, text.clone()));
+                self.outbox.push(Command::Steer { run, text });
+                self.moving(ms(160));
             } else {
-                0
-            });
-        }
-    }
-
-    pub(crate) fn jump_file(&mut self, file: usize) {
-        self.file = file;
-        self.side_scroll = crate::draw::side::offset_of(self, file);
-    }
-
-    fn toggle_whole(&mut self) {
-        self.whole = !self.whole;
-        self.show_files = self.whole && !self.hits.wide;
-        (self.side_scroll, self.file) = (0, 0);
-        self.settle_diff();
-    }
-
-    fn toggle_race(&mut self) {
-        let last = self.races.keys().last().copied();
-        self.view = match (self.view, last) {
-            (View::Talk, Some(id)) => {
-                let runs = &self.races[&id].runs;
-                if !self.run_at().is_some_and(|r| runs.contains(&r))
-                    && let Some(&r) = runs.first()
-                {
-                    self.select_run(r);
-                }
-                View::Race(id)
+                self.retry_now();
             }
-            _ => View::Talk,
-        };
-    }
-
-    fn zoom(&mut self, out: bool) {
-        let now = self.tape.manual.unwrap_or(self.hits.zoom);
-        let last = crate::draw::tape::ZOOMS.len();
-        self.tape.manual = Some(if out {
-            (now + 1).min(last)
-        } else {
-            now.saturating_sub(1)
-        });
-    }
-
-    fn open_help(&mut self) {
-        self.overlay = Some(Overlay::Help);
-        self.open_panel();
-    }
-
-    fn open_apply(&mut self) {
-        match self.layer_step() {
-            Some(step) => {
-                self.overlay = Some(Overlay::Apply {
-                    step,
-                    plan: None,
-                    sent: false,
-                    error: None,
-                    scroll: 0,
-                });
-                self.outbox.push(Command::PlanApply { step });
-                self.ask_diff(step, true);
-                self.open_panel();
-            }
-            None => self.say(
-                "Nothing to apply: no step up to here has files",
-                Tone::Plain,
-            ),
-        }
-        self.opened_by = None;
-    }
-
-    fn open_unapply(&mut self) {
-        match self.applied.clone() {
-            Some((step, id, files)) => {
-                self.overlay = Some(Overlay::Unapply { id, step, files });
-                self.open_panel();
-            }
-            None => self.say("Nothing has been applied", Tone::Plain),
-        }
-        self.opened_by = None;
-    }
-
-    fn arm_race(&mut self, to: Option<Armed>) {
-        self.armed = match (to, &self.armed) {
-            (Some(a), _) => Some(a),
-            (None, Some(_)) => None,
-            (None, None) => Some(Armed {
-                lanes: 3,
-                check: self.last_check.clone(),
-            }),
-        };
-    }
-
-    fn interrupt(&mut self) {
-        if self.now < self.quit_until {
-            return self.leave();
-        }
-        self.overlay = None;
-        let mine = self
-            .run_at()
-            .and_then(|r| self.runs.get(&r))
-            .filter(|r| r.active())
-            .map(|r| (r.id, r.race));
-        let stop: Vec<RunId> = self
-            .live()
-            .filter(|r| match mine {
-                Some((id, race)) => r.id == id || (race.is_some() && r.race == race),
-                None => true,
-            })
-            .map(|r| r.id)
-            .collect();
-        if stop.is_empty() && !self.editor.is_empty() {
-            self.editor.take();
-            return;
-        }
-        let what = if stop.is_empty() { "" } else { "Stopping. " };
-        self.outbox
-            .extend(stop.into_iter().map(|run| Command::Cancel { run }));
-        self.say(format!("{what}ctrl+c again quits"), Tone::Plain);
-        self.quit_until = self.now + ms(2500);
-    }
-
-    fn leave(&mut self) {
-        self.quit = true;
-        self.outbox.push(Command::Quit);
-    }
-
-    fn submit(&mut self) {
-        let text = self.editor.text().trim().to_string();
-        if let Some(head) = self.editor.text().strip_suffix('\\') {
-            let head = head.to_string();
-            self.editor.set(&format!("{head}\n"));
-            return;
-        }
-        if text.is_empty() {
-            if let View::Race(_) = self.view {
-                self.view = View::Talk;
-            }
-            return;
-        }
-        if self.editor.text().starts_with('/') && self.slash(&text) {
             return;
         }
         if !self.ready {
-            return self.say("Still starting", Tone::Plain);
+            self.hasty = Some(text);
+            return self.say("Goes out as soon as the session is open", Tone::Plain);
         }
-        let live = match self.at {
-            At::Live(r) => Some(r),
-            At::Step(_) => None,
-        };
-        if let (Some(run), None) = (live, &self.armed) {
-            self.editor.take();
-            let text = match self.queued.take() {
-                Some((_, before)) => format!("{before}\n{text}"),
-                None => text,
-            };
-            self.queued = Some((run, text));
-            return;
-        }
-        self.editor.take();
-        let (at, armed) = (self.anchor(), self.armed.take());
-        self.sent = Some((text.clone(), armed.clone()));
-        self.outbox.push(match armed {
-            Some(Armed { lanes, check }) => Command::Race {
-                at,
-                text,
-                lanes,
-                check,
-            },
-            None => Command::Prompt { at, text },
-        });
-        self.view = View::Talk;
-        self.whole = false;
-        self.show_files = false;
-    }
-
-    /// Whether `text` was a command. An unknown one is not sent to the model: it is nearly always a typo.
-    fn slash(&mut self, text: &str) -> bool {
-        let (name, rest) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
-        if name.len() < 2 || !name[1..].chars().all(|c| c.is_ascii_lowercase()) {
-            return false;
-        }
-        self.editor.take();
-        match name {
-            "/race" => {
-                let (first, check) = rest.trim().split_once(' ').unwrap_or((rest.trim(), ""));
-                let (lanes, check) = match first.parse::<u32>() {
-                    Ok(n) => (n, check),
-                    Err(_) => (3, rest),
-                };
-                if !(2..=6).contains(&lanes) {
-                    self.say("A race takes 2 to 6 lanes", Tone::Bad);
-                    self.editor.set(text);
-                    return true;
-                }
-                let check = Some(one_line(check)).filter(|c| !c.is_empty());
-                self.last_check = check.clone().or(self.last_check.take());
-                self.arm_race(Some(Armed { lanes, check }));
+        if let Some(rest) = line.strip_prefix('/')
+            && let (name, args) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""))
+            && !name.is_empty()
+            && !name.contains('/')
+        {
+            if self.knows(name) {
+                self.editor.take();
+                self.popup = None;
+                return self.command(name, args.trim());
             }
-            "/diff" => self.toggle_whole(),
-            "/apply" => self.open_apply(),
-            "/unapply" => self.open_unapply(),
-            "/help" => self.open_help(),
-            "/quit" => self.leave(),
-            _ => {
-                self.editor.set(text);
-                self.say(
-                    format!("No command {name}. Start with a space to send it as text"),
+            if self.no_command.take().is_none_or(|l| l != line) {
+                self.no_command = Some(line.to_string());
+                return self.say(
+                    format!("There is no /{name}. / lists what there is, enter again sends this as a prompt"),
                     Tone::Bad,
                 );
             }
         }
-        true
+        let busy = self.race_view.is_some() || matches!(self.at, At::Live(_));
+        if let Some(cmd) = line
+            .strip_prefix('!')
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+        {
+            if busy {
+                return self.say("Wait for this to finish, or stop it with esc", Tone::Plain);
+            }
+            let (at, line) = (self.anchor(), cmd.to_string());
+            self.editor.take();
+            self.sent = Some((String::new(), None));
+            self.outbox.push(Command::Shell { at, line });
+            return self.sent_off();
+        }
+        // "#42 crashes" is about an issue.
+        if let Some(note) = line.strip_prefix("# ")
+            && !line.contains('\n')
+            && !note.trim().is_empty()
+        {
+            let args = note.trim().to_string();
+            self.editor.take();
+            self.asked_report = true;
+            return self.outbox.push(Command::Action {
+                at: self.anchor(),
+                name: "memory".into(),
+                args,
+            });
+        }
+        if busy {
+            if self.armed.is_some() {
+                return self.say(
+                    "A race can start when this is finished. esc stops it",
+                    Tone::Plain,
+                );
+            }
+            self.queued.push(self.editor.take());
+            self.moving(ms(160));
+            return;
+        }
+        let text = self.editor.take();
+        let lost = self.names_nothing(&text);
+        self.prompt(text);
+        if let Some(name) = lost {
+            self.say(
+                format!("There is no file {name} here, so it was sent as plain text"),
+                Tone::Plain,
+            );
+        }
     }
+
+    /// Whether there is such a command, here or in the engine.
+    fn knows(&self, name: &str) -> bool {
+        crate::popup::COMMANDS.iter().any(|c| c.0 == name)
+            || [
+                "clear",
+                "exit",
+                "resume",
+                "memory",
+                "agents",
+                "hooks",
+                "context",
+                "cost",
+                "init",
+                "mcp",
+                "permissions",
+            ]
+            .contains(&name)
+            || self.actions.iter().any(|a| a.name == name)
+    }
+
+    /// End the wait for the server in whatever is being watched.
+    fn retry_now(&mut self) {
+        let race = self
+            .race_view
+            .and_then(|r| self.races.get(&r))
+            .map(|r| r.runs.clone());
+        let watched = race.unwrap_or_else(|| match self.at {
+            At::Live(r) => vec![r],
+            _ => vec![],
+        });
+        for run in watched {
+            if self
+                .runs
+                .get(&run)
+                .is_some_and(|r| r.active() && r.wait.is_some())
+            {
+                self.outbox.push(Command::RetryNow { run });
+            }
+        }
+    }
+
+    fn prompt(&mut self, text: String) {
+        let at = self.anchor();
+        let armed = self.armed.take();
+        let text = if self.plan && !text.starts_with('/') {
+            format!("/plan {text}")
+        } else {
+            text
+        };
+        self.sent = Some((text.clone(), armed.clone()));
+        self.outbox.push(match armed {
+            Some(a) => {
+                if a.check.is_some() {
+                    self.last_check = a.check.clone();
+                }
+                match a.lanes.iter().any(Option::is_some) {
+                    true => Command::RaceWith {
+                        at,
+                        text,
+                        lanes: a.lanes,
+                        check: a.check,
+                    },
+                    false => Command::Race {
+                        at,
+                        text,
+                        lanes: a.lanes.len() as u32,
+                        check: a.check,
+                    },
+                }
+            }
+            None => Command::Prompt { at, text },
+        });
+        self.sent_off();
+    }
+
+    fn sent_off(&mut self) {
+        self.popup = None;
+        self.notice = None;
+        self.talk.follow();
+        self.changed();
+        self.moving(ms(200));
+    }
+
+    pub(crate) fn review(&mut self, step: u32) {
+        self.commits = None;
+        self.outbox.push(Command::PlanApply { step });
+        self.ask_diff(step, true);
+        self.open_page(Page::Review {
+            step,
+            plan: None,
+            sent: false,
+            error: None,
+            out: Default::default(),
+            picking: None,
+        });
+    }
+
+    /// The check to offer: the last one of the user, or else the last test of the session whose exit code says how it
+    /// went.
+    fn likely_check(&self) -> Option<String> {
+        use crate::draw::verbs::{command, tells};
+        let test = |m: &Message| match m {
+            Message::Assistant { calls, .. } => calls
+                .iter()
+                .rev()
+                .filter(|c| tells(c))
+                .filter_map(command)
+                .map(str::trim)
+                .find(|c| !c.contains('\n'))
+                .map(String::from),
+            _ => None,
+        };
+        let steps = self.tree.steps.iter().rev();
+        let last = || steps.flat_map(|s| s.messages.iter().rev()).find_map(test);
+        self.last_check.clone().or_else(last)
+    }
+
+    /// The lanes of the next race, with this line of the list marked.
+    fn race_list(&mut self, line: usize) {
+        self.choose(Kind::Race);
+        if let Some(p) = &mut self.popup {
+            // The check is the last line. After the last lane it is next only if there is none yet.
+            let checked = self.armed.as_ref().is_some_and(|a| a.check.is_some());
+            let end = p.list.len().saturating_sub(checked as usize);
+            p.at = if line >= end { 0 } else { line };
+        }
+    }
+
+    pub(crate) fn command(&mut self, name: &str, args: &str) {
+        let at = self.anchor();
+        let some = |s: &str| Some(s.to_string()).filter(|s| !s.is_empty());
+        match name {
+            "help" => self.open_page(Page::Help),
+            "quit" | "exit" => {
+                self.outbox.push(Command::Quit);
+                self.quit = true;
+            }
+            "model" if args.is_empty() && self.open_connect(false) => {}
+            "model" if args.is_empty() => self.choose(Kind::Model),
+            "model"
+                if !crate::popup::may_be_model(args)
+                    && !self.models.iter().flatten().any(|m| m.id == args) =>
+            {
+                self.say("No model has that name. /model lists them", Tone::Bad);
+            }
+            "model" => self.chosen(Kind::Model, args),
+            "plugins" | "plugin" if self.open_shelf(crate::shelf::Kind::Plugins) => {}
+            "plugins" | "plugin" => self.say("There are no plugins here", Tone::Plain),
+            "mcp" if args.is_empty() && self.open_shelf(crate::shelf::Kind::Servers) => {}
+            "connect" if self.open_connect(true) => {}
+            "connect" => self.say("Nothing can be connected here", Tone::Plain),
+            "effort" if args.is_empty() => self.choose(Kind::Effort),
+            "effort" => self.chosen(Kind::Effort, args),
+            "theme" if args.is_empty() && self.theme.flat() => {
+                self.say("Themes need colours, and NO_COLOR is set", Tone::Plain);
+            }
+            "theme" if args.is_empty() => self.choose_theme(),
+            "theme" => self.set_look(args),
+            "buddy" if args == "desk" => self.say(
+                "Hue cannot leave the terminal in this version yet",
+                Tone::Plain,
+            ),
+            "buddy" => {
+                let on = match args {
+                    "show" | "on" => true,
+                    "hide" | "off" | "none" => false,
+                    _ => !self.has_buddy(),
+                };
+                self.show_buddy(on);
+                self.say(
+                    if on {
+                        "Hue is back"
+                    } else {
+                        "Hue went for a walk. /buddy calls it back"
+                    },
+                    Tone::Plain,
+                );
+            }
+            "cost" => {
+                let text = self.about_cost();
+                self.report("Cost".into(), text);
+            }
+            "jobs" if args.is_empty() => self.show_jobs(),
+            "sessions" | "resume" if self.sessions.is_empty() => {
+                self.say("This is the first session here", Tone::Plain);
+            }
+            "sessions" | "resume" => self.choose(Kind::Session),
+            "plan" if args.is_empty() => {
+                self.plan = !self.plan;
+                self.say(
+                    if self.plan { "Plan mode" } else { "Build mode" },
+                    Tone::Plain,
+                );
+            }
+            "plan" if matches!(self.at, At::Step(_)) => self.prompt(format!("/plan {args}")),
+            "diff" | "apply" => match self.layer_step() {
+                // The step the user is at is the one that counts and the one that is named, even when its files
+                // come from an earlier one.
+                Some(_) if name == "apply" => self.review(at),
+                Some(_) => {
+                    self.ask_diff(at, true);
+                    self.open_page(Page::Diff { step: at });
+                }
+                None => self.say("No files were changed up to here", Tone::Plain),
+            },
+            "unapply" => match self.applied.clone() {
+                Some((step, id, files)) => {
+                    self.confirm = Some(Confirm::Unapply { id, step, files });
+                    self.ask_anew();
+                    self.notice = None;
+                    self.moving(ms(200));
+                }
+                None => self.say("Nothing from this session is in your folder", Tone::Plain),
+            },
+            "undo" => self.undo(),
+            "new" | "clear" => {
+                if let At::Live(_) = self.at {
+                    return self.say("Stop this first with esc", Tone::Plain);
+                }
+                self.race_view = None;
+                self.select(At::Step(ROOT));
+                self.extras.retain(|e| e.0 != ROOT);
+                self.come_home();
+            }
+            "race" => {
+                if let At::Live(_) = self.at {
+                    return self.say("Wait for this to finish, or stop it with esc", Tone::Plain);
+                }
+                if self.race_view.is_some() {
+                    return self.say("The race is still on. esc stops it", Tone::Plain);
+                }
+                let (n, rest) = args.split_once(char::is_whitespace).unwrap_or((args, ""));
+                let (lanes, check) = match n.parse::<usize>() {
+                    Ok(n) => (Some(n), rest),
+                    Err(_) => (None, args),
+                };
+                if lanes.is_some_and(|n| !(2..=MOST_LANES).contains(&n)) {
+                    return self.say(format!("A race needs 2 to {MOST_LANES} lanes"), Tone::Bad);
+                }
+                // Who was chosen stays when only the check changes.
+                let old = self.armed.take();
+                let old_check = old.as_ref().and_then(|a| a.check.clone());
+                let mut who = old.map_or(vec![], |a| a.lanes);
+                who.resize(
+                    lanes.unwrap_or(if who.is_empty() { 3 } else { who.len() }),
+                    None,
+                );
+                self.armed = Some(Armed {
+                    lanes: who,
+                    check: some(check.trim())
+                        .or(old_check)
+                        .or_else(|| self.likely_check()),
+                });
+                self.notice = None;
+                self.moving(ms(160));
+                if args.is_empty() {
+                    self.race_list(0);
+                }
+            }
+            "check" => match some(args).or(self.last_check.clone()) {
+                Some(line) => {
+                    self.last_check = Some(line.clone());
+                    self.checking = Some((at, line.clone(), self.now));
+                    self.moving(ms(160));
+                    self.outbox.push(Command::Check { step: at, line });
+                }
+                None => self.say("Say what to run, such as /check cargo test", Tone::Plain),
+            },
+            "autocheck" => {
+                let line = some(args);
+                self.say(
+                    match &line {
+                        Some(l) => format!("Every change is tested with {}", one_line(l)),
+                        None => "Changes are not tested by themselves any more".into(),
+                    },
+                    Tone::Plain,
+                );
+                self.auto_check = line.clone();
+                self.outbox.push(Command::AutoCheck { line });
+            }
+            "bisect" => match some(args).or(self.last_check.clone()) {
+                Some(line) => {
+                    // It starts a run, and that is then the one to watch.
+                    if let At::Step(_) = self.at {
+                        self.sent = Some((String::new(), None));
+                    }
+                    self.outbox.push(Command::Bisect { at, line });
+                }
+                None => self.say("Say what to run, such as /bisect cargo test", Tone::Plain),
+            },
+            "compact" => {
+                self.sent = Some((String::new(), None));
+                self.outbox.push(Command::Compact { at });
+            }
+            "export" => self.export(args),
+            "agents" if args.is_empty() => self.open_crew(),
+            "copy" => match self.last_answer() {
+                Some(text) => {
+                    self.effects.push(Effect::Copy(text));
+                    self.say("Copied the last answer", Tone::Good);
+                }
+                None => self.say("There is no answer to copy yet", Tone::Plain),
+            },
+            "vim" => {
+                let on = self.editor.vim == Vim::Off;
+                self.editor.vim = if on { Vim::Insert } else { Vim::Off };
+                self.say(
+                    if on {
+                        "Vim keys on. esc for normal mode"
+                    } else {
+                        "Vim keys off"
+                    },
+                    Tone::Plain,
+                );
+            }
+            "skills" => {
+                let mut text: Vec<String> = self
+                    .actions
+                    .iter()
+                    .filter(|a| a.source.contains("skill"))
+                    .map(|a| format!("/{}  {}", a.name, a.about))
+                    .collect();
+                if text.is_empty() {
+                    text.push("No skills are set up for this project.".into());
+                }
+                let title = "Skills".into();
+                self.report(title, text.join("\n"));
+            }
+            _ => {
+                // Some of these start a run, and that is then the one to watch.
+                if let At::Step(_) = self.at {
+                    self.sent = Some((String::new(), None));
+                }
+                self.asked_report = true;
+                self.outbox.push(Command::Action {
+                    at,
+                    name: name.into(),
+                    args: args.into(),
+                });
+            }
+        }
+    }
+
+    /// `/theme` with words: a theme, a version or a layout, in any order.
+    fn set_look(&mut self, args: &str) {
+        let mut look = self.look.clone();
+        for word in args.split_whitespace() {
+            match word.to_lowercase().as_str() {
+                "auto" | "automatic" => look.version = Mode::Auto,
+                "dark" => look.version = Mode::Dark,
+                "light" => look.version = Mode::Light,
+                "gallery" => look.gallery = true,
+                "centre" | "center" => look.gallery = false,
+                w if w == "off" || w == "surprise" || rw_buddy::gallery::exists(w) => {
+                    look.theme = w.into()
+                }
+                _ => {
+                    return self.say(
+                        format!("There is no theme {}. /theme lists them", one_line(word)),
+                        Tone::Bad,
+                    );
+                }
+            }
+        }
+        self.old_look = Some(std::mem::replace(&mut self.look, look));
+        self.end_theme(true);
+        if self.home.is_none() {
+            self.say("The home screen looks like that next time", Tone::Good);
+        }
+    }
+
+    /// Back to before the last thing the user asked, with that prompt in hand to change.
+    fn undo(&mut self) {
+        if let At::Live(_) = self.at {
+            return self.say("Stop this first with esc", Tone::Plain);
+        }
+        let path = self.tree.path(self.anchor());
+        let last = path
+            .iter()
+            .rev()
+            .filter_map(|&s| self.tree.get(s))
+            .find(|s| s.kind == StepKind::User);
+        let Some((id, parent)) = last.map(|s| (s.id, s.parent.unwrap_or(ROOT))) else {
+            return self.say("There is nothing to undo", Tone::Plain);
+        };
+        let s = &self.tree.steps[id as usize];
+        let text = match s.messages.first() {
+            Some(Message::User { text }) if s.layer.is_none() => text.clone(),
+            _ => String::new(),
+        };
+        self.travel = Some(self.at);
+        self.select(At::Step(parent));
+        self.end_travel(true);
+        self.editor.set(&text);
+        self.undone = Some(self.editor.text()).filter(|t| !t.is_empty());
+        self.acts(Pose::Rewind, ms(1600));
+        self.say("Undone. It stays on the tape", Tone::Good);
+    }
+
+    /// The tokens of every branch, and what they cost where the prices are known.
+    fn about_cost(&self) -> String {
+        let mut used = rw_core::Usage::default();
+        self.tree.steps.iter().for_each(|s| used += s.usage);
+        let replies = self
+            .tree
+            .steps
+            .iter()
+            .filter(|s| s.kind == StepKind::Model)
+            .count();
+        let short = crate::draw::short;
+        let mut out = format!(
+            "{replies} {} on all branches together\n{} tokens sent, {} of them from the cache\n{} tokens received",
+            if replies == 1 { "reply" } else { "replies" },
+            short(used.input),
+            short(used.cached),
+            short(used.output),
+        );
+        if self.spent.0 > 0.0 {
+            out += &format!("\nAbout {}", crate::draw::money(self.spent.0));
+            if !self.spent.1 {
+                out += ", without the replies whose price is not known";
+            }
+        } else if replies > 0 {
+            out += "\nThe price of this model is not known";
+        }
+        out
+    }
+
+    fn last_answer(&self) -> Option<String> {
+        let path = self.tree.path(self.anchor());
+        path.iter().rev().find_map(|&s| {
+            self.tree.steps[s as usize]
+                .messages
+                .iter()
+                .find_map(|m| match m {
+                    Message::Assistant { text, .. } if !text.trim().is_empty() => {
+                        Some(crate::clean(text))
+                    }
+                    _ => None,
+                })
+        })
+    }
+
+    fn export(&mut self, name: &str) {
+        let at = self.anchor();
+        let mut out = format!("# {}\n", self.project);
+        for m in self.tree.conversation(at) {
+            match m {
+                Message::User { text } => out += &format!("\n## You\n\n{}\n", crate::clean(&text)),
+                Message::Assistant { text, calls, .. } => {
+                    if !text.trim().is_empty() {
+                        out += &format!("\n{}\n", crate::clean(&text));
+                    }
+                    for c in &calls {
+                        let (_, did, what) = crate::draw::verbs::words(c);
+                        out += &format!("\n- {did} `{what}`\n");
+                    }
+                }
+                Message::Files { files } => {
+                    for f in &files {
+                        out += &format!("\n- attached `{}`\n", one_line(&f.name));
+                    }
+                }
+                Message::Tool { .. } => {}
+            }
+        }
+        let name = if name.is_empty() {
+            format!("{}-step-{at}.md", self.name)
+        } else {
+            name.to_string()
+        };
+        self.effects.push(Effect::Write(self.root.join(name), out));
+    }
+
+    // ------------------------------------------------------------ mouse
 
     pub fn on_mouse(&mut self, m: MouseEvent) -> Vec<Command> {
         let (x, y) = (m.column, m.row);
-        if let Some(Overlay::Apply { scroll, .. }) = &mut self.overlay {
-            match m.kind {
-                MouseEventKind::ScrollUp => *scroll = scroll.saturating_sub(3),
-                MouseEventKind::ScrollDown => *scroll += 3,
-                _ => return vec![],
-            }
-            self.touch();
-            return vec![];
+        if self.desk.open {
+            self.crew_mouse(m);
+            return self.take_commands();
         }
-        let on_tape = contains(self.hits.tape, x, y);
-        let on_side = contains(self.hits.side, x, y);
+        if matches!(m.kind, MouseEventKind::Down(MouseButton::Left))
+            && crate::crew::on_strip(&self.hits, x, y)
+        {
+            self.open_crew();
+            return self.take_commands();
+        }
+        if self.on_shelf() && self.asks.is_empty() && self.confirm.is_none() {
+            self.shelf_mouse(m);
+            return self.take_commands();
+        }
+        if self.on_connect() && self.asks.is_empty() && self.confirm.is_none() {
+            self.connect_mouse(m);
+            return self.take_commands();
+        }
+        if self.on_picture(&m) {
+            return self.take_commands();
+        }
         match m.kind {
-            MouseEventKind::Moved | MouseEventKind::Up(_) => return vec![],
-            MouseEventKind::ScrollUp if on_tape => self.back(),
-            MouseEventKind::ScrollDown if on_tape => self.forward(),
-            MouseEventKind::ScrollUp if on_side => {
-                self.side_scroll = self.side_scroll.saturating_sub(3)
-            }
-            MouseEventKind::ScrollDown if on_side => self.side_scroll += 3,
-            MouseEventKind::ScrollUp => self.talk_scroll += 3,
-            MouseEventKind::ScrollDown => self.talk_scroll = self.talk_scroll.saturating_sub(3),
-            MouseEventKind::Down(MouseButton::Left) | MouseEventKind::Drag(MouseButton::Left)
-                if on_tape =>
-            {
-                if let Some(at) = self.hits.step_near(x, y) {
-                    self.select(at);
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                self.touch();
+                let up = matches!(m.kind, MouseEventKind::ScrollUp);
+                let by: isize = if up { -3 } else { 3 };
+                if self.page.is_some() {
+                    self.page_scroll = self.page_scroll.saturating_add_signed(by);
+                } else if self.popup.is_some() && contains(self.hits.popup, x, y) {
+                    self.popup_move(by.signum());
+                } else if self.travel.is_some() && contains(self.hits.tape, x, y) {
+                    if up { self.back() } else { self.forward() }
+                } else {
+                    self.talk.scroll_by(by, self.now);
                 }
             }
             MouseEventKind::Down(MouseButton::Left) => {
-                if self.overlay.is_some() {
-                    self.close_panel();
-                } else if let Some(&(_, r)) = self.hits.lanes.iter().find(|h| contains(h.0, x, y)) {
-                    self.select_run(r);
-                } else if let Some((_, id)) = self
-                    .hits
-                    .tools
-                    .iter()
-                    .find(|h| contains(h.0, x, y))
-                    .cloned()
-                {
-                    if !self.toggled.remove(&id) {
-                        self.toggled.insert(id);
+                self.wake();
+                self.selection = None;
+                self.hits.dragging = contains(self.hits.tape, x, y);
+                if self.hits.dragging {
+                    self.seek(x, y);
+                } else if contains(self.hits.popup, x, y) {
+                    let row = (y - self.hits.popup.y) as usize;
+                    if let Some(p) = &mut self.popup {
+                        p.at = (p.top + row).min(p.list.len().saturating_sub(1));
+                        self.pick(true);
                     }
-                    self.rows.clear();
-                } else if let Some(&(_, f)) = self.hits.files.iter().find(|h| contains(h.0, x, y)) {
-                    self.jump_file(f);
+                } else if self.hits.buddy.is_some_and(|b| contains(b, x, y)) {
+                    self.acts(Pose::Bug, ms(2600));
+                } else if contains(self.hits.text, x, y) {
+                    let at = self.text_at(x, y);
+                    let before = self.clicked.replace((self.now, x, y));
+                    if before.is_some_and(|b| self.now < b.0 + DOUBLE && (b.1, b.2) == (x, y))
+                        && let Some((a, b)) = crate::draw::word_at(self, at)
+                    {
+                        // Letting go copies it, as after any selection.
+                        self.selection = Some(Selection {
+                            from: (at.0, a),
+                            to: (at.0, b),
+                            moved: true,
+                        });
+                        return self.take_commands();
+                    }
+                    self.selection = Some(Selection {
+                        from: at,
+                        to: at,
+                        moved: false,
+                    });
+                } else if (self.hits.text.y..self.hits.text.bottom()).contains(&y) {
+                    // The margins count too, as many begin a selection at the edge of the window.
+                    let at = self.text_at(x, y);
+                    self.selection = Some(Selection {
+                        from: at,
+                        to: at,
+                        moved: false,
+                    });
                 }
             }
-            _ => return vec![],
+            MouseEventKind::Drag(MouseButton::Left) => {
+                self.touch();
+                if self.hits.dragging {
+                    self.seek(x, self.hits.tape.y + self.hits.tape.height / 2);
+                } else if self.selection.is_some() {
+                    // Past the edge pulls more of the conversation in.
+                    let t = self.hits.text;
+                    let by = if y <= t.y {
+                        -1
+                    } else if y + 1 >= t.bottom() {
+                        1
+                    } else {
+                        0
+                    };
+                    if by != 0 && self.page.is_none() {
+                        self.talk.jump_by(by);
+                    }
+                    let at = self.text_at(x, y);
+                    if let Some(s) = &mut self.selection {
+                        s.moved |= s.from != at;
+                        s.to = at;
+                    }
+                }
+            }
+            MouseEventKind::Up(MouseButton::Left) => {
+                self.touch();
+                self.hits.dragging = false;
+                match self.selection {
+                    Some(s) if s.moved => {
+                        let text = crate::draw::selected(self, s);
+                        if !text.trim().is_empty() {
+                            let n = text.lines().count();
+                            let what = if n == 1 {
+                                "Copied".into()
+                            } else {
+                                format!("Copied {n} lines")
+                            };
+                            self.effects.push(Effect::Copy(text));
+                            self.say(what, Tone::Good);
+                        }
+                    }
+                    Some(_) => {
+                        self.selection = None;
+                        self.click(x, y);
+                    }
+                    None => {}
+                }
+            }
+            _ => {}
         }
-        self.intro = None;
-        self.touch();
         self.take_commands()
+    }
+
+    /// The mouse over the living picture. False when it is about something else.
+    fn on_picture(&mut self, m: &MouseEvent) -> bool {
+        let (x, y) = (m.column, m.row);
+        let over = contains(self.hits.popup, x, y) || contains(self.hits.prompt, x, y);
+        let busy = !self.at_home() || self.home.as_ref().is_some_and(|h| h.leaving.is_some());
+        let now = self.now;
+        let Some(p) = self.panel().filter(|_| !busy) else {
+            return false;
+        };
+        match m.kind {
+            MouseEventKind::Down(MouseButton::Left) if !over => p.press(x),
+            MouseEventKind::Drag(MouseButton::Left) | MouseEventKind::Moved => p.point(x, y),
+            MouseEventKind::Up(MouseButton::Left) => p.release(x, y),
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown if !over => {
+                p.wheel(m.kind == MouseEventKind::ScrollUp)
+            }
+            _ => return false,
+        }
+        // It counts as being looked at, but nothing besides the picture has to be drawn.
+        self.typed = now;
+        true
+    }
+
+    /// The row of the text and the column in it under a place on the screen.
+    fn text_at(&self, x: u16, y: u16) -> (usize, u16) {
+        let t: Rect = self.hits.text;
+        let y = y.clamp(t.y, t.bottom().saturating_sub(1).max(t.y));
+        (
+            (self.hits.first_row + (y - t.y) as usize).saturating_sub(self.hits.blank_rows),
+            x.clamp(t.x, t.right()) - t.x,
+        )
+    }
+
+    fn click(&mut self, x: u16, y: u16) {
+        let act = self
+            .hits
+            .acts
+            .iter()
+            .find(|(r, _)| contains(*r, x, y))
+            .map(|a| a.1);
+        match act {
+            Some(Act::Toggle(key)) => {
+                if !self.toggled.remove(&key) {
+                    self.toggled.insert(key);
+                }
+                self.talk.hold(y.saturating_sub(self.hits.text.y) as usize);
+                self.changed();
+            }
+            Some(Act::Lane(run)) => self.open_lane(run),
+            Some(Act::Go(at)) => {
+                self.race_view = None;
+                self.select(at);
+            }
+            None => {}
+        }
+    }
+
+    fn seek(&mut self, x: u16, y: u16) {
+        let near = |r: &Rect| {
+            let dx = if x < r.x {
+                r.x - x
+            } else {
+                (x + 1).saturating_sub(r.right())
+            };
+            let dy = if y < r.y {
+                r.y - y
+            } else {
+                (y + 1).saturating_sub(r.bottom())
+            };
+            (dy, dx)
+        };
+        let to = self
+            .hits
+            .steps
+            .iter()
+            .min_by_key(|(r, _)| near(r))
+            .map(|s| s.1);
+        if let Some(to) = to {
+            self.enter_travel();
+            self.select(to);
+        }
     }
 }

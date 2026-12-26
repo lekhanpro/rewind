@@ -1,18 +1,29 @@
 //! Where things are: the project, and its sessions in the data folder.
 //!
 //! <data>/projects/<name>-<hash>/path                     the project's path
+//!                              /folder                   what stays the same when it is moved
 //! <data>/projects/<name>-<hash>/sessions/<id>/lock       held while the session is open
 //!                                            /steps.jsonl  the tree
 //!                                            /files/       the layers
+//!                                            /model.json   who worked in it last
 
 use crate::config::{data_dir, home};
 use anyhow::{Context, Result, bail, ensure};
+use rw_core::{Message, ROOT, Step, StepKind, Tree};
 use std::{
+    ffi::OsStr,
     fs::{self, DirBuilder, File, TryLockError},
-    os::unix::{ffi::OsStrExt, fs::DirBuilderExt},
+    io::{BufRead, BufReader},
+    os::unix::{
+        ffi::OsStrExt,
+        fs::{DirBuilderExt, MetadataExt},
+    },
     path::{Path, PathBuf},
-    time::SystemTime,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
+
+/// A folder without steps that is younger may be about to be used by another Rewind.
+const FRESH: Duration = Duration::from_secs(60);
 
 /// The folder to work on, or why it is not a good one.
 pub fn project(asked: Option<&Path>) -> Result<PathBuf> {
@@ -33,6 +44,18 @@ pub fn project(asked: Option<&Path>) -> Result<PathBuf> {
         data.display()
     );
     Ok(dir)
+}
+
+/// The same folder in the words of the user: a shell that went there through a link keeps the name of the link.
+pub fn spelled(asked: Option<&Path>, project: &Path) -> PathBuf {
+    let shell = || std::env::var_os("PWD").map(PathBuf::from);
+    let named = match asked {
+        Some(p) => std::path::absolute(p).ok(),
+        None => shell().filter(|p| p.is_absolute()),
+    };
+    named
+        .filter(|p| p.canonicalize().is_ok_and(|real| real == project))
+        .unwrap_or(project.into())
 }
 
 fn refuse(dir: &Path, home: &Path) -> Result<()> {
@@ -67,9 +90,44 @@ impl Session {
     pub fn steps(&self) -> PathBuf {
         self.dir.join("steps.jsonl")
     }
+    /// Something was said in it before.
+    pub fn goes_on(&self) -> bool {
+        fs::metadata(self.steps()).is_ok_and(|m| m.len() > 0)
+    }
     pub fn files(&self) -> PathBuf {
         self.dir.join("files")
     }
+}
+
+/// Survives a new name and a new place on the same disk: the number of the folder there and when it was made.
+fn identity(project: &Path) -> Option<String> {
+    let meta = project.metadata().ok()?;
+    let made = meta.created().ok()?.duration_since(UNIX_EPOCH).ok()?;
+    Some(format!("{} {}", meta.ino(), made.as_nanos()))
+}
+
+/// What a list of sessions shows.
+#[derive(Debug, Default)]
+pub struct Seen {
+    /// From the first thing the user asked for. Empty when nothing was said.
+    pub title: String,
+    /// Other conversations in it, begun with /new or from the start of the tape.
+    pub also: Vec<String>,
+    /// Without the root.
+    pub steps: usize,
+    /// What the user said, oldest first.
+    pub prompts: Vec<String>,
+}
+
+/// The engine and hooks speak to the model in messages of the user, too.
+pub fn by_user(text: &str) -> bool {
+    let others = ["[Not from the user: ", "[Added by a hook]", "[Rewind: "];
+    !others.iter().any(|o| text.starts_with(o))
+}
+
+fn short(text: &str) -> String {
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty());
+    line.unwrap_or_default().chars().take(60).collect()
 }
 
 fn private_dir(path: &Path) -> Result<()> {
@@ -96,7 +154,84 @@ fn lock(dir: &Path) -> Result<Option<File>> {
 
 impl Store {
     pub fn of(project: &Path) -> Result<Self> {
-        Ok(Self::at(&data_dir()?, project))
+        let data = data_dir()?;
+        let store = Self::at(&data, project);
+        if !store.dir().exists()
+            && let Some(old) = store.moved_from(&data, project)
+        {
+            eprintln!(
+                "This folder was {} before. Its sessions came along.",
+                rw_tui::clean(&old.display().to_string())
+            );
+        }
+        Ok(store)
+    }
+
+    fn dir(&self) -> &Path {
+        self.sessions.parent().unwrap_or(&self.sessions)
+    }
+
+    /// Takes over the sessions of a folder that is gone and was this very one. Gives its old path.
+    fn moved_from(&self, data: &Path, project: &Path) -> Option<PathBuf> {
+        let me = identity(project)?;
+        let was = |(dir, _): &(PathBuf, PathBuf)| {
+            fs::read_to_string(dir.join("folder")).is_ok_and(|f| f.trim() == me)
+        };
+        let (dir, path) = gone(data).into_iter().find(was)?;
+        self.adopt(&dir, project).ok()?;
+        Some(path)
+    }
+
+    /// Makes the sessions in `dir` those of this project, which has none.
+    fn adopt(&self, dir: &Path, project: &Path) -> Result<()> {
+        let theirs = Store {
+            sessions: dir.join("sessions"),
+        };
+        let open = theirs.ids().into_iter().find(|id| theirs.is_open(id));
+        if let Some(id) = open {
+            bail!("session {id} is open in another Rewind. Close that one first.");
+        }
+        // Fails when there is something in the new place already.
+        fs::rename(dir, self.dir())
+            .with_context(|| format!("cannot move the sessions to {}", self.dir().display()))?;
+        self.sign(project, true)
+    }
+
+    /// `rewind sessions --from`: the user says that this project is the one that was at `old`.
+    pub fn take_from(&self, data: &Path, old: &Path, project: &Path) -> Result<()> {
+        let old = std::path::absolute(old)?;
+        ensure!(
+            !old.exists(),
+            "{} is still there, and its sessions stay with it",
+            old.display()
+        );
+        let found = gone(data).into_iter().find(|(_, path)| *path == old);
+        let (dir, _) =
+            found.with_context(|| format!("there are no sessions of {}", old.display()))?;
+        ensure!(
+            self.ids().is_empty(),
+            "this project has sessions of its own already"
+        );
+        // Without any session there is nothing in it but the notes about the folder.
+        let _ = fs::remove_dir_all(self.dir());
+        self.adopt(&dir, project)
+    }
+
+    /// Notes which folder this is about.
+    fn sign(&self, project: &Path, anew: bool) -> Result<()> {
+        let write = |name: &str, text: &[u8]| -> Result<()> {
+            let file = self.dir().join(name);
+            if anew || !file.exists() {
+                fs::write(&file, text)
+                    .with_context(|| format!("cannot write {}", file.display()))?;
+            }
+            Ok(())
+        };
+        write("path", project.as_os_str().as_bytes())?;
+        match identity(project) {
+            Some(me) => write("folder", me.as_bytes()),
+            None => Ok(()),
+        }
     }
 
     pub fn at(data: &Path, project: &Path) -> Self {
@@ -124,12 +259,10 @@ impl Store {
     }
 
     pub fn create(&self, project: &Path) -> Result<Session> {
+        rw_layers::Layers::may_open(project)?;
         private_dir(&self.sessions)?;
-        let note = self.sessions.with_file_name("path");
-        if !note.exists() {
-            fs::write(&note, project.as_os_str().as_bytes())?;
-        }
-        let base = stamp(rw_core::now_ms() / 1000);
+        self.sign(project, false)?;
+        let base = stamp();
         for n in 1..1000 {
             let id = if n == 1 {
                 base.clone()
@@ -161,11 +294,33 @@ impl Store {
     /// The file with the steps of a session that exists.
     pub fn steps(&self, id: &str) -> Result<PathBuf> {
         let file = self.sessions.join(id).join("steps.jsonl");
-        ensure!(
-            !id.is_empty() && !id.starts_with('.') && !id.contains('/') && file.is_file(),
-            "there is no session \"{id}\" for this project; `rewind sessions` lists them"
-        );
+        let good = !id.is_empty() && !id.starts_with('.') && !id.contains('/');
+        if !good || !file.is_file() {
+            if good && let Some((path, there)) = self.elsewhere(id) {
+                let path = path.display();
+                bail!(match there {
+                    true =>
+                        format!("session {id} belongs to another project. Open it there: cd {path}"),
+                    false => format!(
+                        "session {id} was made in {path}, which is gone. If this is the same project in a new place, take \
+                         its sessions over with: rewind sessions --from {path}"
+                    ),
+                });
+            }
+            bail!("there is no session \"{id}\" for this project; `rewind sessions` lists them");
+        }
         Ok(file)
+    }
+
+    /// The folder of another project with this session, and whether it is still there.
+    fn elsewhere(&self, id: &str) -> Option<(PathBuf, bool)> {
+        let projects = self.dir().parent()?;
+        let has = |(dir, _): &(PathBuf, PathBuf)| {
+            dir.join("sessions").join(id).join("steps.jsonl").is_file()
+        };
+        let (_, path) = all(projects).into_iter().find(has)?;
+        let there = path.exists();
+        Some((path, there))
     }
 
     pub fn open(&self, id: &str) -> Result<Session> {
@@ -173,7 +328,7 @@ impl Store {
         let dir = self.sessions.join(id);
         let Some(lock) = lock(&dir)? else {
             bail!(
-                "session {id} is open in another Rewind. Close that one, or start another with --new."
+                "session {id} is open in another Rewind. Close that one, or start a new session with: rewind"
             );
         };
         Ok(Session {
@@ -181,6 +336,56 @@ impl Store {
             dir,
             _lock: lock,
         })
+    }
+
+    /// What was said in a session, read only as far as its prompts.
+    pub fn look(&self, id: &str) -> Result<Seen> {
+        let file = File::open(self.sessions.join(id).join("steps.jsonl"))?;
+        let mut reader = BufReader::with_capacity(1 << 16, file);
+        let mut seen = Seen::default();
+        let mut said = Tree::default();
+        let mut talks: Vec<String> = vec![];
+        let (mut lines, mut line) = (0, vec![]);
+        while {
+            line.clear();
+            reader.read_until(b'\n', &mut line)? > 0
+        } {
+            lines += 1;
+            // The kind comes near the start; other steps can be large and are not taken apart.
+            let head = &line[..line.len().min(200)];
+            if !head.windows(13).any(|w| w == b"\"kind\":\"user\"") {
+                continue;
+            }
+            let Ok(step) = serde_json::from_slice::<Step>(&line) else {
+                continue;
+            };
+            if step.kind != StepKind::User {
+                continue;
+            }
+            if step.layer.is_none()
+                && let Some(Message::User { text }) = step.messages.first()
+                && by_user(text)
+            {
+                seen.prompts.push(text.clone());
+            }
+            if step.parent == Some(ROOT) {
+                let steps = vec![step.clone()];
+                let name = rw_engine::session_name(&Tree { steps });
+                talks.push(name.unwrap_or_else(|| short(&step.title)));
+            }
+            said.steps.push(step);
+        }
+        seen.steps = lines - 1.min(lines);
+        let first = || talks.iter().find(|t| !t.is_empty()).cloned();
+        seen.title = rw_engine::session_name(&said)
+            .or_else(first)
+            .unwrap_or_default();
+        for talk in talks {
+            if !talk.is_empty() && talk != seen.title && !seen.also.contains(&talk) {
+                seen.also.push(talk);
+            }
+        }
+        Ok(seen)
     }
 
     /// Ids with the time they were last written to, newest first.
@@ -209,8 +414,58 @@ impl Store {
         Ok(all)
     }
 
+    /// The newest session in which something was said.
     pub fn latest(&self) -> Result<Option<String>> {
-        Ok(self.list()?.into_iter().next().map(|s| s.0))
+        Ok(self.used()?.into_iter().next())
+    }
+
+    /// Those in which something was said, newest first.
+    pub fn used(&self) -> Result<Vec<String>> {
+        let all = self.list()?.into_iter().map(|s| s.0);
+        Ok(all
+            .filter(|id| self.lines(id).is_none_or(|n| n > 1))
+            .collect())
+    }
+
+    /// 0, 1 for the root alone, or 2 for more. None when it cannot be read.
+    fn lines(&self, id: &str) -> Option<usize> {
+        let file = File::open(self.sessions.join(id).join("steps.jsonl")).ok()?;
+        let mut reader = BufReader::new(file);
+        let mut count = 0;
+        while count < 2 {
+            if reader.skip_until(b'\n').ok()? == 0 {
+                break;
+            }
+            count += 1;
+        }
+        Some(count)
+    }
+
+    fn ids(&self) -> Vec<String> {
+        let entries = fs::read_dir(&self.sessions).into_iter().flatten().flatten();
+        entries
+            .filter_map(|e| e.file_name().into_string().ok())
+            .collect()
+    }
+
+    /// Removes sessions that a crash left behind before anything was said in them.
+    pub fn sweep(&self) {
+        for id in self.ids() {
+            let dir = self.sessions.join(&id);
+            let steps = dir.join("steps.jsonl");
+            let old = |p: &Path| {
+                let at = p.metadata().and_then(|m| m.modified());
+                at.is_ok_and(|t| t.elapsed().is_ok_and(|age| age > FRESH))
+            };
+            let nothing = match steps.metadata() {
+                Ok(m) => m.len() < 4096 && self.lines(&id).is_some_and(|n| n < 2) && old(&steps),
+                Err(e) => e.kind() == std::io::ErrorKind::NotFound && old(&dir),
+            };
+            // The lock is held until it is gone, so that nobody begins to use it.
+            if nothing && let Ok(Some(_lock)) = lock(&dir) {
+                let _ = fs::remove_dir_all(&dir);
+            }
+        }
     }
 
     /// Sessions that ever applied anything, newest first. Only these can hold an apply that was cut off.
@@ -223,29 +478,50 @@ impl Store {
         Ok(all.filter(applied).collect())
     }
 
+    /// Whether the notes of every apply say that it came to an end, which saves opening the whole session to look. Not
+    /// sure counts as no.
+    pub fn all_applies_ended(&self, id: &str) -> bool {
+        let Ok(backups) = fs::read_dir(self.sessions.join(id).join("files/backups")) else {
+            return false;
+        };
+        backups.into_iter().all(|b| {
+            let read = || {
+                let text = fs::read(b.ok()?.path().join("manifest.json")).ok()?;
+                let note: serde_json::Value = serde_json::from_slice(&text).ok()?;
+                Some(matches!(note["state"].as_str()?, "Applied" | "Undone"))
+            };
+            read().unwrap_or(false)
+        })
+    }
+
     pub fn is_open(&self, id: &str) -> bool {
         matches!(lock(&self.sessions.join(id)), Ok(None))
     }
 }
 
-/// Seconds since the epoch as 20261225-191500, in UTC. Sorts by time.
-fn stamp(secs: u64) -> String {
-    // Days to date, from "chrono-Compatible Low-Level Date Algorithms" by Howard Hinnant.
-    let (days, s) = (secs / 86400 + 719_468, secs % 86400);
-    let era = days / 146_097;
-    let doe = days % 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + u64::from(month <= 2);
-    format!(
-        "{year:04}{month:02}{day:02}-{:02}{:02}{:02}",
-        s / 3600,
-        s / 60 % 60,
-        s % 60
-    )
+/// All projects that ever had a session: where Rewind keeps them, and where they were.
+fn all(projects: &Path) -> Vec<(PathBuf, PathBuf)> {
+    let entries = fs::read_dir(projects).into_iter().flatten().flatten();
+    entries
+        .filter_map(|e| {
+            let path = fs::read(e.path().join("path")).ok()?;
+            Some((e.path(), PathBuf::from(OsStr::from_bytes(&path))))
+        })
+        .collect()
+}
+
+/// Those whose folder is not there any more.
+pub fn gone(data: &Path) -> Vec<(PathBuf, PathBuf)> {
+    let mut all = all(&data.join("projects"));
+    all.retain(|(_, path)| {
+        matches!(path.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+    });
+    all
+}
+
+/// Now, as 20261225-191500 on the clock of the user.
+fn stamp() -> String {
+    jiff::Zoned::now().strftime("%Y%m%d-%H%M%S").to_string()
 }
 
 #[cfg(test)]
@@ -265,9 +541,88 @@ mod tests {
 
     #[test]
     fn stamps() {
-        assert_eq!(stamp(0), "19700101-000000");
-        assert_eq!(stamp(951_782_400), "20000229-000000");
-        assert_eq!(stamp(1_798_226_100), "20261225-191500");
+        let s = stamp();
+        let digits = s.bytes().filter(u8::is_ascii_digit).count();
+        assert!(s.len() == 15 && digits == 14 && &s[8..9] == "-", "{s}");
+    }
+
+    const ROOT: &str = "{\"id\":0}\n";
+
+    fn session(store: &Store, project: &Path, text: &str) -> String {
+        let s = store.create(project).unwrap();
+        fs::write(s.steps(), text).unwrap();
+        s.id.clone()
+    }
+
+    #[test]
+    fn sessions_without_a_word_are_not_the_latest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = Path::new("/x/app");
+        let store = Store::at(tmp.path(), project);
+        let work = session(&store, project, &format!("{ROOT}{ROOT}"));
+        let empty = session(&store, project, ROOT);
+        let none = store.create(project).unwrap();
+        assert_eq!(store.latest().unwrap(), Some(work.clone()));
+        // Too young, and one is open.
+        store.sweep();
+        assert_eq!(store.ids().len(), 3);
+        let long_ago = SystemTime::now() - Duration::from_secs(600);
+        for id in store.ids() {
+            for name in [".", "steps.jsonl"] {
+                if let Ok(f) = File::open(store.sessions.join(&id).join(name)) {
+                    f.set_modified(long_ago).unwrap();
+                }
+            }
+        }
+        store.sweep();
+        let mut left = store.ids();
+        left.sort();
+        let mut want = vec![work.clone(), none.id.clone()];
+        want.sort();
+        assert_eq!(left, want, "{empty} should be gone");
+        let dir = none.dir.clone();
+        drop(none);
+        store.sweep();
+        assert!(!dir.exists());
+        assert_eq!(store.ids(), [work]);
+    }
+
+    #[test]
+    fn a_project_that_moved_keeps_its_sessions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("data");
+        let place = |name: &str| tmp.path().join(name);
+        fs::create_dir(place("one")).unwrap();
+        let id = session(&Store::at(&data, &place("one")), &place("one"), ROOT);
+        // A copy is another project as long as the first one is there.
+        fs::create_dir(place("copy")).unwrap();
+        let copy = Store::at(&data, &place("copy"));
+        assert_eq!(copy.moved_from(&data, &place("copy")), None);
+        let e = format!("{:#}", copy.steps(&id).unwrap_err());
+        assert!(e.contains("Open it there: cd") && e.contains("/one"), "{e}");
+        assert!(
+            copy.take_from(&data, &place("one"), &place("copy"))
+                .is_err()
+        );
+
+        fs::rename(place("one"), place("two")).unwrap();
+        assert_eq!(copy.moved_from(&data, &place("copy")), None);
+        let e = format!("{:#}", copy.steps(&id).unwrap_err());
+        assert!(e.contains("rewind sessions --from"), "{e}");
+        let two = Store::at(&data, &place("two"));
+        assert_eq!(two.moved_from(&data, &place("two")), Some(place("one")));
+        two.open(&id).unwrap();
+        assert!(gone(&data).is_empty());
+
+        // To another disk, where nothing tells that it is the same.
+        fs::remove_dir(place("two")).unwrap();
+        copy.take_from(&data, &place("two"), &place("copy"))
+            .unwrap();
+        copy.open(&id).unwrap();
+        assert!(
+            copy.take_from(&data, &place("two"), &place("copy"))
+                .is_err()
+        );
     }
 
     #[test]
@@ -281,11 +636,11 @@ mod tests {
         let one = store.create(a).unwrap();
         let two = store.create(a).unwrap();
         assert_ne!(one.id, two.id);
-        fs::write(one.steps(), "").unwrap();
+        fs::write(one.steps(), "{}\n{}\n").unwrap();
         assert_eq!(store.latest().unwrap().as_ref(), Some(&one.id));
         assert!(store.is_open(&one.id));
         let e = store.open(&one.id).unwrap_err().to_string();
-        assert!(e.contains("--new"), "{e}");
+        assert!(e.contains("open in another"), "{e}");
         let id = one.id.clone();
         drop(one);
         assert!(!store.is_open(&id));

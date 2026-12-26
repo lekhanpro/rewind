@@ -9,6 +9,8 @@ import re
 
 import pyte
 
+from graphics import Graphics
+
 TOKEN = re.compile(
     r"\x1b\[(?P<lead>[<=>?]?)(?P<args>[0-9;:]*)(?P<mid>[ -/]*)(?P<end>[@-~])"
     r"|\x1b(?P<kind>[\]P_^X])(?P<body>.*?)(?:\x1b\\|\x07)"
@@ -31,10 +33,15 @@ NAMED = {
 
 
 class Emulator:
-    def __init__(self, cols, rows, fg="d8d8d8", bg="101010"):
+    """`cell` is the size of a character in pixels. `graphics`: "" for a terminal without pictures, "direct" for one that
+    cannot reach our shared memory, as over SSH, and "shared" for one that can."""
+
+    def __init__(self, cols, rows, fg="d8d8d8", bg="101010", cell=(12, 24), graphics=""):
+        self.cell, self.graphics = cell, graphics
         self.fg, self.bg = fg, bg
         self.main, self.alt = pyte.Screen(cols, rows), pyte.Screen(cols, rows)
         self.streams = {id(s): pyte.Stream(s) for s in (self.main, self.alt)}
+        self.pictures = {id(s): Graphics(cell, graphics != "direct") for s in (self.main, self.alt)}
         self.screen = self.main
         self.decode = codecs.getincrementaldecoder("utf-8")("replace").decode
         self.rest = ""
@@ -68,7 +75,16 @@ class Emulator:
             if m["end"]:
                 out = self.csi(m, plain, answers)
             elif m["kind"]:
-                out = self.string(m["kind"], m["body"], answers)
+                if m["kind"] == "_" and m["body"][:1] == "G" and self.graphics:
+                    self.flush(plain)
+                    c = self.screen.cursor
+                    answer = self.pictures[id(self.screen)].command(m["body"][1:], (min(c.x, self.screen.columns - 1), c.y))
+                    if answer:
+                        self.queries.append("pictures")
+                        answers.append(answer)
+                    out = None
+                else:
+                    out = self.string(m["kind"], m["body"], answers)
             else:
                 out = m[0]
             if out:
@@ -120,7 +136,7 @@ class Emulator:
             c = self.screen.cursor
             ask(f"\x1b[{lead}{c.y + 1};{min(c.x, self.screen.columns - 1) + 1}R")
         elif end == "t" and n in (14, 16, 18):
-            (w, h), (cw, ch) = self.size, (10, 20)
+            (w, h), (cw, ch) = self.size, self.cell
             ask({14: f"\x1b[4;{h * ch};{w * cw}t", 16: f"\x1b[6;{ch};{cw}t", 18: f"\x1b[8;{h};{w}t"}[n])
         elif end == "m" and not lead:
             return "\x1b[" + sgr(args) + "m"
@@ -133,6 +149,8 @@ class Emulator:
         elif end == "b" and not lead and plain and not plain[-1].startswith("\x1b"):
             return plain[-1][-1] * max(n, 1)
         elif not lead and not mid and end in "@ABCDEFGHJKLMPXadefgr`su":
+            if end == "J" and n in (2, 3):
+                self.pictures[id(self.screen)].wipe()
             return {"s": "\x1b7", "u": "\x1b8"}.get(end, m[0])
         elif end not in "mt":
             self.unknown.append(m[0][1:])
@@ -159,6 +177,7 @@ class Emulator:
             to = self.alt if on else self.main
             if on and self.screen is not to:
                 to.reset()
+                self.pictures[id(to)].wipe()
             self.screen = to
         elif mode in (6, 7):
             self.flush(plain)
@@ -193,6 +212,14 @@ class Emulator:
             out.append(row)
         return out
 
+    def shown(self):
+        """The pictures on the screen: (z, x, y, picture) in pixels."""
+        return self.pictures[id(self.screen)].shown()
+
+    def wrong(self):
+        """Picture commands that a terminal would refuse."""
+        return [w for g in self.pictures.values() for w in g.wrong]
+
     def lines(self):
         s = self.screen
         return ["".join(s.buffer[y][x].data for x in range(s.columns)) for y in range(s.lines)]
@@ -219,6 +246,8 @@ class Emulator:
             out.append("hidden cursor")
         if self.keyboard and self.keyboard[-1]:
             out.append("kitty keyboard mode")
+        if self.pictures[id(self.main)].places:
+            out.append("pictures")
         c = self.screen.cursor.attrs
         if (c.fg, c.bg, c.bold, c.reverse) != ("default", "default", False, False):
             out.append("text colour")

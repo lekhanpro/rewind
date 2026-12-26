@@ -7,6 +7,8 @@ import unicodedata
 
 from PIL import Image, ImageDraw, ImageFont
 
+from graphics import UNDER_GROUNDS
+
 FAMILIES = ["JetBrainsMono Nerd Font Mono", "JetBrains Mono", "CaskaydiaCove NFM", "Cascadia Code", "DejaVu Sans Mono"]
 SS = 8  # supersampling, for arcs and diagonals
 
@@ -45,8 +47,36 @@ class Renderer:
         family, _, _ = fc(f"{family}:charset={ord(char):x}")
         return self.family in family
 
-    def draw(self, cells, cursor=None):
-        """Only redraws what changed since the last call."""
+    def draw(self, cells, cursor=None, pictures=(), ground=None):
+        """Only redraws what changed since the last call. `ground` is the terminal's own background, through which
+        pictures shine."""
+        image = self.draw_text(cells, cursor)
+        if not pictures:
+            return image
+        out, near = image.copy(), set()
+        cols, rows = len(cells[0]), len(cells)
+        for z, x, y, im in pictures:
+            if z < 0:
+                out.paste(im, (x, y), im)
+                xs = range(max(x // self.w, 0), min((x + im.width - 1) // self.w + 1, cols))
+                near |= {(i, j) for j in range(max(y // self.h, 0), min((y + im.height - 1) // self.h + 1, rows)) for i in xs}
+        for x, y in near:
+            cell = self.last[y][x]
+            at = (x * self.w, y * self.h)
+            # The last picture under a cell decides, which is right as long as they do not overlap.
+            if cell[2] != ground or len(cell) > 7:
+                if any(z < UNDER_GROUNDS for z, *_ in pictures) and cell[0] != "":
+                    out.paste(self.tile(*cell), at)
+            elif cell[0].strip():
+                # Text over a picture: how much ink is in each pixel.
+                ink = self.tile(cell[0], "ffffff", "000000", *cell[3:]).convert("L")
+                out.paste(Image.new("RGB", ink.size, "#" + cell[1]), at, ink)
+        for z, x, y, im in pictures:
+            if z >= 0:
+                out.paste(im, (x, y), im)
+        return out
+
+    def draw_text(self, cells, cursor=None):
         size = (len(cells[0]) * self.w, len(cells) * self.h)
         if self.image is None or self.image.size != size:
             self.image, self.last = Image.new("RGB", size), None

@@ -9,6 +9,7 @@
 use crate::{
     Config, args_object, host,
     http::{Ask, Decoder, Failure, Flow, Old, Quirks, Wire, stream_error},
+    media::{Encoded, Files, noted, split},
     parse_args, sse,
 };
 use rw_core::{Delta, Message, Reply, ToolCall, Usage};
@@ -62,7 +63,7 @@ impl Wire for Anthropic {
             // Decided for a server or model that could be asked to do it.
             strip_before = Old::ALL;
         }
-        let mut messages = messages(&req.messages, strip_before);
+        let mut messages = messages(&req.messages, ask.files, strip_before);
         // Two marks: the last one is written now, the one before is where the previous request left its cache.
         let users = messages.iter_mut().rev().filter(|m| m["role"] == "user");
         for message in users.take(2) {
@@ -110,6 +111,27 @@ impl Wire for Anthropic {
 
     fn decoder(&self, _: &Ask) -> Box<dyn Decoder> {
         Box::new(Decode::default())
+    }
+
+    /// See "Error recovery" in the docs on streaming. Newer models refuse a conversation that ends with their own words.
+    fn go_on(&self, config: &Config, said: &str) -> Option<Message> {
+        if !config.model.contains("claude") {
+            return None;
+        }
+        Some(if adaptive(&config.model) {
+            Message::User {
+                text: format!(
+                    "Your previous response was interrupted and ended with:\n\n<interrupted>\n{said}\n</interrupted>\n\n\
+                     Continue from exactly where you left off. Do not repeat any of it, and do not mention the interruption."
+                ),
+            }
+        } else {
+            Message::Assistant {
+                text: said.trim_end().into(),
+                calls: vec![],
+                opaque: None,
+            }
+        })
     }
 
     fn learn(&self, message: &str, config: &Config, quirks: &mut Quirks) {
@@ -163,9 +185,22 @@ fn adaptive(model: &str) -> bool {
     (numbers.next().unwrap_or(0), numbers.next().unwrap_or(0)) >= (4, 6)
 }
 
-fn messages(history: &[Message], strip_before: usize) -> Vec<Value> {
+/// Pictures with their names, and documents.
+fn file_blocks(shown: &[(&str, &Encoded)]) -> Vec<Value> {
+    let block = |(name, file): &(&str, &Encoded)| match file {
+        Encoded::Picture { mime, data } => vec![
+            json!({"type": "text", "text": format!("{name}:")}),
+            json!({"type": "image", "source": {"type": "base64", "media_type": mime, "data": data}}),
+        ],
+        Encoded::Pdf(data) => vec![json!({"type": "document", "title": name,
+            "source": {"type": "base64", "media_type": "application/pdf", "data": data}})],
+    };
+    shown.iter().flat_map(block).collect()
+}
+
+fn messages(history: &[Message], files: &Files, strip_before: usize) -> Vec<Value> {
     let mut out: Vec<Value> = vec![];
-    // All results of one reply must arrive in a single user message.
+    // All results of one reply must arrive in a single user message, before anything else in it.
     let mut push = |role: &str, blocks: Vec<Value>| {
         if blocks.is_empty() {
             return;
@@ -175,7 +210,14 @@ fn messages(history: &[Message], strip_before: usize) -> Vec<Value> {
             .filter(|m| m["role"] == role)
             .and_then(|m| m["content"].as_array_mut())
         {
-            Some(content) => content.extend(blocks),
+            Some(content) => {
+                let result = |b: &Value| b["type"] == "tool_result";
+                let at = match blocks.iter().all(result) {
+                    true => content.iter().take_while(|b| result(b)).count(),
+                    false => content.len(),
+                };
+                content.splice(at..at, blocks);
+            }
             None => out.push(json!({"role": role, "content": blocks})),
         }
     };
@@ -184,27 +226,48 @@ fn messages(history: &[Message], strip_before: usize) -> Vec<Value> {
         |text: &str| (!text.trim().is_empty()).then(|| json!({"type": "text", "text": text}));
     for (i, message) in history.iter().enumerate() {
         match message {
-            Message::Files { .. } => {}
+            Message::Files { .. } => {
+                let (notes, shown) = split(files.of(i));
+                let mut blocks = file_blocks(&shown);
+                blocks.extend(text_block(&notes.join("\n")));
+                push("user", blocks);
+            }
+            // The docs advise to put pictures before the question about them.
             Message::User { text } => {
-                let block = text_block(text).or_else(|| text_block("(empty message)"));
-                push("user", block.into_iter().collect());
+                let (notes, shown) = split(files.of(i));
+                let mut blocks = file_blocks(&shown);
+                blocks.extend(text_block(&noted(&notes, text)));
+                if blocks.is_empty() {
+                    blocks.extend(text_block("(empty message)"));
+                }
+                push("user", blocks);
             }
             Message::Tool {
                 call_id,
                 output,
                 ok,
             } => {
+                let (notes, shown) = split(files.of(i));
+                let output = noted(&notes, output);
                 let output = match output.trim().is_empty() {
                     true => "(no output)",
-                    false => output,
+                    false => &output,
                 };
+                let mut content = json!(output);
+                let mut blocks = file_blocks(&shown);
+                if *ok && !blocks.is_empty() {
+                    blocks.insert(0, json!({"type": "text", "text": output}));
+                    content = std::mem::take(&mut blocks).into();
+                }
                 push(
                     "user",
                     vec![
                         json!({"type": "tool_result", "tool_use_id": valid_id(call_id),
-                    "content": output, "is_error": !ok}),
+                    "content": content, "is_error": !ok}),
                     ],
-                )
+                );
+                // The result of a failure can only be text.
+                push("user", blocks);
             }
             Message::Assistant {
                 text,
@@ -332,7 +395,7 @@ impl Decoder for Decode {
         Ok(Flow::More)
     }
 
-    fn finish(self: Box<Self>) -> Result<Reply, Failure> {
+    fn finish(self: Box<Self>, _: &mut Vec<Delta>) -> Result<Reply, Failure> {
         let Some(stop) = self.stop else {
             return Err(Failure::cut_off());
         };
@@ -507,7 +570,9 @@ mod tests {
                 config: &config(base_url),
                 effort: Some("high"),
                 req: &req,
+                files: &Files::default(),
                 quirks,
+                plan: false,
             })
         };
         let body = build("https://api.anthropic.com", Quirks::default());
@@ -564,6 +629,7 @@ mod tests {
                 },
                 assistant("\t", None),
             ],
+            &Files::default(),
             0,
         );
         assert_eq!(

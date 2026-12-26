@@ -1,0 +1,64 @@
+name: CI
+
+# One job on one machine: each job is billed by the started minute and would compile everything again.
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "docs/**", "LICENSE"]
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths-ignore: ["**.md", "docs/**", "LICENSE"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    if: ${{ !github.event.pull_request.draft }}
+    # The first Ubuntu LTS whose bubblewrap has overlays.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+      # Debug information is most of what the cache would hold.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
+
+      # Cheapest first, so that a simple mistake costs one minute.
+      - run: cargo fmt --all --check
+
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: ci-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ci-${{ runner.os }}-
+
+      - name: bubblewrap
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends bubblewrap
+          bwrap --version
+          bwrap --unshare-user --ro-bind / / true ||
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+
+      - name: Scripts
+        run: |
+          shellcheck install.sh packaging/build.sh
+          sh packaging/test-install.sh target/debug/rewind

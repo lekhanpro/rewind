@@ -13,7 +13,7 @@ mod tools;
 mod wire;
 
 pub(crate) use config::is_local;
-pub use config::{ServerConfig, Trust, parse};
+pub use config::{ServerConfig, Trust, parse, without_values};
 
 use anyhow::{anyhow, bail};
 use conn::Conn;

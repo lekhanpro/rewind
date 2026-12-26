@@ -195,18 +195,29 @@ async fn agents_have_limits_and_stop_with_their_parent() {
             task("ghost", "x"),
             task("explorer", " "),
         ]),
-        ("go", _) => Act::Call((0..10).map(|_| task("worker", "hang")).collect()),
+        ("go", _) => Act::Call((0..34).map(|_| task("worker", "hang")).collect()),
         ("hang", 0) => Act::Call(vec![bash("hang half")]),
         (t, 0) if t.contains("without changing") => {
             Act::Call(vec![task("worker", "x"), task("explorer", "fine")])
         }
         _ => Act::Say("Report."),
     });
-    let mut ui = Ui::start(&files, &model, opts(dir.path())).await;
+    let mut o = opts(dir.path());
+    o.limits.helpers = 3;
+    let mut ui = Ui::start(&files, &model, o).await;
     ui.prompt(ROOT, "go").await;
-    for _ in 0..8 {
-        ui.until(|e| matches!(e, Event::ToolOutput { .. })).await;
+    let mut started = std::collections::HashSet::new();
+    let mut waits = 0;
+    while started.len() < 3 || waits < 29 {
+        match ui.next().await {
+            Event::ToolOutput { run, .. } => drop(started.insert(run)),
+            Event::RunChanged { note, .. } => waits += note.starts_with("Waits until") as usize,
+            _ => {}
+        }
     }
+    // Nobody else begins while these are at work.
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert_eq!(files.open_layers(), 4);
     ui.send(Command::Cancel { run: 1 }).await;
     assert_eq!(main_ended(&mut ui).await, RunState::Cancelled);
     let own: Vec<_> = ui.tree.steps.iter().filter(|s| s.run == 1).collect();
@@ -214,14 +225,14 @@ async fn agents_have_limits_and_stop_with_their_parent() {
     assert!(out[1].1.contains("already changed files") && out[2].1.contains("no agent `ghost`"));
     assert!(out[3].1.contains("`prompt` is empty"));
     let out = outputs(own[2]);
-    assert_eq!(out.len(), 10);
+    assert_eq!(out.len(), 34);
     assert!(
-        out[..8]
+        out[..32]
             .iter()
             .all(|o| !o.0 && o.1.contains("stopped the agent")),
         "{out:?}"
     );
-    assert!(out[8..].iter().all(|o| o.1.contains("Only 8 agents")));
+    assert!(out[32..].iter().all(|o| o.1.contains("32 agents at most")));
     assert_eq!(own[2].layer, None);
     assert_eq!(files.open_layers(), 0);
 

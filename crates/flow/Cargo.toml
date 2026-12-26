@@ -7,3 +7,22 @@ rust-version.workspace = true
 
 [dependencies]
 rw-core.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
+blake3.workspace = true
+futures.workspace = true
+libc = "0.2"
+regex = "1"
+rquickjs = "0.15"
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+jsonschema = { version = "0.67", default-features = false }
+
+# A program of its own, since it starts itself again for its scripts, as Rewind does.
+[[test]]
+name = "process"
+harness = false

@@ -21,6 +21,11 @@ const FILES: &[(&str, &str)] = &[
     (".gitignore", "__pycache__/\n"),
 ];
 
+/// Words that ask for the fix.
+const FIX: &[&str] = &[
+    "fix", "bug", "repair", "broken", "wrong", "again", "discount", "pass",
+];
+
 const TEST: &str = "python3 -m unittest";
 const GENERATE: &str = "python3 receipt.py > sample_receipt.txt";
 
@@ -63,9 +68,7 @@ fn answer(req: &Request) -> Turn {
     }
     let text = text.to_lowercase();
     let asks = |words: &[&str]| words.iter().any(|w| text.contains(w));
-    if asks(&[
-        "fix", "bug", "repair", "broken", "wrong", "again", "discount", "pass",
-    ]) {
+    if asks(FIX) {
         if tests_passed(earlier) == Some(true) && step == 0 {
             return Turn::say("The tests already pass here, so there is nothing left to fix.");
         }
@@ -73,6 +76,8 @@ fn answer(req: &Request) -> Turn {
             if calls.iter().any(|c| c.args.to_string().contains("cart.py") && c.name != "read" && c.name != "grep")));
         return match req.lane {
             _ if tried_before => second_try(step, now),
+            // Gone back to before the edit, and asked again.
+            0 if asked_before(earlier) => small_fix(step, now),
             0 => wrong_fix(step),
             n if n % 2 == 1 => small_fix(step, now),
             _ => rewrite(step, now),
@@ -88,6 +93,17 @@ fn answer(req: &Request) -> Turn {
         };
     }
     about()
+}
+
+/// Whether the user had asked for the fix before, on this branch.
+fn asked_before(earlier: &[Message]) -> bool {
+    earlier.iter().any(|m| {
+        let Message::User { text } = m else {
+            return false;
+        };
+        let text = text.to_lowercase();
+        FIX.iter().any(|w| text.contains(w))
+    })
 }
 
 fn about() -> Turn {
@@ -122,7 +138,8 @@ fn wrong_fix(step: usize) -> Turn {
             "The three discount tests pass now, but `test_hint_for_next_tier` fails. My change caused that: the \
              \"add 2 more\" hint reads the same thresholds, and I made them wrong for it.\n\n\
              Don't apply this attempt. The thresholds were right; the comparison in `percent_off` is the real bug. \
-             Go back to before the edit, or ask me to try again.",
+             Go back to the step before the edit and ask again there, or ask me here to try again.\n\n\
+             (In this demo the first attempt goes wrong on purpose.)",
         ),
     }
 }
@@ -391,6 +408,33 @@ mod tests {
         run(dir.path(), &mut talk, "run the tests", 0).await;
         let last = run(dir.path(), &mut talk, "fix it", 1).await;
         assert!(last.contains("one comparison"), "{last}");
+    }
+
+    #[tokio::test]
+    async fn going_back_after_the_wrong_fix_and_asking_again_works() {
+        let first = tempfile::tempdir().unwrap();
+        demo_project(first.path()).unwrap();
+        let mut talk = vec![];
+        let last = run(first.path(), &mut talk, "Fix the failing tests", 0).await;
+        assert!(last.contains("on purpose") && !passes(first.path()));
+        let edit = talk.iter().position(|m| {
+            matches!(m, Message::Assistant { calls, .. } if calls.iter().any(|c| c.args.to_string().contains("sed")))
+        });
+        // From any step before the edit, also from right after the prompt.
+        let ends = (1..=edit.unwrap()).filter(|n| {
+            !matches!(&talk[n - 1], Message::Assistant { calls, .. } if !calls.is_empty())
+                && !matches!(talk[*n], Message::Tool { .. })
+        });
+        for end in ends.collect::<Vec<_>>() {
+            let dir = tempfile::tempdir().unwrap();
+            demo_project(dir.path()).unwrap();
+            let mut talk = talk[..end].to_vec();
+            let last = run(dir.path(), &mut talk, "Fix the failing tests", 0).await;
+            assert!(
+                last.contains("Fixed") && passes(dir.path()),
+                "from {end}: {last}"
+            );
+        }
     }
 
     #[tokio::test]

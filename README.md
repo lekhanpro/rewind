@@ -1,0 +1,153 @@
+# Rewind
+
+A coding agent for the Linux terminal. It works on a copy of your project, keeps every step, and lets you go back to any of them, files and conversation together. Your folder changes only when you say so.
+
+![The home screen of Rewind: a koi pond made of dots, the name, and a glass prompt in the middle](docs/picture.png)
+
+One of eleven living home screens; `/theme` shows the others.
+
+> **Early version.** It works, and it is tested, but only with scripted models and stand-in accounts, and it has had few users.
+
+## Install
+
+You need Linux 5.11 or newer and [bubblewrap](https://github.com/containers/bubblewrap) 0.11 or newer. Ubuntu 24.04 ships an older one; `rewind setup` then shows how to get a newer one, as it does for every other problem of this kind.
+
+There is no release to download yet, so for now you build it: with Rust 1.90 or newer and a C compiler, in a copy of this repository:
+
+```sh
+cargo install --locked --path crates/cli
+```
+
+The first build takes several minutes. It puts one program into `~/.cargo/bin`, and `cargo uninstall rewind` takes it out again. There are also a [PKGBUILD](packaging/PKGBUILD) for Arch and a [Nix flake](packaging/flake.nix).
+
+Later, each release will have a `.deb` and an [install.sh](install.sh), which compares checksums, writes only below `~/.local`, and never asks for sudo.
+
+## Two minutes
+
+```sh
+rewind demo
+```
+
+This needs no key. A scripted model works on a small project with a bug, with real tools in a real sandbox.
+
+1. Type `Fix the failing tests` and watch it work. Nothing in the project's folder changes. This first attempt goes wrong on purpose, and the model says so at the end.
+2. Press the left arrow while the input line is empty. The line of dots below it opens into the tape: a ruler with a mark for every step. Go left to a step before the edit, press Enter, and ask the same again. The files and the conversation are as they were then, so this time it gets it right. The first attempt is kept as a branch.
+3. Type `/race 3 python3 -m unittest`, then the same prompt. Three attempts run at once, each on its own copy, and the check decides which of them passed.
+4. Type `/apply`. You see every change first, and only then are the files copied. `/unapply` puts the old ones back.
+
+Then with your own project:
+
+```sh
+rewind setup      # the sandbox, a key, a model; a few questions
+cd my-project
+rewind
+```
+
+`/` lists all commands, `@` finds files, `!` runs a command of yours as a step.
+
+`rewind -c` goes on where you stopped, with the same model, and `rewind sessions` lists what there is. Sessions stay with their project when you move or rename its folder.
+
+## Why
+
+- **Going back is exact.** Every step is a layer of files, so it does not matter whether an edit tool, a formatter, `sed` or a build script changed them. Ignored files and permissions come back too. [The benchmark](bench/undo/README.md) says what was measured and what was not.
+- **Nothing touches your folder until you say so.** The agent can run commands freely because they cannot do harm there. You look at the result once, at the end, instead of at a question for every command.
+- **Races.** Several attempts at the same task, with a command of yours as the judge. Works in scripts too:
+
+  ```sh
+  rewind run "make the parser accept trailing commas" --race 3 --check "make test" --apply
+  ```
+
+- **Bisect.** `/bisect make test` finds the step that broke something, without a commit for each.
+- **Many agents, one screen.** A [workflow](docs/teams.md) is a script that directs many agents, in the format of Claude Code's. You see the plan before it starts. `alt+c` opens the crew: every agent with its time and tokens, where you can read along, steer one, stop it or start it over.
+- **Your other agents work here too.** Claude Code, Codex, Antigravity, OpenCode and Qoder can do the work [as guests](docs/teams.md#guests): their own programs, with your own sign-in, in Rewind's sandbox, so what they change can be rewound. Not tried with the real programs yet.
+- **It fits in.** Skills, commands, subagents, hooks and instructions written for Claude Code, Codex and OpenCode [mostly work as they are](docs/extending.md), and so do MCP servers. `/plugins` and `/mcp` add more, and show what each would run before you agree.
+
+## Compared with others
+
+What their own documentation says, read on 25 December 2026. We have not tested them, they change quickly, and each does many things that Rewind does not.
+
+| | Rewind | Claude Code | Codex CLI | OpenCode | Gemini CLI |
+|---|---|---|---|---|---|
+| Where the agent works | on layers above your folder | in your folder | in your folder | in your folder | in your folder |
+| Going back restores | all files, whatever changed them | files changed by its edit tools; one that "only Bash commands changed isn't tracked" [1] | not described; it advises "Git checkpoints before and after a task" [2] | file changes, by snapshots; without ignored files and new files over 2 MiB, and only in a Git repository [3] | `/rewind`: changes by edit tools. `/restore`: the whole project, off by default [4] |
+| Sandbox for commands | always on | "off until you turn it on" [5] | on by default [6] | none described; commands have "the host user's filesystem, process, and network authority" [7] | to be switched on [8] |
+| Systems | Linux | macOS, Windows, Linux [9] | macOS, Windows, Linux [2] | macOS, Windows, Linux [10] | not looked up |
+| Use a subscription instead of a key | ChatGPT | yes [9] | yes [2] | not looked up | not looked up |
+
+Sources: [1](https://code.claude.com/docs/en/checkpointing) [2](https://learn.chatgpt.com/docs/codex/cli) [3](https://opencode.ai/docs/snapshots/) [4](https://geminicli.com/docs/cli/rewind/), [checkpointing](https://geminicli.com/docs/cli/checkpointing/) [5](https://code.claude.com/docs/en/sandboxing) [6](https://learn.chatgpt.com/docs/sandboxing) [7](https://opencode.ai/docs/permissions/) [8](https://geminicli.com/docs/cli/sandbox/) [9](https://code.claude.com/docs/en/setup) [10](https://opencode.ai/docs/). Something wrong or out of date? Please open an issue.
+
+There are [no scores for how well it solves tasks](bench/README.md) yet, because we have not run any with a real model.
+
+## Limits
+
+- Linux only, and inside WSL 2. In a container it needs extra rights, see `rewind doctor`.
+- Going back restores files, not the world: a request that was sent, a changed database or a pushed commit stays as it is.
+- Applying leaves out ignored files and links that lead out of the project, and lists what it left out.
+- Commits of the agent are listed when you apply, and come into your repository when you agree, with their author and message. Your branch only moves forward: when you have committed, switched or staged something since the agent began with git, the files come alone and Rewind says what to do. New branches and tags are offered. Hooks, settings, remotes, stashes and other branches never come, and neither do commits of helpers and workflow agents, only their files. The commits are not signed, as the agent cannot reach your key.
+- Programs that the agent keeps running, such as a development server (`/jobs`), have no internet, not even when you allow the network for commands. What they write themselves is thrown away when they stop, and they start again after an apply.
+- Layers need a local disk with ext4, btrfs, xfs or the like. Network drives do not work.
+- Sessions keep every version of every changed file, in `~/.local/share/rewind`. Big build folders take space there.
+- You need an account or key from a provider, or a local model with enough context.
+
+## Models
+
+`rewind connect` shows what is connected and what could be, and `/connect` and `/model` do the same inside a session:
+
+- **On this machine**: Ollama, LM Studio, llama.cpp, vLLM, SGLang, Jan and Docker Model Runner are found by themselves.
+- **Signing in**: OpenRouter, which has free models with daily limits, and ChatGPT, which uses your plan.
+- **A key**: Anthropic, OpenAI, Google Gemini, Groq, Mistral, xAI, Z.ai, DeepSeek and others. Each says what it costs and what the company does with your content.
+- **Your own server**, by its address.
+
+Another model goes on with the same conversation. A Claude or Google account cannot be used this way, as those companies do not allow it. If you have their own program installed, [it can work as a guest](docs/teams.md#guests).
+
+`rewind setup` asks for all of this. By hand: name a model as `provider/model`, with `--model` or in the config, and give its key by variable or with `rewind keys add <provider>`.
+
+| Provider | Name | Key |
+|---|---|---|
+| Anthropic | `anthropic/` | `ANTHROPIC_API_KEY` |
+| OpenAI | `openai/` | `OPENAI_API_KEY` |
+| OpenRouter | `openrouter/` | `OPENROUTER_API_KEY` |
+| DeepSeek | `deepseek/` | `DEEPSEEK_API_KEY` |
+| Google Gemini | `gemini/` | `GEMINI_API_KEY` |
+| Groq | `groq/` | `GROQ_API_KEY` |
+| Ollama on this machine | `ollama/` | none, and nothing else to set |
+| Another server with the OpenAI format | `local/` | none; its address up to `/v1` in `OPENAI_BASE_URL` |
+| Any server with the OpenAI or Anthropic format | as the server calls it, with `[provider]` in the config | your choice |
+
+With `[provider]`, everything goes to that server, and `OPENAI_BASE_URL` is not looked at. `rewind doctor` shows where requests go.
+
+Kept keys lie in the key store of your desktop, or without one in a file that only you can read. A variable always wins.
+
+Ollama gives models 4,096 tokens of context on machines with less than 24 GiB of video memory, which is too little for any coding agent. [Its documentation](https://docs.ollama.com/context-length) advises at least 64,000 for this: `OLLAMA_CONTEXT_LENGTH=64000 ollama serve`.
+
+## Configuration
+
+`rewind init-config` writes `~/.config/rewind/config.toml` with every setting explained and switched off. `[keys]` there sets your own keys, and `notify` says when it rings. A project can have a `rewind.toml`, but only with instructions, a check command and a limit of turns, because it may come from a stranger.
+
+More: `rewind --help`, `rewind man`, [extending it](docs/extending.md), [MCP servers](docs/mcp-integration.md), [use in editors](docs/editors.md).
+
+`rewind run` is for scripts and CI. `rewind run --session <id>` or `-c` goes on in an earlier session. `--json` prints every event as a line, and the exit code says whether it failed (1), was set up wrong (2), did not pass the check (3) or could not be applied (4).
+
+## Security
+
+Commands of the agent run in a sandbox made with bubblewrap. There they
+
+- write to layers above your project, never to the project itself,
+- see the system read-only, and an empty home folder with nothing but toolchains and caches in it,
+- see neither your other files, such as `~/.ssh` and browser profiles, nor the variables that hold your keys,
+- have no network, unless you agree to it for a command or allow it in the config,
+- have limits for processes, memory and disk.
+
+What this does **not** cover:
+
+- The agent can read everything in the project, a `.env` file with passwords included, and what it reads goes to the provider you chose.
+- MCP servers, and hooks for prompts and for the end of a run, are programs of yours and run outside. You are asked before one starts for the first time.
+- A command that you gave the network can send away what it can read, which includes the project.
+- What you apply is then in your folder and runs with your rights. Look at it first.
+- The sandbox shares the kernel with your system. For code that is out to break in, use a virtual machine.
+
+How to report a problem: [SECURITY.md](SECURITY.md).
+
+## License
+
+[Apache-2.0](LICENSE). [NOTICE](NOTICE) names the painters and the fonts behind the home screen. To take part, see [CONTRIBUTING.md](CONTRIBUTING.md).

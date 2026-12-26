@@ -2,6 +2,7 @@
 //! of its parent. A worker has layers of its own, on top of the last step of its parent, and what it changed is
 //! merged into the open layer of the parent at the end.
 
+use crate::guests::Seat;
 use crate::run::{Lane, Run};
 use crate::text::{cut_middle, one_line};
 use crate::tools::search::quote_path;
@@ -17,7 +18,8 @@ use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use tokio::task::JoinSet;
 
-const AT_ONCE: usize = 8;
+/// In one reply. How many work at the same time is a setting.
+const MAX_CALLS: usize = 32;
 const MAX_REPORT: usize = 24_000;
 const MAX_CONFLICT: usize = 6_000;
 
@@ -27,6 +29,10 @@ pub struct Brief {
     pub base: StepId,
     /// The open layer of the parent, for one that only looks around.
     pub shared: Option<LayerId>,
+    /// It only looks around, in the files of `shared` or of its own steps.
+    pub looks: bool,
+    /// Tells the workflow it belongs to how it is doing.
+    pub say: Option<rw_flow::Say>,
     /// Added to its system prompt.
     pub about: String,
     /// The file that describes it, which may take tools away.
@@ -38,7 +44,8 @@ impl Brief {
         // One level is enough, and an agent that starts others could go on for ever.
         tools.retain(|t| {
             t.name != "task"
-                && (self.shared.is_none() || tools::only_looks(&t.name) || t.name == "skill")
+                && t.name != rw_flow::TOOL
+                && (!self.looks || tools::only_looks(&t.name) || t.name == "skill")
                 && self.own.as_ref().is_none_or(|a| a.allows(&t.name))
         });
     }
@@ -61,6 +68,50 @@ is merged into the other one's when you are done. Keep to the files your part ne
 same time. Nobody can answer questions. Your last reply is all the other agent gets: what you did, how you checked it, \
 and what it still has to know.";
 
+/// What an agent of this kind is.
+pub struct Part {
+    /// It changes files.
+    pub worker: bool,
+    pub about: String,
+    pub own: Option<Agent>,
+    pub guest: Option<Seat>,
+}
+
+impl Engine {
+    /// `plan` allows only those that leave everything as it is.
+    pub fn part(&self, kind: &str, plan: bool) -> anyhow::Result<Part> {
+        let part = |worker, about: &str| Part {
+            worker,
+            about: about.into(),
+            own: None,
+            guest: None,
+        };
+        Ok(match kind {
+            "explorer" | "explore" | "Explore" => part(false, EXPLORER),
+            "worker" | "general-purpose" => part(true, WORKER),
+            other => match self.own_agent(other) {
+                Ok(agent) => {
+                    let changes = ["write", "edit", "bash"].iter().any(|t| agent.allows(t));
+                    let worker = changes && !agent.plan && !plan;
+                    Part {
+                        worker,
+                        about: self.own_brief(&agent, worker)?,
+                        own: Some(agent),
+                        guest: None,
+                    }
+                }
+                Err(e) => match self.guest_named(other) {
+                    Some(seat) => Part {
+                        guest: Some(seat?),
+                        ..part(true, WORKER)
+                    },
+                    None => return Err(e),
+                },
+            },
+        })
+    }
+}
+
 /// One agent about to start, or why it cannot.
 type Started = anyhow::Result<(bool, BoxFuture<'static, Lane>)>;
 
@@ -80,9 +131,9 @@ impl Run {
                 run: self.id,
                 call: call.clone(),
             });
-            started.push(if n >= AT_ONCE {
+            started.push(if n >= MAX_CALLS {
                 Err(anyhow::anyhow!(
-                    "Only {AT_ONCE} agents can work at the same time. Start this one in a later reply."
+                    "One reply can start {MAX_CALLS} agents at most. Start this one in a later reply."
                 ))
             } else {
                 // In a layer of its own, since a worker cannot start once this one has changes.
@@ -136,16 +187,12 @@ impl Run {
             bail!("internal error: not a task")
         };
         let agent = agent.as_deref().map(str::trim).filter(|a| !a.is_empty());
-        let (worker, about, own) = match agent.unwrap_or("explorer") {
-            "explorer" | "explore" => (false, EXPLORER.to_string(), None),
-            "worker" | "general-purpose" => (true, WORKER.to_string(), None),
-            other => {
-                let agent = engine.own_agent(other)?;
-                let changes = ["write", "edit", "bash"].iter().any(|t| agent.allows(t));
-                let worker = changes && !agent.plan && !self.plan;
-                (worker, engine.own_brief(&agent, worker)?, Some(agent))
-            }
-        };
+        let Part {
+            worker,
+            about,
+            own,
+            guest,
+        } = engine.part(agent.unwrap_or("explorer"), self.plan)?;
         ensure!(
             !(worker && self.plan),
             "In plan mode only agents that look around can be used."
@@ -171,6 +218,8 @@ impl Run {
         let mut run = engine.launch(id, from, None, 0, &self.cancel);
         run.ext = self.ext.clone();
         run.told = self.told.clone();
+        let mut other = guest.is_some();
+        run.guest = guest;
         if let Some(own) = &own {
             run.max_turns = run.max_turns.min(own.max_turns.unwrap_or(u32::MAX));
             // A project could name one that costs more. Short names such as `opus` are those of other programs.
@@ -183,17 +232,42 @@ impl Run {
                 let name = wish.or(now.as_deref());
                 let model = models.connect(name, own.effort.as_deref());
                 run.context_tokens = models.context_tokens(name).unwrap_or(run.context_tokens);
-                run.model =
+                run.sees = models.sees(name);
+                let model =
                     model.with_context(|| format!("the agent {} cannot start", own.name))?;
+                run.set_model(model);
+                run.wish = (name.map(String::from), own.effort.clone());
+                other = true;
             }
+        }
+        if other {
+            run.tell_who();
         }
         run.agent = Some(Brief {
             base: self.tip,
             shared: (!worker).then_some(layer),
+            looks: !worker,
+            say: None,
             about,
             own,
         });
-        Ok((worker, run.finish(None).boxed()))
+        let work = async move {
+            let engine = run.engine.clone();
+            let free = engine.helpers.try_acquire();
+            let _place = match free {
+                Ok(place) => Some(place),
+                Err(_) => {
+                    run.state(RunState::Thinking, "Waits until another agent is done");
+                    tokio::select! {
+                        biased;
+                        _ = run.cancel.cancelled() => None,
+                        place = engine.helpers.acquire() => place.ok(),
+                    }
+                }
+            };
+            run.finish(None).await
+        };
+        Ok((worker, work.boxed()))
     }
 
     async fn finish_agent(
@@ -315,7 +389,7 @@ struct Merge<'a> {
 impl Merge<'_> {
     async fn all(&mut self, paths: &BTreeSet<PathBuf>, tip: StepId) -> anyhow::Result<()> {
         let paths: Vec<&str> = paths.iter().filter_map(|p| p.to_str()).collect();
-        let kinds = self.kinds(&paths, tip).await?;
+        let kinds = self.engine.kinds(&paths, tip, &self.cancel).await?;
         let mut run = vec![];
         for (path, kind) in paths.iter().zip(kinds) {
             if kind == Kind::Link {
@@ -377,16 +451,27 @@ impl Merge<'_> {
         Ok(())
     }
 
+    async fn exec(&self, layer: LayerId, command: String) -> anyhow::Result<ExecResult> {
+        self.engine.exec_in(layer, command, &self.cancel).await
+    }
+}
+
+impl Engine {
     /// Links and programs, which the contents do not tell.
-    async fn kinds(&self, paths: &[&str], tip: StepId) -> anyhow::Result<Vec<Kind>> {
+    pub async fn kinds(
+        &self,
+        paths: &[&str],
+        step: StepId,
+        cancel: &CancellationToken,
+    ) -> anyhow::Result<Vec<Kind>> {
         let looks = paths.iter().map(|p| {
             let p = quote_path(p);
             format!("if [ -L {p} ]; then echo L; elif [ -f {p} ] && [ -x {p} ]; then echo X; else echo F; fi")
         });
         let look = looks.collect::<Vec<_>>().join("\n");
-        let layer = self.engine.open_layer(tip).await?;
-        let result = self.exec(layer, look).await;
-        self.engine.abandon(layer, None).await;
+        let layer = self.open_layer(step).await?;
+        let result = self.exec_in(layer, look, cancel).await;
+        self.abandon(layer, None).await;
         let result = result?;
         let kinds = result.output.lines().map(|l| match l {
             "L" => Kind::Link,
@@ -402,18 +487,25 @@ impl Merge<'_> {
         Ok(kinds)
     }
 
-    async fn exec(&self, layer: LayerId, command: String) -> anyhow::Result<ExecResult> {
+    /// A small command of our own.
+    pub async fn exec_in(
+        &self,
+        layer: LayerId,
+        command: String,
+        cancel: &CancellationToken,
+    ) -> anyhow::Result<ExecResult> {
         let cx = Cx {
-            files: &*self.engine.files,
+            files: &*self.files,
+            limits: &self.opts.limits,
             layer,
-            cancel: &self.cancel,
+            cancel,
         };
         cx.exec(command, 60, false, |_| {}).await
     }
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Kind {
+pub enum Kind {
     File,
     Program,
     Link,

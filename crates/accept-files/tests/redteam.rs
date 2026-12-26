@@ -354,6 +354,9 @@ async fn exposing_a_folder_does_not_expose_secrets() {
             taken.push(p);
         }
     }
+    for secret in [".ssh", ".netrc"] {
+        assert!(!taken.contains(&lab.home.join(secret)), "{secret} accepted");
+    }
     assert!(with(tools.clone()));
     let l = lab.begin(&[]).await;
     let t = tools.display();

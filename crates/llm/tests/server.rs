@@ -112,6 +112,7 @@ async fn server(kind: Kind, model: &str, answers: Vec<Answer>) -> Server {
     };
     let timing = Timing {
         idle: Duration::from_millis(400),
+        load: Duration::from_millis(400),
         backoff: Duration::from_millis(5),
         retries: 2,
         longest_wait: Duration::from_secs(5),
@@ -440,7 +441,7 @@ async fn gives_up_with_a_useful_error() {
         "{error}"
     );
     assert!(server.error().await.contains("no money"));
-    assert!(server.error().await.contains("900 s"));
+    assert!(server.error().await.contains("15 min"));
     assert!(server.error().await.contains("redirect"));
     assert_eq!(server.requests(), 7);
 }
@@ -603,7 +604,7 @@ async fn anthropic_errors() {
     let overloaded =
         || json!({"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}});
     let text = block(0, json!({"type": "text", "text": "some"}));
-    let mut good = vec![start(), text.clone()];
+    let mut good = vec![start(), text];
     good.extend(stop("end_turn"));
     let mut cut = vec![
         start(),
@@ -626,7 +627,6 @@ async fn anthropic_errors() {
             Status(529, "", overloaded().to_string()),
             Stream(named(&[start(), overloaded()]), 50),
             Stream(named(&good), 50),
-            Stream(named(&[start(), text, overloaded()]), 50),
             Stream(named(&cut), 50),
             Stream(named(&refusal), 50),
         ],
@@ -634,12 +634,11 @@ async fn anthropic_errors() {
     .await;
     assert_eq!(server.ask(hello()).await.0.unwrap().text, "some");
     assert_eq!(server.requests(), 3);
-    assert!(server.error().await.contains("Overloaded"));
     let reply = server.ask(hello()).await.0.unwrap();
     assert!(reply.truncated);
     assert_eq!(reply.calls[0].args, json!("{\"path\": \"a"));
     assert!(server.error().await.contains("declined this request (bio)"));
-    assert_eq!(server.requests(), 6);
+    assert_eq!(server.requests(), 5);
 }
 
 const BOUND: &str = "messages.1.content.0: Invalid `signature` in `thinking` block. The block is bound to a different conversation. Remove the block, or set `thinking.block_binding.prefix_mismatch_behavior` to \"drop_block\".";

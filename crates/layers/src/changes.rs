@@ -16,13 +16,13 @@ use std::{
     collections::HashMap,
     fmt::Write,
     io::Read,
-    os::unix::fs::FileTypeExt,
+    os::unix::fs::{FileTypeExt, MetadataExt},
     path::{Path, PathBuf},
     time::Duration,
 };
 
 /// Bigger files are shown like binary ones.
-const MAX_TEXT: u64 = 8 << 20;
+pub const MAX_TEXT: u64 = 8 << 20;
 
 /// A path that was touched. It may still hold the same as before.
 pub struct Pair {
@@ -33,6 +33,10 @@ pub struct Pair {
 
 pub struct Walk<'a> {
     pub pairs: Vec<Pair>,
+    /// Folders that are there on one side only, true for those that are new.
+    pub folders: Vec<(PathBuf, bool)>,
+    /// Folders on both sides whose permissions differ: new, then old.
+    pub modes: Vec<(PathBuf, u32, u32)>,
     pub skipped: Vec<(PathBuf, String)>,
     ignores: Ignores<'a>,
 }
@@ -43,6 +47,8 @@ impl<'a> Walk<'a> {
     pub fn run(new: &'a View, old: &View, touched: &[PathBuf]) -> Result<Walk<'a>> {
         let mut walk = Walk {
             pairs: vec![],
+            folders: vec![],
+            modes: vec![],
             skipped: vec![],
             ignores: Ignores::new(new),
         };
@@ -97,7 +103,11 @@ impl<'a> Walk<'a> {
                 let why = "ignored by .gitignore, except what git tracks".into();
                 self.skipped.push((rel.clone(), why));
             }
-            if n.is_dir() && o.is_dir() {
+            if let (Some(a), Some(b)) = (n.dirs().first(), o.dirs().first()) {
+                let (a, b) = (folder_mode(a)?, folder_mode(b)?);
+                if a != b {
+                    self.modes.push((rel.clone(), a, b));
+                }
                 let (mut below, mut all) = (vec![], all);
                 for path in touched.iter().map(|t| t.join(&name)) {
                     match stat(&path)? {
@@ -122,9 +132,11 @@ impl<'a> Walk<'a> {
                 continue;
             }
             if n.is_dir() {
+                self.folders.push((rel.clone(), true));
                 self.pair(&rel, None, o.leaf());
                 self.dir(&rel, n.dirs(), &[], &[], true, hidden)?;
             } else if o.is_dir() {
+                self.folders.push((rel.clone(), false));
                 self.dir(&rel, &[], o.dirs(), &[], true, hidden)?;
                 self.pair(&rel, n.leaf(), None);
             } else {
@@ -143,6 +155,11 @@ impl<'a> Walk<'a> {
             });
         }
     }
+}
+
+/// Without what `make_readable` may have added.
+fn folder_mode(dir: &Path) -> Result<u32> {
+    Ok(stat(dir)?.map_or(0, |m| m.mode() & 0o777) | 0o500)
 }
 
 fn special(src: &Src) -> bool {
@@ -262,7 +279,7 @@ fn text(src: &Option<Src>) -> Option<String> {
     })
 }
 
-fn compare<'a>(old: &'a str, new: &'a str) -> TextDiff<'a, 'a, str> {
+pub fn compare<'a>(old: &'a str, new: &'a str) -> TextDiff<'a, 'a, str> {
     // Not `diff_lines`, which ends a line at a lone carriage return, too. Git does not.
     let lines = |s: &'a str| s.split_inclusive('\n').collect::<Vec<_>>();
     // On time out the diff is still right, only longer than it could be.

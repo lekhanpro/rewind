@@ -8,9 +8,9 @@ from emulator import Emulator
 from render import Renderer
 
 
-def frames(log, fps, renderer, start=0.0, end=None, fg="d8d8d8", bg="101010", hold=2.0):
+def frames(log, fps, renderer, start=0.0, end=None, fg="d8d8d8", bg="101010", graphics="", hold=2.0):
     """Yields (image, seconds). Runs of equal frames come out as one."""
-    term = Emulator(*log[0][2], fg=fg, bg=bg)
+    term = Emulator(*log[0][2], fg=fg, bg=bg, cell=(renderer.w, renderer.h), graphics=graphics)
     end = log[-1][0] if end is None else end
     canvas = max((e[2] for e in log if e[1] == "size"), key=lambda s: s[0] * s[1])
     canvas = (canvas[0] * renderer.w, canvas[1] * renderer.h)
@@ -50,7 +50,7 @@ def cursor(term):
 
 
 def draw(term, renderer):
-    return renderer.draw(term.cells(), cursor(term))
+    return renderer.draw(term.cells(), cursor(term), term.shown(), term.bg)
 
 
 def save(path, log, fps=25, size=16, width=None, longest=None, **options):

@@ -24,6 +24,7 @@ fn assert_valid(messages: &[Message]) {
                 waiting.remove(at.expect("a result nobody waits for"));
                 user = false;
             }
+            Message::Files { .. } => {}
             Message::User { text } => {
                 assert!(waiting.is_empty() && !user && !text.trim().is_empty());
                 user = true;
@@ -435,7 +436,7 @@ async fn older_steps_give_way_to_a_summary_that_forks_reuse() {
         let (_, last) = normal.last().unwrap();
         let start = first(last);
         assert!(start.contains("SUMMARY: wrote some files."), "{start}");
-        assert!(start.contains("word for word:\nREMEMBER THIS\n"));
+        assert!(start.contains("back:\n1. REMEMBER THIS\n"));
         assert!(serde_json::to_string(last).unwrap().len() < 30_000);
     }
     // The interface is told why it waits, and never sees the summary itself.
@@ -501,7 +502,7 @@ async fn a_failed_summary_becomes_an_outline() {
             start.contains("- Write f0") && start.contains("Files changed: f0"),
             "{start}"
         );
-        assert!(start.contains("word for word:\nREMEMBER THIS\n"));
+        assert!(start.contains("back:\n1. REMEMBER THIS\n"));
     }
 }
 

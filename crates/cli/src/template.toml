@@ -1,7 +1,7 @@
 # Settings for Rewind. Everything here is optional; lines that start with # are off.
 # A project can have its own rewind.toml, but only with: instructions, check, max_turns.
 
-# Which model to use, as provider/name. Keys come from the environment, such as ANTHROPIC_API_KEY.
+# Which model to use, as provider/name. `rewind setup` asks for it and for a key.
 #model = "anthropic/claude-opus-5-6"
 
 # How hard it thinks, in the words of its provider. Without this the model decides.
@@ -23,11 +23,26 @@
 # Folders commands can read besides the project. Everything else in your home folder is hidden from them.
 #expose = ["~/Projects/shared"]
 
-# auto, dark or light
+# Whether the terminal is dark or light: auto, dark or light
 #theme = "auto"
+# The picture on the home screen, which /theme shows and changes: koi, starry, wave, almond, monet, glass, blackhole, collision,
+# nebula, neurons, leonardo, surprise for another one every day, or off
+#home = "koi"
+# Its version: auto as the terminal, dark or light
+#home_version = "auto"
+# centre fills the window, gallery shows the whole picture in a frame. ctrl+g changes it on the home screen
+#home_layout = "centre"
 #reduced_motion = false
 # Who keeps you company, by name, or none
 #companion = "none"
+
+# A bell and a message for the desktop when something is finished or waits for your answer: away for only while another
+# window has the focus, always, or never. In tmux, away needs `set -g focus-events on`.
+#notify = "away"
+
+# When the provider says that a limit is used up and when it ends, the longest to wait for that. `rewind run` waits 900
+# seconds at most unless this says otherwise.
+#max_wait_secs = 21600
 
 # Above roughly this many tokens, old command output is shortened before it is sent again.
 #context_tokens = 150000
@@ -38,11 +53,55 @@
 # Instructions, skills, commands, agents and hooks are files beside this one: AGENTS.md, skills/, commands/, agents/ and
 # hooks.json. Those for Claude Code, Codex and OpenCode are read as well.
 
+# What guests such as Claude Code may do without asking: "nothing", "files" (what they change is in your steps and can be
+# rewound) or "everything". Their questions are a courtesy; the sandbox is what holds them. Codex runs commands in the
+# sandbox without asking, whatever is set here.
+#guest_trust = "files"
+
+# Keys of your own: another key, a command, or "none". The help, which ? opens, has all of them. ctrl+c stays as it is.
+#[keys]
+#"ctrl+s" = "/apply"
+#"f2" = "/race 3 make test"
+#"alt+j" = "alt+enter"
+
 # What one command may use, so that a runaway one cannot take the machine down. 0 turns a limit off.
 #[limits]
 #processes = 8192
 #memory_gb = 16
 #disk_gb = 64
+
+# What the model can do with its tools.
+#[tools]
+# Helpers that work at the same time. 0 for none.
+#helpers = 4
+# How long a command may take when the model does not say, and the most it can ask for.
+#command_secs = 120
+#max_command_secs = 600
+# The most output of one command that the model gets to see.
+#output_bytes = 30000
+
+# When a conversation gets too long, its older part is replaced with a summary for the model. What you said stays word for
+# word, and the session keeps everything. /compact does it at once.
+#[compaction]
+# With false, a run that no longer fits stops and says so.
+#auto = true
+# How full it gets first, and how much of the newest part stays as it is, in percent of context_tokens.
+#at_percent = 100
+#keep_percent = 25
+# Another model to write the summaries.
+#model = "anthropic/claude-haiku-5-5"
+# What they must never leave out.
+#keep = "Names of tables and open questions."
+
+# After a step that changes files, installed language servers and compilers look at them, and the model hears of new
+# problems. They run in a sandbox without network. /diagnostics shows them.
+#[diagnostics]
+#enabled = true
+# How long the model waits for them after a step, 0 for not at all. What is found later comes with a later step. When it
+# is done and they are not, they get up to 10 seconds.
+#wait_secs = 3
+# Tools or languages to leave alone.
+#skip = ["rust-analyzer", "python"]
 
 # MCP servers, one table for each. They run outside the sandbox, so you are asked before one starts for the first time.
 #[mcp_servers.docs]
@@ -51,12 +110,30 @@
 # They get none of your keys unless you name them here.
 #env = { DOCS_TOKEN = "${DOCS_TOKEN}" }
 
-# Your own server or a gateway. All requests go there, whatever provider the model name mentions.
+# Other agents, such as Claude Code or Codex, can work here as guests: --model guest:claude, or /guests. What they may
+# do without asking is guest_trust, above.
+
+# A program of your own that speaks the Agent Client Protocol, as guest:own-goose. `own` are its settings, which it needs
+# to be signed in. Only the program file itself is shown, unless its folder is named after it. Name in `read` what else it
+# has to read.
+#[guests.goose]
+#command = ["goose", "acp"]
+#own = ["~/.config/goose"]
+#read = ["~/apps/goose"]
+
+# Your own server or a gateway. All requests go there, whatever provider the model name mentions, and OPENAI_BASE_URL is
+# not looked at. The model is named as that server calls it, with nothing before it.
 #[provider]
 # openai (chat completions, which most servers speak), responses or anthropic
 #kind = "openai"
 #base_url = "http://localhost:8000/v1"
-# The name of the variable that holds the key, not the key.
+# The name of the variable that holds the key, or of a key kept by `rewind keys`. Never the key.
 #api_key_env = "MY_GATEWAY_KEY"
 #max_output = 32000
 #headers = { "x-team" = "tools" }
+
+# Servers beside the providers, each with the name that goes before its models: --model work/<model>. The same settings as
+# for [provider]. /connect in the interface adds them too.
+#[servers.work]
+#base_url = "https://models.example.com/v1"
+#api_key_env = "WORK_KEY"

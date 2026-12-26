@@ -10,7 +10,9 @@
   rwpty.py shot DIR/name.png --wait TEXT [--size 160x45] -- command ...
   rwpty.py chart FILE.png                  every hand-drawn character, to look at
 
-In a script "{bin}" stands for --bin, by default the newest rewind under target/. See README.md for the steps.
+In a script "{bin}" stands for --bin, by default the newest rewind under target/. The steps are listed at `do`.
+--graphics says what the terminal knows of the kitty graphics protocol: shared (as in a kitty window, the default),
+direct (as over SSH) or none. --light gives it dark text on a light ground.
 """
 
 import argparse
@@ -22,11 +24,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 import checks
+import graphics
 import record
 from emulator import Emulator
 from render import Renderer
 from session import Failure, Session
 
+# Text and background of the terminal itself.
+DARK, LIGHT = ("d8d8d8", "101010"), ("2b2a30", "fbfaf7")
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -56,7 +61,17 @@ def spot(s, where):
     return hit[0] + hit[2] // 2 + where.get("dx", 0), hit[1] + where.get("dy", 0)
 
 
+def terminal(args, renderer=None):
+    """What kind of terminal the options ask for."""
+    renderer = renderer or Renderer(args.font_size)
+    fg, bg = LIGHT if args.light else DARK
+    return dict(fg=fg, bg=bg, cell=(renderer.w, renderer.h), graphics="" if args.graphics == "none" else args.graphics)
+
+
 def do(s, step, shoot=lambda name: None):
+    """One of: wait TEXT, gone TEXT, quiet SECONDS, key NAME (times, every), type TEXT (cps), paste TEXT, click PLACE,
+    drag [PLACE, PLACE] (seconds), scroll N (at), resize [w, h], signal NAME, exit CODE, restored, file GLOB (has, lacks).
+    Any of them may also have: sleep SECONDS, shot NAME, say TEXT, optional, timeout."""
     every, times = step.get("every", 0.08), step.get("times", 1)
     timeout = step.get("timeout", 20)
     if "wait" in step:
@@ -132,11 +147,14 @@ def play(args):
     out.mkdir(parents=True, exist_ok=True)
     size = parse_size(args.size) if args.size else tuple(spec.get("size", (160, 45)))
     renderer, failed, shots = Renderer(args.font_size), None, []
+    look = terminal(args, renderer)
+    if args.gif or args.video:
+        graphics.KEPT = {}
 
-    with Session(command(spec, args), size, spec.get("env")) as s:
+    with Session(command(spec, args), size, spec.get("env"), **look) as s:
         def shoot(name):
             # Drawing takes a while, so it waits until the app has left.
-            shots.append((name, s.now(), s.term.cells(), record.cursor(s.term), s.term.text()))
+            shots.append((name, s.now(), s.term.cells(), record.cursor(s.term), s.term.text(), s.term.shown()))
 
         for i, step in enumerate(spec["steps"]):
             try:
@@ -154,10 +172,14 @@ def play(args):
         log = s.log
         if args.cast:
             s.save_cast(args.cast)
+        if s.term.wrong():
+            failed = failed or f"a terminal would refuse these pictures: {s.term.wrong()[:5]}"
+        if missed := sum(g.missed for g in s.term.pictures.values()):
+            print(f"{missed} pictures were taken away before they could be read")
         if s.term.unknown:
             print("sequences the emulator does not know:", sorted(set(s.term.unknown))[:10])
-    for name, at, cells, cursor, text in shots:
-        renderer.draw(cells, cursor).save(out / f"{name}.png")
+    for name, at, cells, cursor, text, pictures in shots:
+        renderer.draw(cells, cursor, pictures, look["bg"]).save(out / f"{name}.png")
         (out / f"{name}.txt").write_text(text + "\n")
         print(f"  {at:6.1f} s  {out / name}.png")
     cut = spec.get("record", {})
@@ -165,6 +187,7 @@ def play(args):
     end = next((at for at, kind, data in log if kind == "out" and b"\x1b[?1049l" in data), None)
     for path in filter(None, (args.gif, args.video)):
         n = record.save(path, log, fps=args.fps or (25 if path.endswith(".gif") else 50), size=args.font_size,
+                        fg=look["fg"], bg=look["bg"], graphics=look["graphics"],
                         width=args.width, end=end and end - 0.04, longest=cut.get("longest"), start=cut.get("start", 0))
         print(f"{path}: {n} frames, {Path(path).stat().st_size / 1e6:.1f} MB")
     if failed:
@@ -173,11 +196,12 @@ def play(args):
 
 def shot(args):
     size = parse_size(args.size or "160x45")
-    with Session(args.command, size) as s:
+    renderer = Renderer(args.font_size)
+    with Session([args.bin or newest_binary() if c == "{bin}" else c for c in args.command], size, **terminal(args, renderer)) as s:
         if args.wait:
             s.wait(args.wait)
         s.run(args.after)
-        record.draw(s.term, Renderer(args.font_size)).save(args.file)
+        record.draw(s.term, renderer).save(args.file)
 
 
 def chart(args):
@@ -211,6 +235,8 @@ def main():
         q.add_argument("--font-size", type=int, default=20)
         q.add_argument("--size", help="columns x rows, such as 160x45")
         q.add_argument("--bin")
+        q.add_argument("--graphics", choices=("shared", "direct", "none"), default="shared")
+        q.add_argument("--light", action="store_true")
         return q
 
     q = add("play", play)
@@ -220,7 +246,7 @@ def main():
     q.add_argument("--fps", type=int, help="by default 25 for a GIF and 50 for a video")
     for name in ("--gif", "--video", "--cast"):
         q.add_argument(name)
-    q = add("check", lambda a: checks.main(a, command, do))
+    q = add("check", lambda a: checks.main(a, command, do, terminal(a)))
     q.add_argument("script")
     q.add_argument("--only", help="comma separated")
     q.add_argument("--json")

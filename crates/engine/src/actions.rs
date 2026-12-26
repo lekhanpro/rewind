@@ -1,6 +1,6 @@
 //! What the user can type after a slash, apart from what the interface does itself.
 
-use crate::text::one_line;
+use crate::text::{one_line, thousands};
 use crate::{Engine, Prompt, context, lock, solo, tools};
 use rw_core::*;
 use std::collections::VecDeque;
@@ -8,7 +8,7 @@ use std::sync::Arc;
 use tokio::task::JoinSet;
 
 /// Name, arguments and explanation of what is built in.
-const BUILT_IN: [(&str, &str, &str); 13] = [
+const BUILT_IN: [(&str, &str, &str); 16] = [
     ("plan", "<what>", "Get a plan first, without any changes"),
     (
         "init",
@@ -17,7 +17,7 @@ const BUILT_IN: [(&str, &str, &str); 13] = [
     ),
     (
         "compact",
-        "",
+        "[what to keep]",
         "Replace the conversation so far with a summary, to free up context",
     ),
     (
@@ -30,12 +30,27 @@ const BUILT_IN: [(&str, &str, &str); 13] = [
         "<command>",
         "Find the step that made this command fail",
     ),
+    (
+        crate::part::NAME,
+        "[files]",
+        "Copy only these files to your folder, or all but those you changed too",
+    ),
+    (
+        "jobs",
+        "[open|stop <name>]",
+        "Show the programs that keep running, such as a development server",
+    ),
     ("context", "", "Show what fills the context of the model"),
     ("cost", "", "Show the tokens used in this session"),
     (
         "mcp",
         "[restart <server>]",
         "Show the MCP servers and how they are doing",
+    ),
+    (
+        "diagnostics",
+        "[on|off]",
+        "Show who checks changed files for problems, or turn that off",
     ),
     (
         "memory",
@@ -57,7 +72,9 @@ impl Engine {
             source: "built in".into(),
         });
         let own = self.own.iter().flat_map(|o| o.ext().actions());
-        built_in.chain(own).collect()
+        let mut all: Vec<_> = built_in.chain(own).collect();
+        self.more_actions(&mut all);
+        all
     }
 
     pub fn send_actions(&self) {
@@ -67,15 +84,22 @@ impl Engine {
         }
     }
 
-    pub fn act(self: &Arc<Self>, jobs: &mut JoinSet<()>, at: StepId, name: String, args: String) {
+    pub async fn act(
+        self: &Arc<Self>,
+        jobs: &mut JoinSet<()>,
+        at: StepId,
+        name: String,
+        args: String,
+    ) {
         let args = args.trim();
         let name = name.trim().trim_start_matches('/');
         match name {
             "plan" | "init" => {
                 let text = format!("/{name} {args}").trim().to_string();
-                self.begin(jobs, at, text.into(), None, VecDeque::new());
+                self.begin(jobs, at, text.into(), None, VecDeque::new())
+                    .await;
             }
-            "compact" => self.solo(jobs, at, solo::Work::Compact),
+            "compact" => self.solo(jobs, at, solo::Work::Compact(args.into())),
             "check" => {
                 let usual = || {
                     lock(&self.auto_check)
@@ -88,6 +112,11 @@ impl Engine {
                 self.check_step(jobs, at, line.unwrap_or_default());
             }
             "bisect" => self.solo(jobs, at, solo::Work::Bisect(args.into())),
+            // Not listed: the interface sends it after plugins were added or switched.
+            "reload" => {
+                let engine = self.clone();
+                jobs.spawn(async move { drop(engine.reload().await) });
+            }
             "context" => match self.about_context(at) {
                 Ok(text) => self.notice("Context", text),
                 Err(e) => self.error(None, format!("{e:#}")),
@@ -98,6 +127,10 @@ impl Engine {
                 let none = || "No MCP servers are set up.".to_string();
                 self.notice("MCP servers", tools.map_or_else(none, |t| t.report(args)));
             }
+            "jobs" => {
+                jobs.spawn(self.clone().act_on_programs(args.to_string()));
+            }
+            "diagnostics" => self.notice("Diagnostics", self.about_diagnose(args)),
             "permissions" => {
                 let engine = self.clone();
                 jobs.spawn(async move {
@@ -112,14 +145,25 @@ impl Engine {
                     Err(e) => self.error(None, format!("{e:#}")),
                 }
             }
+            "workflow" | "workflows" => {
+                self.about_workflow(jobs, at, args).await;
+                self.look_for_workflows();
+            }
+            "guests" | "guest" => {
+                jobs.spawn(self.clone().about_guests(args.to_string()));
+            }
+            _ if self.own_action(name, "").is_none() && self.is_workflow(name) => {
+                self.about_workflow(jobs, at, &format!("{name} {args}"))
+                    .await
+            }
             _ => match self.own_action(name, args) {
                 Some(Ok(text)) => {
                     let title = one_line(&format!("/{name} {args}"), 60);
                     let prompt = Prompt {
                         text,
-                        title: Some(title),
+                        made_from: Some((title, args.into())),
                     };
-                    self.begin(jobs, at, prompt, None, VecDeque::new());
+                    self.begin(jobs, at, prompt, None, VecDeque::new()).await;
                 }
                 Some(Err(e)) => self.error(None, format!("/{name} cannot be used: {e:#}")),
                 None => self.error(None, format!("There is no action /{name}.")),
@@ -147,39 +191,48 @@ impl Engine {
             }
         }
         drop(session);
-        let specs = tools::specs();
-        let extra = self.opts.extra_tools.as_ref().map_or(vec![], |t| t.specs());
-        let of = |specs: &[ToolSpec]| {
-            let bytes = specs
-                .iter()
-                .map(|t| t.name.len() + t.description.len() + t.schema.to_string().len());
-            context::estimate(bytes.sum())
-        };
-        let system =
-            context::system_prompt(&self.opts.project, None, &self.opts.extra_instructions);
+        // As in the last request, or before the first one what is known without reading any files.
+        let fixed = *lock(&self.fixed);
+        let (system, specs) = fixed.unwrap_or_else(|| {
+            let opts = &self.opts;
+            let system = context::system_prompt(&opts.project, None, &opts.extra_instructions);
+            let mut specs = tools::specs_with(&opts.limits);
+            specs.extend(opts.extra_tools.iter().flat_map(|t| t.specs()));
+            (context::estimate(system.len()), context::specs_size(&specs))
+        });
         let rows = [
-            ("instructions", context::estimate(system.len())),
-            ("tools", of(&specs)),
-            ("tools of MCP servers", of(&extra)),
+            ("instructions, with yours and those of the project", system),
+            ("tools", specs),
             ("summary of older steps", summary.map_or(0, |s| s.1)),
             ("what you said", said),
             ("what the model said and called", replies),
             ("results of tools", results),
         ];
-        let limit = lock(&self.model).context_tokens;
+        let (limit, name) = {
+            let now = lock(&self.model);
+            (now.context_tokens, now.model.name())
+        };
         let total: usize = rows.iter().map(|r| r.1).sum();
         let mut out = format!(
-            "About {total} of {limit} tokens, {} percent. These are estimates.\n",
+            "About {} of {} tokens, {} percent (estimated).\n",
+            thousands(total),
+            thousands(limit),
             total * 100 / limit.max(1)
         );
         for (what, n) in rows.iter().filter(|r| r.1 > 0) {
             out.push_str(&format!("\n{n:>8}  {what}"));
         }
-        if total > limit {
-            out.push_str(
-                "\n\nOld results are shortened and older steps summarised to make it fit.",
-            );
-        }
+        let compaction = &self.opts.compaction;
+        out.push_str(&if compaction.auto {
+            let by = compaction.model.as_deref().unwrap_or(&name);
+            format!(
+                "\n\nAt about {} tokens old results are shortened, and then older steps are replaced with a summary by \
+                 {by}. What you said stays word for word. /compact does it now.",
+                limit / 100 * compaction.at_percent as usize
+            )
+        } else {
+            "\n\nNothing is shortened or summarised by itself, as you set it. /compact makes room.".into()
+        });
         Ok(out)
     }
 
@@ -192,9 +245,12 @@ impl Engine {
             replies += (step.kind == StepKind::Model) as usize;
         }
         format!(
-            "{replies} replies on all branches together\n\n{:>10}  tokens sent, {} of them from the cache\n{:>10}  \
+            "{replies} {} on all branches together\n\n{:>10}  tokens sent, {} of them from the cache\n{:>10}  \
              tokens received",
-            all.input, all.cached, all.output
+            if replies == 1 { "reply" } else { "replies" },
+            all.input,
+            all.cached,
+            all.output
         )
     }
 
@@ -204,6 +260,8 @@ impl Engine {
         );
         out.push_str(if self.opts.auto_network {
             "Network: commands may use it without asking (allow_network)."
+        } else if self.any_network.load(std::sync::atomic::Ordering::Relaxed) {
+            "Network: commands may use it without asking until you quit, as you said."
         } else {
             "Network: you are asked for every command that wants it."
         });

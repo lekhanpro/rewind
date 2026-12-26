@@ -3,7 +3,10 @@
 use crate::{
     Config, args_object, host,
     http::{Ask, Decoder, Failure, Flow, Old, Quirks, Wire, bearer, stream_error},
-    parse_args, sse, tool_output,
+    media::{Encoded, Files, noted, split},
+    model_info, parse_args, sse,
+    textcalls::Filter,
+    tool_output,
 };
 use rw_core::{Delta, Message, Reply, ToolCall, Usage};
 use serde_json::{Map, Value, json};
@@ -47,15 +50,19 @@ impl Wire for OpenAi {
         let rules = Rules {
             fill_reasoning: quirks.fill_reasoning || deepseek,
             fill_signature: quirks.fill_signature || host == "generativelanguage.googleapis.com",
+            no_reasoning: quirks.no_reasoning,
             source: &host,
         };
         let mut messages = vec![];
         if !req.system.is_empty() {
             messages.push(json!({"role": "system", "content": req.system}));
         }
-        let history = req.messages.iter().enumerate();
-        messages
-            .extend(history.filter_map(|(i, m)| message(m, &rules, i < quirks.old.strip_before)));
+        messages.extend(history(
+            &req.messages,
+            ask.files,
+            &rules,
+            quirks.old.strip_before,
+        ));
         let mut body = json!({"model": config.model, "messages": messages, "stream": true});
         if !quirks.no_stream_options {
             body["stream_options"] = json!({"include_usage": true});
@@ -66,6 +73,15 @@ impl Wire for OpenAi {
                     {"name": t.name, "description": t.description, "parameters": t.schema}})
             };
             body["tools"] = req.tools.iter().map(tool).collect();
+            if quirks.calls_in_text {
+                body["tool_choice"] = "none".into();
+            }
+        }
+        if host == "openrouter.ai" && ask.files.kinds().1 {
+            // Left alone, it would charge for reading the pages again with every request.
+            let native = model_info(config).pdfs == Some(true);
+            let engine = if native { "native" } else { "cloudflare-ai" };
+            body["plugins"] = json!([{"id": "file-parser", "pdf": {"engine": engine}}]);
         }
         match ask.effort {
             Some(effort) if host == "openrouter.ai" => {
@@ -95,6 +111,7 @@ impl Wire for OpenAi {
         Box::new(Decode {
             source: host(ask.config),
             used_ids: calls.map(|c| c.id.clone()).collect(),
+            said: Filter::new(&ask.req.tools),
             ..Decode::default()
         })
     }
@@ -116,6 +133,10 @@ impl Wire for OpenAi {
             quirks.fill_reasoning = true;
             return;
         }
+        if m.contains("tool-call-parser") || m.contains("tool_call_parser") {
+            quirks.calls_in_text = true;
+            return;
+        }
         let unknown = [
             "support",
             "unknown",
@@ -124,6 +145,7 @@ impl Wire for OpenAi {
             "extra",
             "permitted",
             "unexpected",
+            "not allowed",
         ];
         if !has(&unknown) {
             return;
@@ -132,6 +154,8 @@ impl Wire for OpenAi {
             quirks.no_stream_options = true;
         } else if m.contains("max_tokens") || m.contains("max_completion_tokens") {
             quirks.other_max_field = true;
+        } else if m.contains("reasoning") && !m.contains("effort") {
+            quirks.no_reasoning = true;
         }
     }
 }
@@ -141,20 +165,70 @@ struct Rules<'a> {
     source: &'a str,
     fill_reasoning: bool,
     fill_signature: bool,
+    no_reasoning: bool,
+}
+
+fn history(messages: &[Message], files: &Files, rules: &Rules, strip_before: usize) -> Vec<Value> {
+    let mut out = vec![];
+    // Results are text alone here, so what tools have shown follows after the last of them.
+    let mut shown_by_tools = vec![];
+    for (i, m) in messages.iter().enumerate() {
+        let (notes, mut shown) = split(files.of(i));
+        match m {
+            Message::Files { .. } if notes.is_empty() && shown.is_empty() => continue,
+            Message::Tool { .. } => {}
+            _ if shown_by_tools.is_empty() => {}
+            _ => out.push(with_files(
+                "From the tools:",
+                &std::mem::take(&mut shown_by_tools),
+            )),
+        }
+        out.extend(match m {
+            Message::Files { .. } => Some(with_files(&notes.join("\n"), &shown)),
+            Message::User { text } => Some(with_files(&noted(&notes, text), &shown)),
+            Message::Tool {
+                call_id,
+                output,
+                ok,
+            } => {
+                shown_by_tools.append(&mut shown);
+                let output = tool_output(&noted(&notes, output), *ok);
+                Some(json!({"role": "tool", "tool_call_id": call_id, "content": output}))
+            }
+            Message::Assistant { .. } => message(m, rules, i < strip_before),
+        });
+    }
+    if !shown_by_tools.is_empty() {
+        out.push(with_files("From the tools:", &shown_by_tools));
+    }
+    out
+}
+
+/// A user message, as plain text where that is all there is, since some servers know nothing else.
+fn with_files(text: &str, shown: &[(&str, &Encoded)]) -> Value {
+    if shown.is_empty() {
+        return json!({"role": "user", "content": text});
+    }
+    let mut parts = vec![];
+    for (name, file) in shown {
+        if file.is_pdf() {
+            parts
+                .push(json!({"type": "file", "file": {"filename": name, "file_data": file.url()}}));
+        } else {
+            parts.push(json!({"type": "text", "text": format!("{name}:")}));
+            parts.push(json!({"type": "image_url", "image_url": {"url": file.url()}}));
+        }
+    }
+    if !text.trim().is_empty() {
+        parts.push(json!({"type": "text", "text": text}));
+    }
+    json!({"role": "user", "content": parts})
 }
 
 /// `strip` leaves out the reasoning of a reply.
 fn message(message: &Message, rules: &Rules, strip: bool) -> Option<Value> {
     Some(match message {
-        Message::Files { .. } => return None,
-        Message::User { text } => json!({"role": "user", "content": text}),
-        Message::Tool {
-            call_id,
-            output,
-            ok,
-        } => {
-            json!({"role": "tool", "tool_call_id": call_id, "content": tool_output(output, *ok)})
-        }
+        Message::Files { .. } | Message::User { .. } | Message::Tool { .. } => return None,
         Message::Assistant {
             text,
             calls,
@@ -169,6 +243,9 @@ fn message(message: &Message, rules: &Rules, strip: bool) -> Option<Value> {
             let mut m = Map::new();
             if let Some(fields) = opaque.and_then(|o| o["fields"].as_object()) {
                 m.extend(fields.clone());
+            }
+            if rules.no_reasoning {
+                m.remove("reasoning");
             }
             if rules.fill_reasoning && !m.contains_key("reasoning_content") {
                 m.insert("reasoning_content".into(), NO_REASONING.into());
@@ -218,8 +295,11 @@ struct Slot {
 struct Decode {
     source: String,
     used_ids: HashSet<String>,
-    text: String,
+    said: Filter,
     reasoning_content: String,
+    /// The same by another name, as Ollama, vLLM and Groq have it.
+    reasoning: String,
+    ollama: bool,
     reasoning_details: Vec<Value>,
     /// Gemini may sign a reply without calls too.
     extra: Option<Value>,
@@ -249,12 +329,12 @@ impl Decoder for Decode {
                 self.usage = read_usage(usage);
             }
         }
+        self.ollama |= chunk["system_fingerprint"] == "fp_ollama";
         let choice = &chunk["choices"][0];
         let delta = &choice["delta"];
         self.reasoning(delta, out);
         for text in [content(&delta["content"]), content(&delta["refusal"])] {
-            self.text += &text;
-            out.push(Delta::Text(text));
+            self.said.push(&text, out);
         }
         if let Some(extra) = delta.get("extra_content").filter(|e| !e.is_null()) {
             self.extra = Some(extra.clone());
@@ -272,7 +352,11 @@ impl Decoder for Decode {
         })
     }
 
-    fn finish(mut self: Box<Self>) -> Result<Reply, Failure> {
+    fn is_ollama(&self) -> bool {
+        self.ollama
+    }
+
+    fn finish(mut self: Box<Self>, out: &mut Vec<Delta>) -> Result<Reply, Failure> {
         let incomplete = |why: &str, retry| {
             Err(Failure::new(
                 format!("the reply is incomplete: it stopped with \"{why}\""),
@@ -317,7 +401,21 @@ impl Decoder for Decode {
                 args: parse_args(&slot.args),
             });
         }
+        // Real calls win. Then what looks like one in the text only repeats them.
+        let (text, printed) = std::mem::take(&mut self.said).finish(out);
+        if calls.is_empty() {
+            for (name, args) in printed {
+                let id = self.unique_id(String::new());
+                calls.push(ToolCall { id, name, args });
+            }
+        }
         let mut fields = Map::new();
+        if self.reasoning_content.is_empty()
+            && self.reasoning_details.is_empty()
+            && !self.reasoning.is_empty()
+        {
+            fields.insert("reasoning".into(), self.reasoning.into());
+        }
         if !self.reasoning_content.is_empty() {
             fields.insert("reasoning_content".into(), self.reasoning_content.into());
         }
@@ -331,7 +429,7 @@ impl Decoder for Decode {
             || json!({"kind": "openai", "source": self.source, "fields": fields, "calls": extras}),
         );
         Ok(Reply {
-            text: self.text,
+            text,
             calls,
             usage: self.usage,
             opaque,
@@ -344,6 +442,7 @@ impl Decode {
     fn reasoning(&mut self, delta: &Value, out: &mut Vec<Delta>) {
         let plain = delta["reasoning_content"].as_str();
         self.reasoning_content += plain.unwrap_or_default();
+        self.reasoning += delta["reasoning"].as_str().unwrap_or_default();
         let details = delta["reasoning_details"]
             .as_array()
             .map_or(&[][..], Vec::as_slice);
@@ -472,7 +571,7 @@ mod tests {
         });
         d.used_ids.insert("old".into());
         pieces.iter().for_each(|p| d.fragment(p));
-        let reply = d.finish().ok().unwrap();
+        let reply = d.finish(&mut vec![]).ok().unwrap();
         reply
             .calls
             .into_iter()
@@ -562,6 +661,7 @@ mod tests {
             source,
             fill_reasoning: false,
             fill_signature: false,
+            no_reasoning: false,
         };
         let same = message(&m, &rules("a"), false).unwrap();
         assert_eq!(same["reasoning_details"][0]["text"], "ab");
@@ -626,7 +726,9 @@ mod tests {
             config: &config,
             effort,
             req: &req,
+            files: &Files::default(),
             quirks,
+            plan: false,
         })
     }
 

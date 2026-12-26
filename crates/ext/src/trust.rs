@@ -57,6 +57,13 @@ impl Trust {
         }
     }
 
+    /// Takes in what was answered elsewhere since, such as on the page of a plugin.
+    pub fn refresh(&self) {
+        if let Ok(now) = load(&self.path) {
+            *self.answers.lock().unwrap_or_else(PoisonError::into_inner) = now;
+        }
+    }
+
     /// None when the user was never asked about exactly this.
     pub fn answer(&self, fingerprint: &str) -> Option<bool> {
         let answers = self.answers.lock().unwrap_or_else(PoisonError::into_inner);

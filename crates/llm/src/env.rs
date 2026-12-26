@@ -1,7 +1,8 @@
-//! Picks a provider from environment variables.
+//! Picks a provider from environment variables and stored keys.
 
-use crate::{Config, Kind};
+use crate::{Config, Kind, keys::Keys};
 use anyhow::{Result, anyhow, bail};
+use std::cell::RefCell;
 
 struct Known {
     names: &'static [&'static str],
@@ -69,13 +70,33 @@ const OLLAMA: &str = "http://localhost:11434/v1";
 
 const HELP: &str = "No model provider is set up. Set one of these and try again:
   ANTHROPIC_API_KEY, OPENAI_API_KEY, OPENROUTER_API_KEY, DEEPSEEK_API_KEY, GEMINI_API_KEY or GROQ_API_KEY
-  OPENAI_BASE_URL for a local server, such as http://localhost:11434/v1 for Ollama (no key needed)
-Then name a model as \"provider/model\", such as anthropic/claude-opus-5-6 or ollama/<model>.";
+Then name a model as \"provider/model\", such as anthropic/claude-opus-5-6.
+Ollama needs none of this: ollama/<model>. For another server of yours set OPENAI_BASE_URL to its address, which mostly \
+ends in /v1, and name the model as local/<model>.";
 
 /// `model` is a model name or "provider/model". Without one, the first provider that is set up and has a known
-/// default is used.
+/// default is used. Keys may also come from `keys`.
 pub fn from_env(model: Option<&str>) -> Result<Config> {
-    from_lookup(model, |name| std::env::var(name).ok())
+    let stored = Keys::open()?;
+    let trouble = RefCell::new(None);
+    let config = from_lookup(model, |name| match stored.find(name) {
+        Ok(found) => Some(found?.key),
+        Err(e) => {
+            trouble.borrow_mut().get_or_insert(e);
+            None
+        }
+    });
+    match (config, trouble.into_inner()) {
+        // Better than "set a key" for a key that is there.
+        (Err(_), Some(why)) => Err(why),
+        (config, _) => config,
+    }
+}
+
+/// The variable for the key of a provider.
+pub(crate) fn key_of(provider: &str) -> Option<&'static str> {
+    let known = KNOWN.iter().find(|k| k.names.contains(&provider));
+    known.map(|k| k.key)
 }
 
 /// `from_env` with another source of variables.

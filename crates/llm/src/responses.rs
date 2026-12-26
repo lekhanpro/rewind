@@ -6,6 +6,8 @@
 use crate::{
     Config, args_object, host,
     http::{Ask, Decoder, Failure, Flow, Old, Quirks, Wire, bearer, stream_error},
+    login::{GROUP, SOURCE},
+    media::{Attached, noted, split},
     parse_args, sse, tool_output,
 };
 use rw_core::{Delta, Message, Reply, ToolCall, Usage};
@@ -27,6 +29,12 @@ fn reasons(model: &str) -> bool {
         .any(|p| model.starts_with(p))
 }
 
+/// Where private data of a reply comes from, and may go back to.
+fn source(ask: &Ask) -> String {
+    let host = host(ask.config);
+    if ask.plan { host + SOURCE } else { host }
+}
+
 impl Wire for Responses {
     fn name(&self) -> &'static str {
         KIND
@@ -46,10 +54,11 @@ impl Wire for Responses {
 
     fn body(&self, ask: &Ask) -> Value {
         let (config, req, quirks) = (ask.config, ask.req, &ask.quirks);
-        let source = host(config);
+        let source = source(ask);
         let mut input = vec![];
         for (i, message) in req.messages.iter().enumerate() {
-            push(&mut input, message, &source, i < quirks.old.strip_before);
+            let strip = i < quirks.old.strip_before;
+            push(&mut input, message, ask.files.of(i), &source, strip);
         }
         let mut body =
             json!({"model": config.model, "input": input, "stream": true, "store": false});
@@ -62,7 +71,19 @@ impl Wire for Responses {
                 json!({"type": "function", "name": t.name, "description": t.description,
                     "parameters": t.schema, "strict": false})
             };
-            body["tools"] = req.tools.iter().map(tool).collect();
+            let tools: Value = req.tools.iter().map(tool).collect();
+            body["tools"] = match ask.plan {
+                true => json!([{"type": "namespace", "name": GROUP, "tools": tools,
+                    "description": "Read, change and run what is in the user's project."}]),
+                false => tools,
+            };
+        }
+        if ask.plan {
+            for item in body["input"].as_array_mut().into_iter().flatten() {
+                if item["type"] == "function_call" && item["namespace"].is_null() {
+                    item["namespace"] = GROUP.into();
+                }
+            }
         }
         if let Some(effort) = ask.effort {
             body["reasoning"]["effort"] = effort.into();
@@ -76,7 +97,8 @@ impl Wire for Responses {
                 body["include"] = json!(["reasoning.encrypted_content"]);
             }
         }
-        if config.max_output > 0 {
+        // A plan does not take it.
+        if config.max_output > 0 && !ask.plan {
             // Less is refused.
             body["max_output_tokens"] = config.max_output.max(16).into();
         }
@@ -85,7 +107,7 @@ impl Wire for Responses {
 
     fn decoder(&self, ask: &Ask) -> Box<dyn Decoder> {
         Box::new(Decode {
-            source: host(ask.config),
+            source: source(ask),
             ..Decode::default()
         })
     }
@@ -111,17 +133,42 @@ fn call_id(id: &str) -> &str {
     (cut..=id.len()).find_map(|i| id.get(i..)).unwrap_or(id)
 }
 
-fn push(input: &mut Vec<Value>, message: &Message, source: &str, strip: bool) {
+/// Text, or a list of parts when there are files. Pictures come before the question about them.
+fn content(files: &[Attached], text: &str) -> Value {
+    let (notes, shown) = split(files);
+    let text = noted(&notes, text);
+    if shown.is_empty() {
+        return text.into();
+    }
+    let mut parts = vec![];
+    for (name, file) in shown {
+        if file.is_pdf() {
+            parts.push(json!({"type": "input_file", "filename": name, "file_data": file.url()}));
+        } else {
+            parts.push(json!({"type": "input_text", "text": format!("{name}:")}));
+            parts.push(json!({"type": "input_image", "image_url": file.url(), "detail": "auto"}));
+        }
+    }
+    if !text.trim().is_empty() {
+        parts.push(json!({"type": "input_text", "text": text}));
+    }
+    parts.into()
+}
+
+fn push(input: &mut Vec<Value>, message: &Message, files: &[Attached], source: &str, strip: bool) {
     match message {
-        Message::Files { .. } => {}
-        Message::User { text } => input.push(json!({"role": "user", "content": text})),
+        Message::Files { .. } if files.is_empty() => {}
+        Message::Files { .. } => input.push(json!({"role": "user", "content": content(files, "")})),
+        Message::User { text } => {
+            input.push(json!({"role": "user", "content": content(files, text)}));
+        }
         Message::Tool {
             call_id: id,
             output,
             ok,
         } => input.push(
             json!({"type": "function_call_output", "call_id": call_id(id),
-            "output": tool_output(output, *ok)}),
+            "output": content(files, &tool_output(output, *ok))}),
         ),
         Message::Assistant {
             text,
@@ -214,7 +261,7 @@ impl Decoder for Decode {
         Ok(Flow::More)
     }
 
-    fn finish(mut self: Box<Self>) -> Result<Reply, Failure> {
+    fn finish(mut self: Box<Self>, _: &mut Vec<Delta>) -> Result<Reply, Failure> {
         let Some(end) = self.end.take() else {
             return Err(Failure::cut_off());
         };
@@ -247,7 +294,11 @@ impl Decoder for Decode {
                     let field = |key: &str| item[key].as_str().unwrap_or_default().to_string();
                     calls.push(ToolCall {
                         id: field("call_id"),
-                        name: field("name"),
+                        // The group may be a part of the name.
+                        name: match field("name").split_once('.') {
+                            Some((GROUP, name)) => name.into(),
+                            _ => field("name"),
+                        },
                         args: parse_args(&field("arguments")),
                     });
                 }

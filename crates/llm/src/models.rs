@@ -4,6 +4,10 @@
 use crate::{Config, host};
 use rw_core::Usage;
 use serde_json::Value;
+use std::{
+    collections::HashMap,
+    sync::{LazyLock, Mutex, MutexGuard},
+};
 
 /// US dollars per million tokens, at the provider's standard rates.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -52,6 +56,10 @@ pub struct ModelInfo {
     pub price: Option<Price>,
     /// Accepted effort levels, lowest first.
     pub efforts: Vec<String>,
+    /// Whether it can look at pictures, read PDFs and call tools.
+    pub pictures: Option<bool>,
+    pub pdfs: Option<bool>,
+    pub tools: Option<bool>,
 }
 
 const ANTHROPIC: &str = "api.anthropic.com";
@@ -198,10 +206,29 @@ fn undated(id: &str) -> &str {
     found.map_or(id, |c| c.0)
 }
 
-/// What the docs say about the model in `config`. Models behind another server, such as a proxy or OpenRouter, are
-/// unknown here, since size and price are up to that server; `list_models` may know more.
+/// What servers have said about their models since the program started, by base URL and model.
+static LEARNED: LazyLock<Mutex<HashMap<(String, String), ModelInfo>>> =
+    LazyLock::new(Mutex::default);
+
+fn learned() -> MutexGuard<'static, HashMap<(String, String), ModelInfo>> {
+    LEARNED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn key(config: &Config, id: &str) -> (String, String) {
+    (config.base_url.trim_end_matches('/').into(), id.into())
+}
+
+/// Remembers what a server says about a model, for `model_info`.
+pub(crate) fn learn(config: &Config, info: &ModelInfo) {
+    learned().insert(key(config, &info.id), info.clone());
+}
+
+/// What is known about the model in `config`, without asking anyone: from the provider's docs, or from the server if
+/// `list_models` or `Server::inspect` have run in this program. Models behind another server, such as a proxy or
+/// OpenRouter, are unknown until then, since size and price are up to that server.
 pub fn model_info(config: &Config) -> ModelInfo {
-    known(&host(config), &config.model)
+    let said = learned().get(&key(config, &config.model)).cloned();
+    said.unwrap_or_else(|| known(&host(config), &config.model))
 }
 
 fn known(host: &str, id: &str) -> ModelInfo {
@@ -222,8 +249,34 @@ fn known(host: &str, id: &str) -> ModelInfo {
             long: r.long.map(|(over, price)| (over, rates(price))),
         });
         info.efforts = r.efforts.iter().map(|e| e.to_string()).collect();
+        info.tools = Some(true);
+        (info.pictures, info.pdfs) = senses(host, name);
     }
     info
+}
+
+/// Whether a model takes pictures and PDFs, where the docs say so.
+fn senses(host: &str, name: &str) -> (Option<bool>, Option<bool>) {
+    const SEEING: [&str; 9] = [
+        "gpt-6-astra",
+        "gpt-6.3-astra",
+        "gpt-5.6",
+        "gpt-5.5",
+        "gpt-5.4",
+        "gpt-5.2",
+        "gpt-5.1",
+        "gpt-4.1",
+        "gpt-4o",
+    ];
+    match host {
+        ANTHROPIC => (Some(true), Some(true)),
+        OPENAI if SEEING.iter().any(|s| name.starts_with(s)) => (Some(true), Some(true)),
+        // The docs of the endpoint we use only mention pictures.
+        GEMINI => (Some(true), None),
+        DEEPSEEK => (Some(name == "deepseek-flash"), Some(false)),
+        GROQ => (Some(false), Some(false)),
+        _ => (None, None),
+    }
 }
 
 /// Reads the many shapes of a list of models.
@@ -260,6 +313,21 @@ pub(crate) fn parse_list(config: &Config, body: &Value) -> Option<Vec<ModelInfo>
         if let Some(efforts) = efforts(m) {
             info.efforts = efforts;
         }
+        // OpenRouter has lists, Anthropic a flag for each.
+        let listed = |path: &str, word: &str| {
+            let list = m.pointer(path)?.as_array()?;
+            Some(list.iter().any(|v| v == word))
+        };
+        let flag = |name: &str| {
+            m.pointer(&format!("/capabilities/{name}/supported"))?
+                .as_bool()
+        };
+        let inputs = "/architecture/input_modalities";
+        info.pictures = listed(inputs, "image")
+            .or(flag("image_input"))
+            .or(info.pictures);
+        info.pdfs = listed(inputs, "file").or(flag("pdf_input")).or(info.pdfs);
+        info.tools = listed("/supported_parameters", "tools").or(info.tools);
         Some(info)
     };
     Some(list.iter().filter_map(entry).collect())
@@ -398,6 +466,7 @@ mod tests {
             json!({"data": [{"id": "a/b", "name": "A: B", "context_length": 1000,
                 "top_provider": {"max_completion_tokens": 100},
                 "reasoning": {"supported_efforts": ["high", "low"]},
+                "architecture": {"input_modalities": ["text", "image"]}, "supported_parameters": ["tools"],
                 "pricing": {"prompt": "0.0000025", "completion": "0.00001",
                     "overrides": [{"min_prompt_tokens": 200, "prompt": "0.000005", "completion": "0.00002"}]}},
                 {"id": "openrouter/auto", "context_length": 5, "pricing": {"prompt": "-1", "completion": "-1"}}]}),
@@ -411,6 +480,9 @@ mod tests {
             (Some("A: B"), Some(1000), Some(100))
         );
         assert_eq!(router[0].efforts, ["low", "high"]);
+        let can = |m: &ModelInfo| (m.pictures, m.pdfs, m.tools);
+        assert_eq!(can(&router[0]), (Some(true), Some(false), Some(true)));
+        assert_eq!(can(&router[1]), (None, None, None));
         let price = router[0].price.unwrap();
         assert!((price.rates.input - 2.5).abs() < 1e-9 && price.rates.cached == price.rates.input);
         assert_eq!(price.long.unwrap().0, 200);
@@ -419,7 +491,7 @@ mod tests {
         let claude = list(
             "https://api.anthropic.com",
             json!({"data": [{"id": "claude-new", "display_name": "Claude New", "max_input_tokens": 9, "max_tokens": 4,
-                "capabilities": {"effort": {"supported": true, "max": {"supported": true}, "low": {"supported": true},
+                "capabilities": {"image_input": {"supported": true}, "pdf_input": {"supported": false}, "effort": {"supported": true, "max": {"supported": true}, "low": {"supported": true},
                     "xhigh": {"supported": false}}}}]}),
         );
         assert_eq!(
@@ -427,6 +499,7 @@ mod tests {
             (Some(9), Some(4))
         );
         assert_eq!(claude[0].efforts, ["low", "max"]);
+        assert_eq!(can(&claude[0]), (Some(true), Some(false), None));
 
         let google = list(
             "https://generativelanguage.googleapis.com/v1beta/openai",

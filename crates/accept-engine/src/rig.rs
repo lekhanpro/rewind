@@ -79,7 +79,7 @@ impl Rig {
 
     /// Without looking at events, so a full command queue shows up as a deadlock.
     pub async fn send(&mut self, c: Command) {
-        self.check.note(format!("-> {c:?}"));
+        self.check.sending(&c);
         match timeout(PATIENCE, self.cmds.send(c)).await {
             Ok(Ok(())) => {}
             Ok(Err(_)) => self.check.fail("the engine stopped listening"),

@@ -1,332 +1,313 @@
-//! Lanes of a race side by side.
+//! Several attempts at one prompt, in the same column as everything else.
 
-use super::{bold, clock, dim, put, put_line, put_right, rect, side, talk};
+use super::{clock, talk};
 use crate::{
-    anim::out_cubic,
-    app::{App, PULSE, Run, ms},
-    clean::{fit, fit_end, one_line},
-    theme::mix,
+    app::{App, Run},
+    clean::{fit, one_line, width},
+    row::{Act, Row},
+    theme::Theme,
 };
-use ratatui::{
-    buffer::Buffer,
-    layout::Rect,
-    style::{Color, Style},
-};
+use ratatui::{style::Style, text::Span};
 use rw_core::*;
 
-/// The narrowest column in which a lane still says something.
-const COLUMN: u16 = 26;
-
-pub fn draw(app: &mut App, buf: &mut Buffer, area: Rect, id: u32) {
-    let t = app.theme;
-    let race = &app.races[&id];
-    let (runs, over, winner) = (race.runs.clone(), race.over, race.winner);
-    let what = if race.text.is_empty() {
-        "Race".to_string()
-    } else {
-        race.text.clone()
+/// "3 lanes from step 5, checked with cargo test". The step is the one the user chose, not the prompt that was
+/// added to it.
+pub fn about(app: &App, race: u32) -> String {
+    let Some(r) = app.races.get(&race) else {
+        return String::new();
     };
-    let from = if race.from == ROOT {
-        "the start".into()
-    } else {
-        format!("step {}", race.from)
+    let chosen = app.tree.get(r.from).and_then(|s| s.parent).unwrap_or(ROOT);
+    let from = match app.tree.get(chosen) {
+        Some(s) if s.kind != StepKind::Root => format!("step {chosen}, \"{}\"", s.title),
+        _ => "the start".into(),
     };
-    let check = race
+    let check = r
         .check
         .as_ref()
-        .map_or(String::new(), |c| format!("   check {c}"));
-    let facts = format!("{} lanes from {from}{check}", runs.len());
-    put(
-        buf,
-        area,
-        area.x,
-        area.y,
-        &fit(&what, area.width as usize),
-        bold(t.bone),
-    );
-    put(
-        buf,
-        area,
-        area.x,
-        area.y + 1,
-        &fit(&facts, area.width as usize),
-        t.faint,
-    );
-    let top = area.y + 3;
-    let body = rect(area.x, top, area.width, area.bottom().saturating_sub(top));
-    if runs.is_empty() || body.height == 0 {
-        return;
-    }
-    let n = runs.len() as u16;
-    let gap = if area.width >= 100 { 4 } else { 2 };
-    let col = (area.width.saturating_sub(gap * (n - 1))) / n;
-    let here = app.run_at();
-    let fade = over.map_or(0.0, |o| out_cubic(app.since(Some(o), ms(360))));
-    // The same number of file rows in every lane keeps their work side by side.
-    let files = runs
-        .iter()
-        .map(|&id| {
-            side::changes_of(
-                app,
-                app.tree.steps.iter().filter(|s| s.run == id).map(|s| s.id),
-            )
-            .len()
-        })
-        .max()
-        .unwrap_or(0)
-        .clamp(1, (body.height as usize / 5).clamp(1, 5)) as u16;
-    for (i, id) in runs.iter().enumerate() {
-        let Some(last) = app.runs.get(id).map(|r| r.last) else {
-            continue;
-        };
-        let won = winner == Some(last);
-        let lane = if col >= COLUMN {
-            rect(body.x + i as u16 * (col + gap), body.y, col, body.height)
-        } else {
-            let h = (body.height / n).max(2);
-            rect(
-                body.x,
-                body.y + i as u16 * h,
-                body.width,
-                h.min(body.bottom().saturating_sub(body.y + i as u16 * h)),
-            )
-        };
-        if lane.height == 0 {
-            continue;
-        }
-        column(app, buf, lane, *id, here == Some(*id), won, files);
-        if over.is_some() && !won {
-            dim(
-                buf,
-                rect(lane.x, lane.y + 1, lane.width, lane.height - 1),
-                t.ground,
-                0.55 * fade,
-            );
-        }
-        app.hits.lanes.push((lane, *id));
-    }
+        .map_or(String::new(), |c| format!(", checked with {}", one_line(c)));
+    format!("{} lanes from {from}{check}", r.runs.len())
 }
 
-fn verdict(app: &App, run: &Run, won: bool) -> (String, Color) {
-    let t = &app.theme;
-    match run.state {
-        RunState::Done { passed: Some(true) } if won => ("✓ wins".into(), t.pass),
-        RunState::Done { passed: Some(true) } => ("✓ passed".into(), t.pass),
-        RunState::Done {
-            passed: Some(false),
-        } => ("✕ check failed".into(), t.gone),
-        RunState::Done { passed: None } if won => ("wins".into(), t.pass),
-        RunState::Done { passed: None } => ("done".into(), t.soft),
-        RunState::Failed => ("✕ broke off".into(), t.gone),
-        RunState::Cancelled => ("stopped".into(), t.dim),
-        RunState::Checking => ("checking".into(), t.bone),
-        RunState::Waiting => ("waiting for you".into(), t.hot),
-        _ => ("running".into(), t.soft),
-    }
+/// Its number, and who runs it when that was chosen.
+pub fn lane(r: &Run) -> String {
+    let who = if r.who.is_empty() {
+        String::new()
+    } else {
+        format!(" {}", fit(&r.who, 24))
+    };
+    format!("Lane {}{who}", r.lane + 1)
 }
 
-fn column(
-    app: &mut App,
-    buf: &mut Buffer,
-    area: Rect,
-    id: RunId,
-    here: bool,
-    won: bool,
-    files: u16,
-) {
-    let t = app.theme;
-    let run = &app.runs[&id];
-    let flash = match (run.state, run.ended) {
-        (RunState::Done { passed: Some(true) }, Some(e)) => 1.0 - app.since(Some(e), PULSE),
-        _ => 0.0,
-    };
-    let edge = if here {
-        t.hot
-    } else if won {
-        t.pass
-    } else {
-        t.rule
-    };
-    let edge = mix(edge, t.pass, flash);
-    let line = if here || won { "━" } else { "─" };
-    put(
-        buf,
-        area,
-        area.x,
-        area.y,
-        &line.repeat(area.width as usize),
-        edge,
-    );
-    if flash > 0.0 {
-        let glow = area.intersection(buf.area);
-        for y in glow.y..glow.bottom() {
-            let down = (y - glow.y) as f32 / glow.height as f32;
-            buf.set_style(
-                rect(glow.x, y, glow.width, 1),
-                Style::new().bg(mix(t.ground, t.pass, flash * 0.2 * (1.0 - down))),
-            );
+/// Files a run changed so far, the newest numbers of each.
+fn changed(app: &App, run: RunId) -> Vec<(String, u32, u32)> {
+    let mut out: Vec<(String, u32, u32)> = vec![];
+    for s in app.tree.steps.iter().filter(|s| s.run == run) {
+        for c in &s.changes {
+            let name = c
+                .path
+                .file_name()
+                .map_or(String::new(), |n| one_line(&n.to_string_lossy()));
+            match out.iter_mut().find(|f| f.0 == name) {
+                Some(f) => (f.1, f.2) = (f.1 + c.added, f.2 + c.removed),
+                None => out.push((name, c.added, c.removed)),
+            }
         }
     }
-    let mut y = area.y + 1;
-    let (word, color) = verdict(app, run, won);
-    let x = put(
-        buf,
-        area,
-        area.x,
-        y,
-        &format!("Lane {}", run.lane + 1),
-        bold(if here { t.bone } else { t.soft }),
-    );
-    put(buf, area, x + 2, y, &clock(run.seconds(app.now)), t.faint);
-    if won {
-        put_right(buf, area, y, &format!(" {word} "), bold(t.ground).bg(color));
-    } else {
-        put_right(buf, area, y, &word, color);
-    }
-    y += 1;
+    out
+}
 
-    let steps: Vec<StepId> = app
+fn files_line(app: &App, run: RunId, w: usize, t: &Theme) -> Vec<Span<'static>> {
+    let files = changed(app, run);
+    let mut out = vec![];
+    let mut used = 0;
+    for (i, (name, a, r)) in files.iter().enumerate() {
+        let mut part = vec![Span::styled(
+            format!("{}{name}", if i > 0 { ", " } else { "" }),
+            t.dim(),
+        )];
+        part.extend(talk::counts(*a, *r, t).into_iter().map(|mut s| {
+            let trimmed = s.content.replacen("  ", " ", 1);
+            s.content = trimmed.into();
+            s
+        }));
+        let n: usize = part.iter().map(|s| width(&s.content)).sum();
+        if used + n + 8 > w && i > 0 {
+            out.push(Span::styled(
+                format!(" and {} more", files.len() - i),
+                t.faint(),
+            ));
+            break;
+        }
+        used += n;
+        out.extend(part);
+    }
+    out
+}
+
+/// Without the marks of the markdown it is written in, which are only worth their place in full text.
+fn bare(text: &str) -> String {
+    one_line(text).replace(['`', '*'], "")
+}
+
+/// The newest thing the lane said.
+fn words(app: &App, r: &Run) -> String {
+    let live = r.text.trim();
+    if !live.is_empty() {
+        let end = live
+            .char_indices()
+            .nth(r.shown as usize)
+            .map_or(live.len(), |(i, _)| i);
+        return bare(&live[..end]);
+    }
+    let said = app
         .tree
         .steps
         .iter()
-        .filter(|s| s.run == id)
-        .map(|s| s.id)
-        .collect();
-    let made = side::changes_of(app, steps.iter().copied());
-    let (added, removed) = side::sums(&made);
-    let action = last_action(app, id);
-    let note = run.note.clone();
-    let finished = !run.active();
-    if area.height < 9 {
-        // Stacked lanes: numbers and the newest action, on one row or two.
-        let s = if made.len() == 1 { "" } else { "s" };
-        let mut x = area.x;
-        if area.height < 3 {
-            // Between the time and the verdict.
-            (x, y) = (area.x + 15, y - 1);
-        }
-        x = put(buf, area, x, y, &format!("{} file{s}", made.len()), t.dim) + 2;
-        for span in talk::counts(added, removed, &t) {
-            x = put(buf, area, x, y, &span.content, span.style);
-        }
-        let text = if finished && !note.is_empty() {
-            note
-        } else {
-            action
-        };
-        if area.height >= 4 {
-            (x, y) = (area.x, y + 1);
-        } else {
-            x += 3;
-        }
-        if area.height >= 3 {
-            put(
-                buf,
-                area,
-                x,
-                y,
-                &fit(&text, area.right().saturating_sub(x) as usize),
-                t.soft,
-            );
-        }
-        return;
-    }
+        .rev()
+        .filter(|s| s.run == r.id)
+        .find_map(|s| {
+            s.messages.iter().find_map(|m| match m {
+                Message::Assistant { text, .. } if !text.trim().is_empty() => Some(bare(text)),
+                _ => None,
+            })
+        });
+    said.unwrap_or_default()
+}
 
-    y += 1;
-    let s = if made.len() == 1 { "" } else { "s" };
-    let head = if made.is_empty() {
-        "nothing changed yet".into()
-    } else {
-        format!("{} file{s}", made.len())
-    };
-    put(buf, area, area.x, y, &head, t.dim);
-    side::totals(app, buf, rect(area.x, y, area.width, 1), added, removed);
-    y += 1;
-    for c in made.iter().take(files as usize) {
-        let mut row = rect(area.x + 2, y, area.width.saturating_sub(2), 1);
-        side::totals(app, buf, row, c.added, c.removed);
-        row.width = row.width.saturating_sub(10);
-        put(
-            buf,
-            row,
-            row.x,
-            y,
-            &fit_end(&one_line(&c.path.to_string_lossy()), row.width as usize),
-            t.soft,
-        );
-        y += 1;
-    }
-    if made.len() > files as usize {
-        put(
-            buf,
-            area,
-            area.x + 2,
-            y,
-            &format!("{} more", made.len() - files as usize),
-            t.faint,
-        );
-    }
-
-    let foot = if finished && !note.is_empty() { 2 } else { 0 };
-    let y = area.y + 5 + files + 1;
-    let log = rect(
-        area.x,
-        y,
-        area.width,
-        area.bottom().saturating_sub(y + foot),
-    );
-    let w = area.width as usize;
-    let mut rows = vec![];
-    for s in steps {
-        if app.tree.steps[s as usize].kind == StepKind::Model {
-            rows.extend(talk::step_rows(app, s, w).iter().cloned());
-        }
-    }
-    rows.extend(talk::run_rows(app, &app.runs[&id], w, 4));
-    if rows.first().is_some_and(|r| r.line.spans.is_empty()) {
-        rows.remove(0);
-    }
-    let skip = rows.len().saturating_sub(log.height as usize);
-    for (i, r) in rows.iter().skip(skip).enumerate() {
-        put_line(buf, log, log.y + i as u16, &r.line);
-    }
-    if skip > 0 {
-        dim(
-            buf,
-            rect(log.x, log.y, log.width, 1.min(log.height)),
-            t.ground,
-            0.5,
-        );
-    }
-    if foot > 0 {
-        let color = if app.runs[&id].passed() == Some(true) {
-            t.pass
-        } else {
-            t.gone
-        };
-        put(buf, area, area.x, area.bottom() - 1, &fit(&note, w), color);
+fn state(r: &Run, won: bool, t: &Theme) -> (&'static str, Style, String) {
+    let green = Style::new().fg(t.pass);
+    let red = Style::new().fg(t.gone);
+    match r.state {
+        RunState::Done { passed: Some(true) } if won => ("✓", green, "passed and kept".into()),
+        RunState::Done { passed: Some(true) } => ("✓", green, "passed".into()),
+        RunState::Done {
+            passed: Some(false),
+        } => ("✕", red, "failed the check".into()),
+        RunState::Done { passed: None } => ("·", t.dim(), "done".into()),
+        RunState::Failed => ("✕", red, "broke off".into()),
+        RunState::Cancelled => ("·", t.dim(), "stopped".into()),
+        _ => ("▸", t.hot(), talk::phrase(r)),
     }
 }
 
-/// The newest thing a lane did, in a few words.
-fn last_action(app: &App, id: RunId) -> String {
-    let run = &app.runs[&id];
-    if let Some(tool) = run.tools.last() {
-        return format!(
-            "{} {}",
-            one_line(&tool.call.name),
-            talk::subject(&tool.call)
-        );
+/// Three lines a lane, or side by side when the user asks for it and there is room.
+pub fn live(app: &App, race: u32, w: usize) -> Vec<Row> {
+    let t = &app.theme;
+    let Some(r) = app.races.get(&race) else {
+        return vec![];
+    };
+    let mut out = vec![
+        Row::text(fit(&about(app, race), w), t.dim()),
+        Row::default(),
+    ];
+    let runs: Vec<&Run> = r.runs.iter().filter_map(|r| app.runs.get(r)).collect();
+    if app.columns && app.hits.width >= 120 && runs.len() > 1 {
+        out.extend(columns(app, r, &runs, w));
+        return out;
     }
-    match run.text.trim_end().lines().last() {
-        Some(l) => l.to_string(),
-        None => app
-            .tree
-            .steps
-            .iter()
-            .rev()
-            .find(|s| s.run == id)
-            .map(|s| s.title.clone())
-            .unwrap_or_default(),
+    let copies = app.copy_size(runs.len());
+    let left = copies.map_or(0, |c| c.0 + 2);
+    let room = w.saturating_sub(left as usize);
+    for (i, run) in runs.iter().enumerate() {
+        let act = Act::Lane(run.id);
+        let won = r.winner == Some(run.last) && r.over.is_some();
+        let (sign, style, what) = state(run, won, t);
+        let time = clock(run.seconds(app.now));
+        let head = lane(run);
+        let what = fit(&what, room.saturating_sub(width(&head) + time.len() + 7));
+        let used = width(&head) + 4 + width(&what);
+        let mut first = vec![
+            Span::styled(head, t.strong()),
+            Span::styled(format!("  {sign} "), style),
+            Span::styled(what, if run.active() { t.text() } else { style }),
+        ];
+        let gap = room.min(72).saturating_sub(used + time.len()).max(2);
+        first.push(Span::styled(
+            format!("{}{time}", " ".repeat(gap)),
+            t.faint(),
+        ));
+        let pad = |r: Row| r.indent(left).act(act);
+        if let Some((_, rows)) = copies {
+            // The copy stands on the last line of its lane.
+            let lead = rows.saturating_sub(3) as usize;
+            let mut first = Row::default().act(act);
+            first.pet = Some(run.id);
+            out.push(first);
+            (1..lead).for_each(|_| out.push(Row::default().act(act)));
+        }
+        out.push(pad(Row::new(first)));
+        out.push(pad(Row::text(fit(&words(app, run), room), t.dim())));
+        let files = files_line(app, run.id, room, t);
+        out.push(pad(if files.is_empty() {
+            Row::text("no changes yet", t.faint())
+        } else {
+            Row::new(files)
+        }));
+        if i + 1 < runs.len() {
+            out.push(Row::default());
+        }
     }
+    out
+}
+
+fn columns(app: &App, race: &crate::app::Race, runs: &[&Run], w: usize) -> Vec<Row> {
+    let t = &app.theme;
+    let n = runs.len().min(4);
+    let gap = 4;
+    let col = (w - gap * (n - 1)) / n;
+    let height = app.hits.text.height.saturating_sub(6).clamp(6, 40) as usize;
+    let lanes: Vec<Vec<Row>> = runs
+        .iter()
+        .take(n)
+        .map(|r| {
+            let won = race.winner == Some(r.last) && race.over.is_some();
+            let (sign, style, what) = state(r, won, t);
+            let mut rows = vec![
+                Row::new(vec![
+                    Span::styled(fit(&lane(r), col.saturating_sub(10)), t.strong()),
+                    Span::styled(format!("  {}", clock(r.seconds(app.now))), t.faint()),
+                ]),
+                Row::new(vec![
+                    Span::styled(format!("{sign} "), style),
+                    Span::styled(fit(&what, col - 2), t.text()),
+                ]),
+                Row::default(),
+            ];
+            let mut story: Vec<Row> = vec![];
+            for s in app
+                .tree
+                .steps
+                .iter()
+                .filter(|s| s.run == r.id && s.kind == StepKind::Model)
+            {
+                for m in &s.messages {
+                    let Message::Assistant { text, calls, .. } = m else {
+                        continue;
+                    };
+                    if !text.trim().is_empty() {
+                        story.extend(crate::md::render(&crate::clean(text), col, t));
+                    }
+                    for c in calls {
+                        let (_, mut did, what) = super::verbs::words(c);
+                        let ended = s.messages.iter().find_map(|m| match m {
+                            Message::Tool {
+                                call_id,
+                                ok,
+                                output,
+                            } if *call_id == c.id => Some((*ok, output)),
+                            _ => None,
+                        });
+                        let refused = ended.is_some_and(|(ok, output)| {
+                            !ok && super::verbs::refused(c, output).is_some()
+                        });
+                        if refused {
+                            did = super::verbs::undone(c);
+                        }
+                        let (word, style) = match ended.map(|e| e.0) {
+                            Some(false) if refused => ("", t.dim),
+                            Some(false) => ("  failed", t.gone),
+                            Some(true) if super::verbs::tells(c) => ("  passed", t.pass),
+                            _ => ("", t.dim),
+                        };
+                        story.push(Row::new(vec![
+                            Span::styled(
+                                fit(&format!("{did} {what}"), col.saturating_sub(word.len())),
+                                t.dim(),
+                            ),
+                            Span::styled(word, style),
+                        ]));
+                    }
+                }
+                story.push(Row::default());
+            }
+            if !r.text.trim().is_empty() {
+                story.extend(crate::md::render(&r.text, col, t));
+            }
+            let skip = story.len().saturating_sub(height);
+            let blank = |r: &Row| r.width() == 0;
+            rows.extend(story.into_iter().skip(skip).skip_while(blank));
+            while rows.len() > 3 && rows.last().is_some_and(blank) {
+                rows.pop();
+            }
+            rows
+        })
+        .collect();
+    let tall = lanes.iter().map(Vec::len).max().unwrap_or(0);
+    (0..tall)
+        .map(|y| {
+            let mut spans = vec![];
+            for (i, lane) in lanes.iter().enumerate() {
+                let cell = lane.get(y).cloned().unwrap_or_default();
+                let used = cell.width();
+                spans.extend(cell.spans);
+                if i + 1 < n {
+                    spans.push(Span::raw(" ".repeat((col + gap).saturating_sub(used))));
+                }
+            }
+            Row::new(spans)
+        })
+        .collect()
+}
+
+/// A race that is over: a line for each lane, and the winner's work follows below.
+pub fn folded(app: &App, race: u32, w: usize) -> Vec<Row> {
+    let t = &app.theme;
+    let Some(r) = app.races.get(&race) else {
+        return vec![];
+    };
+    let mut out = vec![Row::text(fit(&about(app, race), w), t.dim())];
+    for run in r.runs.iter().filter_map(|r| app.runs.get(r)) {
+        let won = r.winner == Some(run.last);
+        let (sign, style, what) = state(run, won, t);
+        let mut line = vec![
+            Span::styled(format!("{sign} "), style),
+            Span::styled(lane(run) + "  ", if won { t.strong() } else { t.dim() }),
+            Span::styled(format!("{what}  "), style),
+            Span::styled(format!("{}  ", clock(run.seconds(app.now))), t.faint()),
+        ];
+        let used: usize = line.iter().map(|s| width(&s.content)).sum();
+        line.extend(files_line(app, run.id, w.saturating_sub(used + 2), t));
+        out.push(Row::new(line).indent(2).act(Act::Lane(run.id)));
+    }
+    out
 }

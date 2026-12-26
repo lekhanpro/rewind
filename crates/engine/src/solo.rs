@@ -19,7 +19,8 @@ use tokio::task::JoinSet;
 
 pub enum Work {
     Shell(String),
-    Compact,
+    /// With what the summary must cover above all.
+    Compact(String),
     Bisect(String),
 }
 
@@ -33,11 +34,14 @@ impl Engine {
         }
         let id = self.next_run.fetch_add(1, Ordering::Relaxed);
         let mut run = self.launch(id, at, None, 0, &self.stop);
+        if matches!(work, Work::Shell(_)) {
+            run.programs = self.take_programs(at, id);
+        }
         jobs.spawn(async move {
             let end = async {
                 match work {
                     Work::Shell(line) => run.shell(line).await,
-                    Work::Compact => run.compact().await,
+                    Work::Compact(keep) => run.compact(&keep).await,
                     Work::Bisect(line) => run.bisect(line).await,
                 }
             };
@@ -54,7 +58,9 @@ impl Run {
     async fn shell(&mut self, line: String) -> anyhow::Result<End> {
         let started = Instant::now();
         let engine = self.engine.clone();
+        self.settle_programs().await;
         let layer = engine.open_layer(self.tip).await?;
+        self.share_programs(layer);
         let call = ToolCall {
             id: format!("shell_{layer}"),
             name: "bash".into(),
@@ -68,6 +74,7 @@ impl Run {
         let tool = Tool::shell(line.clone(), engine.opts.auto_network);
         let cx = Cx {
             files: &*engine.files,
+            limits: &engine.opts.limits,
             layer,
             cancel: &self.cancel,
         };
@@ -94,6 +101,7 @@ impl Run {
             usage: Usage::default(),
             took_ms: started.elapsed().as_millis() as u64,
         })?;
+        self.keep_programs(true).await;
         Ok(if self.cancel.is_cancelled() {
             End::Cancelled
         } else {
@@ -102,8 +110,8 @@ impl Run {
     }
 
     /// Replaces the whole conversation up to here with a summary, for every run that goes on from here.
-    async fn compact(&mut self) -> anyhow::Result<End> {
-        let parts = self.parts(&lock(&self.engine.session).tree);
+    async fn compact(&mut self, keep: &str) -> anyhow::Result<End> {
+        let parts = self.parts();
         let last = parts.last().context("there is nothing to summarise")?.step;
         let size = |note: Option<&compact::Note>| context::size(&context::build(&parts, note));
         let before = size(None);
@@ -111,7 +119,10 @@ impl Run {
             before >= 500,
             "The conversation is still short, so there is nothing to gain from a summary."
         );
-        let Some(note) = self.summarise(&parts, 0, parts.len() - 1).await? else {
+        let Some(note) = self
+            .summarise(&parts, 0, parts.len() - 1, Some(keep))
+            .await?
+        else {
             return Ok(End::Cancelled);
         };
         let after = size(Some(&note));

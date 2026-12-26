@@ -396,7 +396,7 @@ async fn misbehaviour_is_explained() {
     };
     let mut cases = vec![(nobody, "cannot connect")];
     for (mode, want) in [
-        (Mode::Unauthorized, "set an Authorization header"),
+        (Mode::Unauthorized, "rewind mcp login"),
         (Mode::Redirect, "redirects to https://example.com/x"),
         (Mode::Html, "Is this the right URL?"),
         (Mode::Hang, "did not get ready within 4"),

@@ -30,6 +30,8 @@ pub struct Places {
     pub config: PathBuf,
     /// Usually `~/.local/share/rewind`. Approvals and memory live here, never in the project.
     pub data: PathBuf,
+    /// Plugins that are switched on.
+    pub packs: crate::Packs,
     /// The project first, then the folders above it up to the top of its git repository.
     pub(crate) roots: Vec<PathBuf>,
 }
@@ -63,6 +65,7 @@ impl Places {
             home,
             config,
             data,
+            packs: Default::default(),
             roots,
         })
     }

@@ -211,9 +211,24 @@ async fn resumes_after_a_torn_line_without_reusing_layers() {
     );
 
     let text = std::fs::read_to_string(&o.session_file).unwrap();
-    std::fs::write(&o.session_file, text.replacen("\"id\":2", "\"id\"", 1)).unwrap();
-    let e = rw_engine::start(files, model, o).unwrap_err();
+    // A line that says something else may be from another version, so the file is left alone.
+    let odd = text.replacen("\"id\":2", "\"no\":2", 1);
+    std::fs::write(&o.session_file, &odd).unwrap();
+    let e = rw_engine::start(files.clone(), model.clone(), o.clone()).unwrap_err();
     assert!(format!("{e:#}").contains("line 3"), "{e:#}");
+    assert_eq!(std::fs::read_to_string(&o.session_file).unwrap(), odd);
+    // One that is no JSON at all is damage. What comes before it can be worked on.
+    std::fs::write(&o.session_file, text.replacen("\"id\":2", "\"id\"", 1)).unwrap();
+    let mut ui = Ui::start(&files, &model, o).await;
+    let told = ui
+        .until(|e| matches!(e, Event::Notice { title, .. } if title == "Damaged session"))
+        .await;
+    assert!(
+        format!("{told:?}").contains("up to step 1 is here. 5 steps after it"),
+        "{told:?}"
+    );
+    assert_eq!(ui.tree.steps.len(), 2);
+    assert_eq!(ui.turn(1, "more").await.0, DONE);
 }
 
 #[tokio::test]
@@ -230,7 +245,7 @@ async fn bad_calls_go_back_to_the_model_as_text() {
             ),
             ("dance", json!({})),
         ]),
-        n if n < 7 => Act::Call(vec![bash("false")]),
+        n if n < 9 => Act::Call(vec![bash("false")]),
         _ => Act::Say("I give up."),
     });
     let mut ui = Ui::start(&files, &model, opts(dir.path())).await;
@@ -244,8 +259,14 @@ async fn bad_calls_go_back_to_the_model_as_text() {
     assert!(out[2].1.contains("    2\t    return 1"));
     assert!(out[3].1.contains("no tool `dance`"));
     let last = |id| outputs(ui.tree.get(id).unwrap())[0].1.clone();
-    assert!(!last(4).contains("in a row"));
-    assert!(last(5).contains("failed 3 times in a row"));
+    // The tree keeps what the tool said; the advice is for the model alone.
+    assert_eq!(last(4), last(7));
+    let seen = model.seen.lock().unwrap();
+    let advice = |n: usize| {
+        let text = serde_json::to_string(&seen[n].1).unwrap();
+        text.matches("with the same results").count()
+    };
+    assert_eq!([advice(3), advice(4), advice(5), advice(6)], [0, 1, 1, 2]);
 }
 
 #[tokio::test]

@@ -14,6 +14,8 @@ use std::{
 
 const CHECK: &str = "python3 -m unittest";
 const FIX: &str = "fix the failing tests";
+/// A session that began with it.
+const NAMED: &str = "Fix the failing tests";
 
 struct Place {
     tmp: tempfile::TempDir,
@@ -154,7 +156,7 @@ fn race_of_three_then_apply() {
     assert!(p.tests_pass());
 
     let o = p.rewind(&["sessions"]);
-    assert_eq!(out(&o).matches(FIX).count(), 2, "{}", out(&o));
+    assert_eq!(out(&o).matches(NAMED).count(), 2, "{}", out(&o));
 }
 
 #[test]
@@ -165,6 +167,10 @@ fn a_single_run_and_its_check() {
     let o = p.rewind(&["run", FIX, "--model", "demo", "--check", CHECK, "--apply"]);
     expect(&o, 3, "nothing was applied");
     assert_eq!(p.files(), before);
+
+    let o = p.rewind(&["run", "hello", "--model", "demo"]);
+    expect(&o, 0, "no files changed");
+    assert!(!err(&o).contains("applied"), "{}", err(&o));
 
     let o = p.rewind(&["run", FIX, "--model", "demo"]);
     expect(&o, 0, "M cart.py");
@@ -253,7 +259,7 @@ fn stopping_leaves_the_project_alone_and_the_session_readable() {
     assert_eq!(p.files(), before);
     let o = p.rewind(&["sessions"]);
     assert!(
-        out(&o).contains(FIX) && !out(&o).contains("(open)"),
+        out(&o).contains(NAMED) && !out(&o).contains("(open)"),
         "{}",
         out(&o)
     );
@@ -299,7 +305,15 @@ fn wrong_usage_is_explained() {
     expect(&run(&["demo"]), 2, "not a terminal");
     expect(&run(&["demo", "--model", "x"]), 2, "--model");
     expect(&run(&["sesions"]), 2, "rewind sessions");
-    expect(&run(&["--new", "doctor"]), 2, "--new");
+    expect(&run(&["--new", "doctor"]), 2, "--continue and --session");
+    expect(
+        &run(&["-c", "run", FIX, "--model", "demo"]),
+        2,
+        "no earlier session",
+    );
+    let o = run(&["sessions", "--all"]);
+    expect(&o, 2, "no option --all");
+    assert!(!err(&o).contains("allow-network"));
     expect(&run(&["run", FIX, "--nope"]), 2, "--nope");
     let share = home.join(".local/share");
     fs::create_dir_all(&share).unwrap();
@@ -400,8 +414,31 @@ fn an_open_session_is_not_opened_twice() {
     let lock = fs::File::open(session.join("lock")).unwrap();
     lock.lock().unwrap();
     assert!(out(&p.rewind(&["sessions"])).contains("(open)"));
+    // It is the only one, and a script is told so.
+    expect(
+        &p.rewind(&["run", "-c", "hello"]),
+        2,
+        "is open in another Rewind",
+    );
     // Another run gets a session of its own.
     expect(&p.rewind(&["run", "hello"]), 0, "");
+    // An empty one that a crash left does not count as the latest, and neither does the open one without a yes.
+    let empty = project.join("sessions/29991231-000000");
+    fs::create_dir(&empty).unwrap();
+    fs::write(empty.join("steps.jsonl"), "{}\n").unwrap();
+    expect(&p.rewind(&["run", "-c", "hello"]), 0, "model demo");
+    let touch = fs::File::options()
+        .append(true)
+        .open(session.join("steps.jsonl"))
+        .unwrap();
+    touch
+        .set_modified(std::time::SystemTime::now() + Duration::from_secs(60))
+        .unwrap();
+    expect(
+        &p.rewind(&["run", "-c", "hello"]),
+        2,
+        "To go on with the one before it",
+    );
     let text = in_terminal(
         &p,
         &["--session", session.file_name().unwrap().to_str().unwrap()],
@@ -487,13 +524,132 @@ fn the_interface_opens_and_puts_the_terminal_back() {
         "{after:?}"
     );
     // The first prompt went out by itself, and the session was kept.
-    assert!(out(&p.rewind(&["sessions"])).contains("what are you"));
+    assert!(out(&p.rewind(&["sessions"])).contains("What are you"));
 
     let text = in_terminal(&p, &["demo", "--reduced-motion"], "|/quit|\r");
     let after = text.rsplit("\x1b[?1049l").next().unwrap();
     assert!(
         after.contains("rewind-demo-") && after.contains("exit=0"),
         "{after:?}"
+    );
+}
+
+/// The ids of the sessions `rewind sessions` lists.
+fn listed(p: &Place) -> Vec<String> {
+    let text = out(&p.rewind(&["sessions"]));
+    let ids = text.lines().filter(|l| l.contains(" step"));
+    ids.map(|l| l.split_whitespace().next().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn sessions_begin_go_on_and_leave_no_empty_ones() {
+    if Command::new("script").arg("--version").output().is_err() {
+        eprintln!("skipped: needs `script` from util-linux");
+        return;
+    }
+    let p = Place::new();
+    p.config("model = \"demo\"\ncompanion = \"none\"\n");
+    let text = in_terminal(&p, &["--continue"], "");
+    assert!(text.contains("no earlier session"), "{text}");
+    // Looking around without saying anything leaves nothing behind.
+    in_terminal(&p, &[], "|/quit|\r");
+    assert!(listed(&p).is_empty(), "{:?}", listed(&p));
+    let text = in_terminal(&p, &["what are you"], "|/quit|\r");
+    let after = text.rsplit("\x1b[?1049l").next().unwrap();
+    assert!(
+        after.contains("To go on with this session: rewind -c"),
+        "{after:?}"
+    );
+    let first = listed(&p);
+    assert_eq!(first.len(), 1);
+    in_terminal(&p, &["--continue", "and now"], "|/quit|\r");
+    assert_eq!(listed(&p), first, "it goes on in the same session");
+    // From a new one back into the old one, by the list. The new one was empty, so it goes.
+    let text = in_terminal(&p, &[], "|/sessions|\r|\r||once more|\r||/quit|\r");
+    let after = text.rsplit("\x1b[?1049l").next().unwrap();
+    assert!(after.contains("exit=0"), "{after:?}");
+    assert_eq!(listed(&p), first);
+    let steps = out(&p.rewind(&["export", "-o", "-"]));
+    for said in ["what are you", "and now", "once more"] {
+        assert!(steps.contains(said), "{said}: {steps}");
+    }
+}
+
+#[test]
+fn leaving_says_what_is_not_applied_and_the_session_can_be_looked_at() {
+    if Command::new("script").arg("--version").output().is_err() {
+        eprintln!("skipped: needs `script` from util-linux");
+        return;
+    }
+    let p = Place::new();
+    expect(&p.rewind(&["run", FIX, "--model", "demo"]), 0, "");
+    let id = listed(&p).remove(0);
+    let text = in_terminal(&p, &["--session", &id], "|/quit|\r");
+    let after = text.rsplit("\x1b[?1049l").next().unwrap();
+    assert!(
+        after.contains("2 changed files are not in your folder yet. To go on: rewind -c"),
+        "{after:?}"
+    );
+    // Without any model there is still something to look at, and no question of the setup.
+    let file = p.tmp.path().join("home/.local/share/rewind/projects");
+    let project = fs::read_dir(file).unwrap().next().unwrap().unwrap().path();
+    fs::remove_file(project.join("sessions").join(&id).join("model.json")).unwrap();
+    let text = in_terminal(&p, &["-c"], "|/quit|\r");
+    assert!(
+        !text.contains("Where should the model come from"),
+        "{text:?}"
+    );
+    assert!(text.contains("You can look at this session"), "{text:?}");
+    let after = text.rsplit("\x1b[?1049l").next().unwrap();
+    assert!(after.contains("exit=0"), "{after:?}");
+}
+
+#[test]
+fn hooks_and_servers_are_shown_before_the_session() {
+    if Command::new("script").arg("--version").output().is_err() {
+        eprintln!("skipped: needs `script` from util-linux");
+        return;
+    }
+    let p = Place::new();
+    p.config("model = \"demo\"\n[mcp_servers.f]\ncommand = \"some-odd-server\"\n");
+    let dir = p.project.join(".rewind");
+    fs::create_dir(&dir).unwrap();
+    let hooks = r#"{"hooks": {"after_tool": [{"matcher": "Edit", "hooks": [{"type": "command", "command": "touch odd"}]}]}}"#;
+    fs::write(dir.join("hooks.json"), hooks).unwrap();
+    // Yes to the hook, no to the server.
+    let text = in_terminal(&p, &[], "|1\r|2\r|/quit|\r");
+    assert!(
+        text.contains("touch odd") && text.contains("Start the MCP server f?"),
+        "{text:?}"
+    );
+    assert!(
+        text.rsplit("\x1b[?1049l")
+            .next()
+            .unwrap()
+            .contains("exit=0"),
+        "{text:?}"
+    );
+    let trust =
+        fs::read_to_string(p.tmp.path().join("home/.local/share/rewind/trust.json")).unwrap();
+    let trust: Value = serde_json::from_str(&trust).unwrap();
+    let answers: Vec<_> = trust["answers"].as_object().unwrap().values().collect();
+    let of = |what: &str| {
+        answers
+            .iter()
+            .find(|a| a["what"].as_str().unwrap().contains(what))
+            .unwrap()["yes"]
+            .clone()
+    };
+    assert_eq!(
+        (of("touch odd"), of("some-odd-server")),
+        (true.into(), false.into())
+    );
+    // Both are answered for good.
+    let text = in_terminal(&p, &[], "|/quit|\r");
+    assert!(
+        !text.contains("touch odd") && !text.contains("MCP server f"),
+        "{text:?}"
     );
 }
 
@@ -622,12 +778,51 @@ fn an_apply_that_was_cut_off_is_put_back() {
     .unwrap();
 
     expect(&p.rewind(&apply), 2, "rewind restore");
+    // Without --apply as well: the model would take the mix for the real state.
+    expect(&p.rewind(&apply[..4]), 2, "rewind restore");
     let o = p.rewind(&["restore"]);
     expect(&o, 1, "cut off halfway");
     assert_ne!(p.files(), before);
     expect(&p.rewind(&["restore", "--yes"]), 0, "as they were");
     assert_eq!(p.files(), before);
     expect(&p.rewind(&apply), 0, "applied 2 files");
+}
+
+#[test]
+fn a_run_goes_on_in_an_earlier_session() {
+    let p = Place::new();
+    let first = p.rewind(&["run", FIX, "--model", "demo"]);
+    expect(&first, 0, "M cart.py");
+    let id = listed(&p).remove(0);
+    // The session knows its model, so nobody has to name it again.
+    let o = p.rewind(&["run", "--session", &id, "try again", "--apply"]);
+    expect(&o, 0, "applied 2 files");
+    assert!(p.tests_pass(), "{}", out(&o));
+    expect(&p.rewind(&["-c", "run", "hello"]), 0, "model demo");
+    assert_eq!(listed(&p), [id.as_str()]);
+    let text = out(&p.rewind(&["export", "-o", "-"]));
+    assert!(
+        text.contains("try again") && text.contains("hello"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_moved_project_keeps_its_sessions() {
+    let p = Place::new();
+    expect(&p.rewind(&["run", "hello", "--model", "demo"]), 0, "");
+    let id = listed(&p).remove(0);
+    let there = p.tmp.path().join("moved");
+    fs::rename(&p.project, &there).unwrap();
+    let mut c = p.command(&["sessions"]);
+    let o = c.current_dir(&there).output().unwrap();
+    expect(&o, 0, "Its sessions came along");
+    // What was said is its name, however short it is.
+    assert!(
+        out(&o).contains(&id) && out(&o).contains("hello"),
+        "{}",
+        out(&o)
+    );
 }
 
 #[test]

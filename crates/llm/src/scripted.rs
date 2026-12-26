@@ -204,7 +204,7 @@ fn length(m: &Message) -> usize {
     }
 }
 
-fn pieces(text: &str) -> impl Iterator<Item = &str> {
+pub(crate) fn pieces(text: &str) -> impl Iterator<Item = &str> {
     text.split_inclusive(char::is_whitespace)
 }
 

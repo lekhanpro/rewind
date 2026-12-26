@@ -220,10 +220,31 @@ pub fn parse(servers: &Value) -> (Vec<ServerConfig>, Vec<String>) {
                 name: name.clone(),
                 ..c
             }),
-            Err(e) => bad.push(format!("MCP server {} was ignored: {e}", word(name))),
+            Err(e) => bad.push(format!(
+                "MCP server {} was ignored: {}",
+                word(name),
+                without_values(&e.to_string())
+            )),
         }
     }
     (good, bad)
+}
+
+/// What a parser says about a settings file, without the text it found there: somebody may have put a key in the wrong
+/// place, and errors end up on screens and in bug reports.
+pub fn without_values(message: &str) -> String {
+    let mut out = message.to_string();
+    if let Some(start) = out.find("string \"") {
+        let end = out.rfind("\", expected").map_or(out.len(), |e| e + 1);
+        if start < end {
+            out.replace_range(start..end, "a text");
+        }
+    }
+    if let Some(rest) = out.strip_prefix("unknown variant `") {
+        let expected = rest.rfind("`, expected").map_or("", |at| &rest[at + 1..]);
+        out = format!("a word that is not known here{expected}");
+    }
+    out
 }
 
 pub(crate) fn is_local(u: &Url) -> bool {
@@ -290,6 +311,29 @@ fn expand(s: &str, get: impl Fn(&str) -> Option<String>) -> Result<String, Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn errors_name_no_values() {
+        for (message, safe) in [
+            (
+                "invalid type: string \"sk-1 \\\", expected\", expected a map",
+                "invalid type: a text, expected a map",
+            ),
+            (
+                "unknown variant `sk-1`, expected `a` or `b`",
+                "a word that is not known here, expected `a` or `b`",
+            ),
+            (
+                "unknown field `x`, expected `y`",
+                "unknown field `x`, expected `y`",
+            ),
+            ("invalid value: string \"sk-1", "invalid value: a text"),
+        ] {
+            assert_eq!(without_values(message), safe);
+        }
+        let (_, bad) = parse(&json!({"a": {"command": "x", "args": "--key=sk-1"}}));
+        assert!(!bad[0].contains("sk-1"), "{bad:?}");
+    }
 
     #[test]
     fn variables() {

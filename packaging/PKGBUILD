@@ -1,0 +1,36 @@
+# Builds the checkout this file lies in: cd packaging && makepkg -si
+# For the AUR, replace `source` and `_root` by a release archive and its checksum.
+
+pkgname=rewind
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="A coding agent for the terminal whose every step can be taken back"
+arch=(x86_64 aarch64)
+license=(Apache-2.0)
+depends=('bubblewrap>=0.11' gcc-libs glibc ca-certificates)
+# Rust 1.90 or newer. The packages that provide cargo do not say which version it is.
+makedepends=(cargo)
+source=()
+options=(!lto !debug)
+
+_root=$startdir/..
+
+pkgver() {
+	sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' "$_root/Cargo.toml"
+}
+
+build() {
+	cd "$_root"
+	export CARGO_TARGET_DIR=$srcdir/target
+	cargo build --release --locked -p "$pkgname"
+}
+
+package() {
+	local program=$srcdir/target/release/$pkgname share=$pkgdir/usr/share
+	install -Dm755 "$program" "$pkgdir/usr/bin/$pkgname"
+	"$program" man | install -Dm644 /dev/stdin "$share/man/man1/$pkgname.1"
+	"$program" completions bash | install -Dm644 /dev/stdin "$share/bash-completion/completions/$pkgname"
+	"$program" completions fish | install -Dm644 /dev/stdin "$share/fish/vendor_completions.d/$pkgname.fish"
+	"$program" completions zsh | install -Dm644 /dev/stdin "$share/zsh/site-functions/_$pkgname"
+	install -Dm644 "$_root/README.md" -t "$share/doc/$pkgname"
+}

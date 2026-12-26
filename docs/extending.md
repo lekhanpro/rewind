@@ -133,6 +133,39 @@ Other events are ignored.
 
 **Other settings.** `timeout` is in seconds: 600 by default, 30 for `prompt`, 3600 at most. `args` runs the program without a shell. Nothing waits for a hook with `"async": true`, except in the sandbox. All hooks that match run at the same time. Outside the sandbox, a hook gets a short list of environment variables, without API keys. The types `http`, `mcp_tool`, `prompt` and `agent` are not supported.
 
+## Plugins
+
+A plugin is a folder or git repository with any of the above, MCP servers and workflows. Rewind reads its own `.rewind-plugin/plugin.json` and the formats of Claude Code, Codex and OpenCode, as far as they are plain files.
+
+```
+rewind plugin add owner/repo          # or ./folder, a git address, plugin@marketplace
+rewind plugin show owner/repo         # everything it brings and would run, without adding it
+rewind plugin list
+rewind plugin update [name]           # shows what is different first
+rewind plugin off name                # and on, remove
+rewind plugin market add owner/repo   # a list of plugins; then: rewind plugin search words
+```
+
+`/plugins` does the same in a session, and what changes there counts from your next prompt. Everything of a plugin has its name in front: `/audit:check`, the agent `audit:reader`, the workflow `audit:sweep`.
+
+Before a plugin is switched on you see all of it. Its hooks are one question and each of its servers is one, and the answer is no until you say yes. They go off again when any file of the plugin changes. In a script, `--yes` agrees to the plugin, `--hooks` to its hooks and `--server name` to a server.
+
+## MCP servers
+
+```
+rewind mcp                            # how they are doing; asks about new ones
+rewind mcp add name <address or command>
+rewind mcp search words               # the official registry; then: rewind mcp get <full name>
+rewind mcp import [name]              # from the settings of Claude Code, Codex, OpenCode, VS Code, Copilot and Cursor
+rewind mcp login name                 # signs in with your browser; logout ends it
+rewind mcp key NAME                   # keeps a value that a server needs
+rewind mcp remove name
+```
+
+`/mcp` does the same in a session, and a server that is added, signed in to or switched off there needs no restart. Secrets and logins are kept with your keys, never in `config.toml`.
+
+If a server's command has a key in it, Rewind takes the key out before it shows or saves anything, and warns when the server gets it on its command line, where other users of the computer can read it. Your shell keeps what you type in its history, though. To avoid that, write `'${NAME}'` in its place, in single quotes, and give the value with `rewind mcp key NAME`.
+
 ## Trust
 
 A project can come from anyone, so:

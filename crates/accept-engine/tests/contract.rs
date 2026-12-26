@@ -409,7 +409,6 @@ async fn the_same_id_twice_in_one_reply_is_survived() {
 }
 
 #[tokio::test]
-#[ignore = "the engine only repairs ids within one reply; rw_llm's OpenAI adapter does the rest"]
 async fn ids_that_restart_with_every_reply_are_survived() {
     // Some servers number calls from 0 in each reply.
     let mut r = Rig::new(Model::new(|s| {
@@ -593,11 +592,12 @@ async fn long_conversations_are_shortened_but_stay_valid() {
         let turns = std::sync::atomic::AtomicU32::new(0);
         let model = Model::new(move |s| {
             if s.tools.is_empty() {
-                summary.clone()
-            } else if turns.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 60 {
-                vec![bash("flood 200")]
-            } else {
-                vec![Act::text("ok")]
+                return summary.clone();
+            }
+            // Each one a little different, as the same again and again would be stopped.
+            match turns.fetch_add(1, std::sync::atomic::Ordering::Relaxed) {
+                n if n < 60 => vec![bash(&format!("flood {}", 200 + n % 30 * 2 + n / 30))],
+                _ => vec![Act::text("ok")],
             }
         });
         let mut r = Rig::with(rig::base_files(), model, |o| o.context_tokens = 12_000).await;

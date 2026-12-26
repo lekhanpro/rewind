@@ -62,10 +62,20 @@ fn write(out: &mut String, step: &Step) {
     }
     for m in &step.messages {
         match m {
+            Message::Files { files } => {
+                for f in files {
+                    out.push_str(&format!("\nAttached: {}\n", clean(&f.name)));
+                }
+            }
             Message::User { text } => {
                 let quoted = clean(text);
                 let quoted: Vec<_> = quoted.trim().lines().map(|l| format!("> {l}")).collect();
-                out.push_str(&format!("\n## You\n\n{}\n", quoted.join("\n")));
+                let who = if crate::place::by_user(text) {
+                    "You"
+                } else {
+                    "Told to the model"
+                };
+                out.push_str(&format!("\n## {who}\n\n{}\n", quoted.join("\n")));
             }
             Message::Assistant { text, calls, .. } => {
                 out.push_str(&format!("\n<!-- step {} -->\n", step.id));

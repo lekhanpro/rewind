@@ -16,13 +16,14 @@ LIMITS = {
 
 
 class Suite:
-    def __init__(self, spec, fill, do):
+    def __init__(self, spec, fill, do, look):
+        self.look = look
         self.spec, self.fill, self.command, self.do = spec, fill, fill(spec), do
         self.limits = LIMITS | spec.get("limits", {})
         self.size = tuple(spec.get("size", (160, 45)))
 
     def open(self, env=None, ready=True, command=None):
-        s = Session(command or self.command, self.size, (self.spec.get("env") or {}) | (env or {}))
+        s = Session(command or self.command, self.size, (self.spec.get("env") or {}) | (env or {}), **self.look)
         try:
             if ready:
                 s.wait(self.spec["ready"], 30)
@@ -121,7 +122,7 @@ class Suite:
                     self.steps(s, "stream")
                     self.steps(s, "finished")
                 try:
-                    s.quiet(1.0, 15)
+                    s.quiet(1.0, self.spec.get("settle", 15))
                 except Failure as e:
                     rows.append((f"settles {when} work", str(e), "goes quiet", False))
                     continue
@@ -184,9 +185,9 @@ class Suite:
 ALL = ("startup", "restore", "panic", "resize", "idle", "latency", "frames")
 
 
-def main(args, command, do):
+def main(args, command, do, look):
     spec = json.loads(Path(args.script).read_text())
-    suite = Suite(spec, lambda s: command(s, args), do)
+    suite = Suite(spec, lambda s: command(s, args), do, look)
     results, bad = {}, 0
     for name in args.only.split(",") if args.only else ALL:
         began = time.time()

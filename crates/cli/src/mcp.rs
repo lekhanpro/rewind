@@ -3,119 +3,23 @@
 
 use crate::config::Settings;
 use anyhow::{Context, Result, ensure};
-use async_trait::async_trait;
-use rw_core::{CancellationToken, ToolSpec};
-use rw_engine::{Approval, ExtraTools, Places};
+use rw_engine::Places;
 use rw_ext::Trust;
-use rw_mcp::{Hub, ServerConfig, State};
+use rw_mcp::ServerConfig;
+use rw_plugins::mcp::shown;
 use rw_tui::clean;
-use serde_json::Value;
 use std::{
     io::{BufRead, IsTerminal, Write},
     path::Path,
-    sync::Arc,
 };
 
-pub struct Servers {
-    pub hub: Hub,
-    /// Tools the user allows without being asked. A `*` at the end stands for anything.
-    allowed: Vec<String>,
-}
-
-impl Servers {
-    /// Must be called inside a tokio runtime. Slow ones go on starting in the background.
-    pub fn start(configs: Vec<ServerConfig>, allowed: &[String]) -> Option<Arc<Self>> {
-        (!configs.is_empty()).then(|| {
-            Arc::new(Self {
-                hub: Hub::start(configs),
-                allowed: allowed.to_vec(),
-            })
-        })
-    }
-}
+pub use crate::servers::Servers;
 
 pub fn allows(patterns: &[String], tool: &str) -> bool {
     patterns.iter().any(|p| match p.strip_suffix('*') {
         Some(start) => tool.starts_with(start),
         None => p == tool,
     })
-}
-
-#[async_trait]
-impl ExtraTools for Servers {
-    fn specs(&self) -> Vec<ToolSpec> {
-        self.hub.tools()
-    }
-
-    fn about(&self) -> String {
-        self.hub.prompt()
-    }
-
-    fn approval(&self, tool: &str) -> Option<Approval> {
-        if allows(&self.allowed, tool) {
-            return None;
-        }
-        let info = self.hub.tool(tool);
-        let (name, server) = match &info {
-            Some(i) => (one_line(&i.tool), one_line(&i.server)),
-            None => (one_line(tool), "?".into()),
-        };
-        Some(Approval {
-            key: tool.into(),
-            question: format!(
-                "Allow the tool {name} of the MCP server {server} for this session? It runs outside the sandbox and \
-                 cannot be undone."
-            ),
-        })
-    }
-
-    fn report(&self, args: &str) -> String {
-        if let Some(name) = args.strip_prefix("restart ").map(str::trim) {
-            return match self.hub.restart(name) {
-                true => format!("{name} is starting again."),
-                false => format!("There is no server {name} that could be started."),
-            };
-        }
-        describe(&self.hub)
-    }
-
-    async fn call(
-        &self,
-        tool: &str,
-        args: &Value,
-        cancel: CancellationToken,
-    ) -> Result<(String, bool)> {
-        self.hub.call(tool, args, cancel).await
-    }
-}
-
-fn one_line(text: &str) -> String {
-    clean(text).split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-fn describe(hub: &Hub) -> String {
-    let tools = hub.tools();
-    let mut out = String::new();
-    for s in hub.status() {
-        let state = match &s.state {
-            State::Starting => "starting".into(),
-            State::Ready => format!("ready, {} tools", s.tools),
-            State::Restarting => "starting again".into(),
-            State::Failed(why) => format!("failed: {why}"),
-            State::Stopped => "stopped".into(),
-        };
-        out.push_str(&format!("{}  {state}\n", s.name));
-        let start = format!("mcp__{}__", s.name);
-        let names = tools.iter().filter_map(|t| t.name.strip_prefix(&start));
-        let names: Vec<_> = names.collect();
-        if !names.is_empty() {
-            out.push_str(&format!("    {}\n", names.join(", ")));
-        }
-        for note in s.notes {
-            out.push_str(&format!("    note: {note}\n"));
-        }
-    }
-    clean(out.trim_end())
 }
 
 /// The configured servers with the user's answer to each, None for those never asked about.
@@ -129,8 +33,20 @@ fn answered(settings: &Settings, trust: &Trust) -> Vec<(ServerConfig, Option<boo
     all.map(|(a, s)| (s, a)).collect()
 }
 
-fn record(trust: &Trust, server: &ServerConfig, yes: bool) -> Result<()> {
-    let t = server.trust();
+/// What to show about a server before it runs for the first time.
+pub fn question(server: &ServerConfig) -> rw_tui::Approval {
+    let t = shown(server);
+    rw_tui::Approval {
+        title: format!("Start the MCP server {}", t.name),
+        what: t.what,
+        from: "your own config.toml".into(),
+        facts: t.shares.iter().map(|s| format!("It gets {s}")).collect(),
+        warnings: t.warnings,
+    }
+}
+
+pub fn record(trust: &Trust, server: &ServerConfig, yes: bool) -> Result<()> {
+    let t = shown(server);
     let approval = rw_ext::Approval {
         title: format!("Run the MCP server {}", t.name),
         what: t.what,
@@ -140,6 +56,22 @@ fn record(trust: &Trust, server: &ServerConfig, yes: bool) -> Result<()> {
         fingerprint: t.fingerprint,
     };
     trust.record(&approval, yes)
+}
+
+/// Those that may run, and the names of those the user was never asked about. Prints nothing to standard output.
+pub fn sort(settings: &Settings, places: &Places) -> (Vec<ServerConfig>, Vec<String>) {
+    let (mut agreed, mut new) = (vec![], vec![]);
+    if settings.user.mcp_servers.is_empty() {
+        return (agreed, new);
+    }
+    for (server, answer) in answered(settings, &Trust::open(places)) {
+        match answer {
+            Some(true) => agreed.push(server),
+            Some(false) => {}
+            None => new.push(clean(&server.name)),
+        }
+    }
+    (agreed, new)
 }
 
 /// Those that may run. With `ask`, the user is asked about new ones on the terminal; else they are left out and
@@ -154,7 +86,7 @@ pub fn agreed(settings: &Settings, places: &Places, ask: bool) -> Result<Vec<Ser
         let yes = match answer {
             Some(yes) => yes,
             None if ask => {
-                let t = server.trust();
+                let t = shown(&server);
                 println!("Your config has a new MCP server: {}", clean(&t.name));
                 println!("  {}", clean(&t.what));
                 for line in &t.shares {
@@ -196,10 +128,6 @@ pub fn confirm(question: &str) -> Result<bool> {
 
 /// `rewind mcp`: what is configured, what was agreed to, and whether it works.
 pub fn show(settings: &Settings, places: &Places, rt: &tokio::runtime::Runtime) -> Result<()> {
-    if settings.user.mcp_servers.is_empty() {
-        println!("No MCP servers are set up. Add them to your config under [mcp_servers.<name>].");
-        return Ok(());
-    }
     let configs = agreed(settings, places, std::io::stdin().is_terminal())?;
     let trust = Trust::open(places);
     for (server, answer) in answered(settings, &trust) {
@@ -208,15 +136,14 @@ pub fn show(settings: &Settings, places: &Places, rt: &tokio::runtime::Runtime) 
             println!("{name}  off, as you said no. To change that: rewind mcp allow {name}");
         }
     }
-    if configs.is_empty() {
-        return Ok(());
+    // Those of plugins too.
+    let any = crate::plugin::try_all(places, configs, rt)?;
+    if settings.user.mcp_servers.is_empty() && !any {
+        println!(
+            "No MCP servers are set up. Add one: rewind mcp add <name> <address or command>, or look for one: rewind mcp \
+             search <words>"
+        );
     }
-    rt.block_on(async {
-        let hub = Hub::start(configs);
-        hub.settled().await;
-        println!("{}", describe(&hub));
-        hub.shutdown().await;
-    });
     Ok(())
 }
 
@@ -232,7 +159,7 @@ pub fn answer(settings: &Settings, places: &Places, name: &str, yes: bool) -> Re
         "{} {}: {}",
         clean(name),
         if yes { "may run" } else { "will not run" },
-        clean(&server.trust().what)
+        clean(&shown(server).what)
     );
     Ok(())
 }

@@ -2,6 +2,7 @@
 //! `rw_ext`.
 
 use crate::agents::{EXPLORER, WORKER};
+use crate::problems::last_result;
 use crate::run::Run;
 use crate::text::cut_middle;
 use crate::{Engine, lock};
@@ -12,6 +13,8 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+/// Begins a message that a hook has added.
+pub const FROM_HOOK: &str = "[Added by a hook]";
 const MAX_SKILLS: usize = 8_000;
 const MAX_AGENTS: usize = 4_000;
 /// How often hooks can send the model back to work in one run.
@@ -55,11 +58,12 @@ impl Engine {
     }
 
     /// Reads the files again and tells the interface when the list of actions changed.
-    async fn reload(&self) -> Option<Arc<Ext>> {
+    pub async fn reload(&self) -> Option<Arc<Ext>> {
         let own = self.own.as_ref()?;
         let old = own.ext();
         let places = old.places.clone();
         let new = blocking(move || Ok(Arc::new(Ext::load(places)))).await;
+        own.trust.refresh();
         // Whatever went wrong, the old one is still good.
         let new = new.ok()?;
         *lock(&own.now) = new.clone();
@@ -125,7 +129,9 @@ impl Engine {
 
     /// The answers to `/skills`, `/agents`, `/hooks` and `/memory`.
     pub fn own_notice(&self, what: &str, args: &str) -> anyhow::Result<String> {
-        let own = self.own.as_ref().context("This is not set up here.")?;
+        let Some(own) = self.own.as_ref() else {
+            return Ok(format!("No {what} are set up here."));
+        };
         let ext = own.ext();
         let place = |origin: Origin| match origin {
             Origin::User => "",
@@ -180,7 +186,18 @@ impl Engine {
                     } else {
                         "outside the sandbox"
                     };
-                    format!("{state}  {}  {}  ({place})", h.when.name(), h.line())
+                    // What Rewind puts in front of a plugin's command says nothing to the user.
+                    let line = h.line();
+                    let line = match line.split_once('\n') {
+                        Some((first, rest)) if first.starts_with("export CLAUDE_PLUGIN_ROOT=") => {
+                            rest
+                        }
+                        _ => &line,
+                    };
+                    let packs = ext.places.packs.homes();
+                    let pack = packs.iter().find(|(_, home)| h.file.starts_with(home));
+                    let from = pack.map_or(String::new(), |(name, _)| format!(", from {name}"));
+                    format!("{state}  {}  {line}  ({place}{from})", h.when.name())
                 });
                 list(
                     lines.collect(),
@@ -191,8 +208,8 @@ impl Engine {
                 let kept = match word {
                     "" => None,
                     "remove" | "forget" => Some(format!("Forgotten: {}", own.memory.remove(rest)?)),
-                    "add" => Some(format!("Remembered: {}", own.memory.add(rest)?)),
-                    _ => Some(format!("Remembered: {}", own.memory.add(args)?)),
+                    "add" => Some(remembered(&own.memory, rest)?),
+                    _ => Some(remembered(&own.memory, args)?),
                 };
                 match kept {
                     Some(text) => text,
@@ -208,6 +225,19 @@ impl Engine {
             }
         })
     }
+}
+
+/// Keeps a note, and says how to take it back.
+fn remembered(memory: &Memory, text: &str) -> anyhow::Result<String> {
+    let kept = memory.add(text)?;
+    let at = memory.list()?.iter().position(|n| *n == kept);
+    let how = at.map_or(String::new(), |n| {
+        format!(
+            "\nEvery session in this project starts with it. /memory remove {} takes it away.",
+            n + 1
+        )
+    });
+    Ok(format!("Remembered: {kept}{how}"))
 }
 
 /// The tool to keep a note for later sessions.
@@ -414,7 +444,7 @@ impl Run {
 
     fn add_from_hook(&mut self, texts: Vec<String>) -> anyhow::Result<()> {
         if !texts.is_empty() {
-            let text = format!("[Added by a hook]\n{}", texts.join("\n"));
+            let text = format!("{FROM_HOOK}\n{}", texts.join("\n"));
             self.tip = self.engine.add_message(self.tip, text, self.id)?;
         }
         Ok(())
@@ -471,7 +501,7 @@ impl Run {
             return;
         };
         self.stop = self.stop.take().or(verdict.stop);
-        if let Some(Message::Tool { output, .. }) = messages.last_mut() {
+        if let Some(output) = last_result(messages) {
             output.push_str(&from_hook(&verdict.context));
         }
     }

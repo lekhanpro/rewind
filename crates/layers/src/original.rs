@@ -9,7 +9,7 @@ use crate::{
 };
 use anyhow::{Context, Result};
 use std::{
-    fs::{self, File, FileTimes},
+    fs,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
 };
@@ -95,12 +95,6 @@ impl Original {
             return chmod(mine, now.mode() & 0o7777);
         } else {
             copy(&self.project.join(rel), &self.temp)?;
-            // Build tools go by the time.
-            if now.is_file()
-                && let (Ok(time), Ok(file)) = (now.modified(), File::open(&self.temp))
-            {
-                let _ = file.set_times(FileTimes::new().set_modified(time));
-            }
         }
         Ok(fs::rename(&self.temp, mine)?)
     }

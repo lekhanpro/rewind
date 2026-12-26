@@ -343,8 +343,8 @@ impl Shared {
         }
         if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
             return Err(Fail::Other(format!(
-                "the server refused access ({status}). Rewind cannot sign in through a browser; set an Authorization \
-                 header for this server in the config"
+                "the server refused access ({status}). It may want a login (rewind mcp login), or another key than the one \
+                 in the config"
             )));
         }
         let text = body(resp, MAX_ERROR_BODY).await?.unwrap_or_default();

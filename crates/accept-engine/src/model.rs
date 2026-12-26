@@ -22,6 +22,8 @@ pub enum Act {
     CallId(String, &'static str, Value),
     Sleep(u64),
     Fail(&'static str),
+    /// The server wants a pause, until hurried or cancelled.
+    Wait,
     /// Until cancelled.
     Hang,
     /// Forever, even when cancelled.
@@ -96,6 +98,7 @@ type Script = dyn Fn(&Seen) -> Vec<Act> + Send + Sync;
 pub struct Model {
     script: Box<Script>,
     seen: Mutex<Vec<Seen>>,
+    hurried: tokio::sync::Notify,
     pub violations: Violations,
 }
 
@@ -104,6 +107,7 @@ impl Model {
         Self {
             script: Box::new(script),
             seen: Mutex::default(),
+            hurried: Default::default(),
             violations: Violations::default(),
         }
     }
@@ -116,6 +120,9 @@ impl Model {
 impl Provider for Model {
     fn name(&self) -> String {
         "fake-model".into()
+    }
+    fn hurry(&self) {
+        self.hurried.notify_waiters();
     }
     async fn reply(
         &self,
@@ -172,6 +179,19 @@ impl Provider for Model {
                 Act::Sleep(ms) => {
                     tokio::select! {
                         _ = tokio::time::sleep(Duration::from_millis(ms)) => {}
+                        _ = cancel.cancelled() => {}
+                    }
+                    continue;
+                }
+                Act::Wait => {
+                    let hurried = self.hurried.notified();
+                    let wait = Delta::Wait {
+                        seconds: 60,
+                        reason: "busy".into(),
+                    };
+                    let _ = out.send(wait).await;
+                    tokio::select! {
+                        _ = hurried => {}
                         _ = cancel.cancelled() => {}
                     }
                     continue;

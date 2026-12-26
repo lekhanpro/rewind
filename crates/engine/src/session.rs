@@ -33,7 +33,8 @@ pub struct NewStep {
 }
 
 impl Session {
-    pub fn open(path: &Path) -> anyhow::Result<Self> {
+    /// With what to tell the user when a part of the file could not be read.
+    pub fn open(path: &Path) -> anyhow::Result<(Self, Option<String>)> {
         let shown = path.display();
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)
@@ -58,7 +59,12 @@ impl Session {
         let mut bytes = vec![];
         file.read_to_end(&mut bytes)
             .with_context(|| format!("cannot read session {shown}"))?;
-        let (tree, good) = parse(&bytes).with_context(|| format!("session {shown} is damaged"))?;
+        let read = parse(&bytes).with_context(|| format!("session {shown} is damaged"))?;
+        let (tree, good) = (read.tree, read.good);
+        let damage = match read.lost {
+            0 => None,
+            lost => Some(set_aside(path, &bytes, &tree, lost)?),
+        };
         file.set_len(good as u64)?;
         file.seek(SeekFrom::End(0))?;
 
@@ -103,7 +109,7 @@ impl Session {
                 took_ms: 0,
             })?;
         }
-        Ok(session)
+        Ok((session, damage))
     }
 
     pub fn append(&mut self, new: NewStep) -> anyhow::Result<Step> {
@@ -172,6 +178,60 @@ impl Session {
     }
 }
 
+/// Whether the step leaves nothing for the model to do.
+pub fn answered(step: &Step) -> bool {
+    matches!(
+        step.messages.last(),
+        Some(Message::Assistant { calls, opaque, .. })
+            if calls.is_empty() && opaque.as_ref() != Some(&crate::context::cut_off())
+    )
+}
+
+/// What a list of sessions shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Summary {
+    /// From the first thing the user asked for. None when nothing was asked yet.
+    pub name: Option<String>,
+    /// Without the root.
+    pub steps: usize,
+}
+
+/// Reads only as much of a session as its name needs, so that a long list of long sessions is quick. Nothing is
+/// changed on disk.
+pub fn summary(session_file: &Path) -> anyhow::Result<Summary> {
+    let bytes = std::fs::read(session_file)?;
+    let mut head = Tree::default();
+    let mut name = None;
+    let mut lines = 0;
+    for line in bytes
+        .split_inclusive(|b| *b == b'\n')
+        .filter(|l| l.ends_with(b"\n"))
+    {
+        lines += 1;
+        if name.is_some() || lines > 200 {
+            continue;
+        }
+        let step: Step = match serde_json::from_slice(line) {
+            Ok(step) => step,
+            // The rest is lost, and the session opens without it.
+            Err(e) if is_rot(&e) && !head.steps.is_empty() => {
+                lines -= 1;
+                break;
+            }
+            Err(e) => return Err(e).with_context(|| format!("line {lines}")),
+        };
+        let user = step.kind == StepKind::User;
+        head.steps.push(step);
+        if user {
+            name = crate::title::named(&head, true);
+        }
+    }
+    Ok(Summary {
+        name: name.or_else(|| crate::title::of_session(&head)),
+        steps: lines.max(1) - 1,
+    })
+}
+
 /// A name that is not UTF-8 cannot be written as JSON.
 fn printable(mut change: Change) -> Change {
     if change.path.to_str().is_none() {
@@ -180,13 +240,62 @@ fn printable(mut change: Change) -> Change {
     change
 }
 
-/// Returns the tree and how many bytes of it are good. A last line without its newline was cut off by a crash and
-/// is dropped; damage anywhere else is an error, because later steps depend on it.
-pub fn parse(bytes: &[u8]) -> anyhow::Result<(Tree, usize)> {
+/// What could be read of a session.
+pub struct Parsed {
+    pub tree: Tree,
+    /// How many bytes of the file that is.
+    pub good: usize,
+    /// Lines after that, which stand on one that is damaged.
+    pub lost: usize,
+}
+
+/// Bytes that are no JSON at all, as a disk leaves them. A line that says something else than we expect is no such
+/// damage: another version may have written it.
+fn is_rot(e: &serde_json::Error) -> bool {
+    e.is_syntax() || e.is_eof()
+}
+
+/// Keeps a copy of the whole file before the damaged part is cut off, and says what is lost.
+fn set_aside(path: &Path, bytes: &[u8], tree: &Tree, lost: usize) -> anyhow::Result<String> {
+    let mut copy = path.as_os_str().to_owned();
+    copy.push(format!(".damaged-{}", now_ms() / 1000));
+    let copy = PathBuf::from(copy);
+    std::fs::write(&copy, bytes).with_context(|| {
+        format!(
+            "cannot keep a copy of the damaged file as {}",
+            copy.display()
+        )
+    })?;
+    let s = if lost == 1 { "" } else { "s" };
+    let last = tree.steps.len().saturating_sub(1);
+    Ok(format!(
+        "The file of this session is damaged in line {}. Everything up to step {last} is here. {lost} step{s} after it cannot \
+         be read. The damaged file is kept as {}.",
+        tree.steps.len() + 1,
+        copy.display()
+    ))
+}
+
+/// A last line without its newline was cut off by a crash and is dropped. After a line that is damaged nothing counts,
+/// because later steps depend on it.
+pub fn parse(bytes: &[u8]) -> anyhow::Result<Parsed> {
     let good = bytes.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
     let mut tree = Tree::default();
+    let mut read = 0;
     for (i, line) in bytes[..good].split_inclusive(|b| *b == b'\n').enumerate() {
-        let step: Step = serde_json::from_slice(line).with_context(|| format!("line {}", i + 1))?;
+        let step: Step = match serde_json::from_slice(line) {
+            Ok(step) => step,
+            Err(e) if is_rot(&e) && i > 0 => {
+                let rest = &bytes[read..good];
+                let lost = rest.iter().filter(|b| **b == b'\n').count();
+                return Ok(Parsed {
+                    tree,
+                    good: read,
+                    lost,
+                });
+            }
+            Err(e) => return Err(e).with_context(|| format!("line {}", i + 1)),
+        };
         let ordered = match step.parent {
             None => i == 0,
             Some(p) => (p as usize) < i,
@@ -197,8 +306,13 @@ pub fn parse(bytes: &[u8]) -> anyhow::Result<(Tree, usize)> {
             i + 1
         );
         tree.steps.push(step);
+        read += line.len();
     }
-    Ok((tree, good))
+    Ok(Parsed {
+        tree,
+        good,
+        lost: 0,
+    })
 }
 
 #[cfg(test)]
@@ -233,7 +347,7 @@ mod tests {
     fn only_lines_that_can_be_read_back_are_written() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("s.jsonl");
-        let mut s = Session::open(&path).unwrap();
+        let mut s = Session::open(&path).unwrap().0;
         let deep = (0..125).fold(json!(1), |v, _| json!([v]));
         assert!(s.append(step(deep)).is_err());
         let mut odd = step(json!({}));
@@ -250,6 +364,46 @@ mod tests {
             (1, Some("a\u{fffd}"))
         );
         s.close();
-        assert_eq!(Session::open(&path).unwrap().tree.steps.len(), 2);
+        assert_eq!(Session::open(&path).unwrap().0.tree.steps.len(), 2);
+    }
+
+    #[test]
+    fn a_damaged_line_costs_only_what_comes_after_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.jsonl");
+        let mut s = Session::open(&path).unwrap().0;
+        for _ in 0..4 {
+            s.append(step(json!({}))).unwrap();
+        }
+        s.close();
+        let good = std::fs::read(&path).unwrap();
+        let line = |n: usize| {
+            let ends = good.iter().enumerate().filter(|b| *b.1 == b'\n');
+            ends.map(|b| b.0 + 1).nth(n).unwrap()
+        };
+        let mut zeros = good.clone();
+        zeros[line(2) + 20..line(2) + 24].fill(0);
+        let half = [&good[..], b"{\"id\":5,\"par\n"].concat();
+        for (bytes, left, lost) in [(zeros, 3, "2 steps"), (half, 5, "1 step ")] {
+            std::fs::write(&path, &bytes).unwrap();
+            assert_eq!(crate::load_tree(&path).unwrap().steps.len(), left);
+            assert_eq!(summary(&path).unwrap().steps, left - 1);
+            assert_eq!(
+                std::fs::read(&path).unwrap(),
+                bytes,
+                "looking changes nothing"
+            );
+            let (mut s, damage) = Session::open(&path).unwrap();
+            let damage = damage.unwrap();
+            assert!(damage.contains(lost), "{damage}");
+            assert_eq!(s.tree.steps.len(), left);
+            let copy = damage.rsplit(' ').next().unwrap().trim_end_matches('.');
+            assert_eq!(std::fs::read(copy).unwrap(), bytes);
+            std::fs::remove_file(copy).unwrap();
+            s.append(step(json!({}))).unwrap();
+            s.close();
+            let (s, damage) = Session::open(&path).unwrap();
+            assert_eq!((s.tree.steps.len(), damage), (left + 1, None));
+        }
     }
 }

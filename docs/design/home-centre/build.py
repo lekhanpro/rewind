@@ -1,5 +1,5 @@
 import re,json,os
-D='/home/lekhan/Projects/rewind/docs/design/themes/'; I=open('inject.html').read(); os.makedirs('out',exist_ok=True)
+D='../themes/'; I=open('inject.html').read(); os.makedirs('out',exist_ok=True)
 N='/tmp/claude-1000/s/372611773803/scratchpad/art/themes/'
 NEW=json.load(open('new.json')) if os.path.exists('new.json') else {}   # key: [loop seconds, opening moment]
 import sys

@@ -4,6 +4,7 @@ mod edit;
 pub mod fetch;
 pub mod search;
 
+use crate::settings::Limits;
 use crate::text::{cut_middle, head, tail};
 use anyhow::{anyhow, bail, ensure};
 use rw_core::*;
@@ -15,12 +16,8 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 
 const MAX_READ_FILE: usize = 5_000_000;
-const MAX_READ_OUT: usize = 40_000;
 const MAX_LINES: usize = 2000;
 const MAX_LINE: usize = 2000;
-const MAX_COMMAND_OUT: usize = 30_000;
-const DEFAULT_TIMEOUT: u64 = 120;
-const MAX_TIMEOUT: u64 = 600;
 /// How long a cancelled command gets to hand over its output before it is dropped.
 pub const CANCEL_GRACE: Duration = Duration::from_secs(2);
 
@@ -31,9 +28,9 @@ pub const CANCELLED: &str = "cancelled by user";
 #[derive(Debug, Deserialize)]
 pub struct Read {
     #[serde(alias = "file_path")]
-    path: String,
-    offset: Option<usize>,
-    limit: Option<usize>,
+    pub path: String,
+    pub offset: Option<usize>,
+    pub limit: Option<usize>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -141,7 +138,16 @@ pub enum Tool {
     Fetch(Fetch),
 }
 
+/// The built-in tools with the usual limits.
 pub fn specs() -> Vec<ToolSpec> {
+    specs_with(&Limits::default())
+}
+
+pub fn specs_with(limits: &Limits) -> Vec<ToolSpec> {
+    let timeout = format!(
+        "Seconds before it is stopped. {} by default, {} at most.",
+        limits.command_secs, limits.max_command_secs
+    );
     let spec = |name: &str, description: &str, required: &[&str], properties: Value| ToolSpec {
         name: name.into(),
         description: description.into(),
@@ -158,7 +164,7 @@ pub fn specs() -> Vec<ToolSpec> {
     vec![
         spec(
             "read",
-            "Read a text file with line numbers. Long files come in parts: continue with offset.",
+            "Read a text file with line numbers, or look at a picture or PDF. Long files come in parts: continue with offset.",
             &["path"],
             json!({
                 "path": s("File, relative to the project."),
@@ -174,13 +180,13 @@ pub fn specs() -> Vec<ToolSpec> {
         ),
         spec(
             "edit",
-            "Replace text in a file. `old` must match the file exactly, including indentation and without the line \
-             numbers that `read` shows, and must occur once unless replace_all is set.",
+            "Replace text in a file. `old` must match the file exactly, with its indentation and without the line numbers of \
+             `read`, and occur once unless replace_all is set.",
             &["path", "old", "new"],
             json!({
                 "path": s("File, relative to the project."),
-                "old": s("The text to replace, with enough lines around it to be unique."),
-                "new": s("The text to put there."),
+                "old": s("The text to replace."),
+                "new": s("Its replacement."),
                 "replace_all": b("Replace every occurrence."),
             }),
         ),
@@ -190,7 +196,7 @@ pub fn specs() -> Vec<ToolSpec> {
             &["command"],
             json!({
                 "command": s("The command."),
-                "timeout": n("Seconds before it is stopped. 120 by default, 600 at most."),
+                "timeout": n(&timeout),
                 "network": b("Ask the user for network access. Only when the command cannot work without it."),
             }),
         ),
@@ -222,8 +228,8 @@ pub fn specs() -> Vec<ToolSpec> {
         ),
         spec(
             "todo",
-            "Show the user your list of what there is to do. Send the whole list each time, and update it as you go. For \
-             work with three or more separate parts; skip it for anything small.",
+            "Show the user your list of what there is to do. Send the whole list each time. Only for work with three or more \
+             separate parts.",
             &["items"],
             json!({"items": {
                 "type": "array",
@@ -240,16 +246,15 @@ pub fn specs() -> Vec<ToolSpec> {
         ),
         spec(
             "task",
-            "Give a part of the work to another agent, which starts without knowing this conversation and answers with one \
-             report. Several `task` calls in one reply run at the same time. An `explorer` only looks around, in the \
-             files as they are for you now: use it to search widely without filling your own context. A `worker` changes \
-             files in a copy of its own; when it is done, its changes are merged into yours, and files that you or \
-             another worker changed meanwhile are left alone and reported as conflicts.",
+            "Give a part of the work to another agent, which knows nothing of this conversation and answers with one report. \
+             Several `task` calls in one reply run at the same time. An `explorer` only looks around, in the files as you have \
+             them: for searches that would fill your own context. A `worker` changes files in a copy, which is merged into \
+             yours at the end; what both of you changed stays yours and is reported as a conflict.",
             &["title", "prompt"],
             json!({
                 "title": s("What it is about, in a few words."),
-                "prompt": s("Everything it needs to know: the goal, the relevant paths, and what to report."),
-                "agent": s("explorer (the default), worker, or the name of one of the agents listed to you."),
+                "prompt": s("The goal, the relevant paths, and what to report."),
+                "agent": s("explorer (the default), worker, or another listed here."),
             }),
         ),
         spec(
@@ -349,7 +354,7 @@ pub fn parse(call: &ToolCall, truncated: bool, project: &Path) -> anyhow::Result
         }
         "glob" => {
             let mut a: Glob = to(name, args)?;
-            if let Ok(rest) = Path::new(&a.pattern).strip_prefix(project) {
+            if let Some(rest) = within(Path::new(&a.pattern), project) {
                 a.pattern = rest.to_string_lossy().into_owned();
             }
             ensure!(!a.pattern.is_empty(), "`pattern` is empty.");
@@ -382,14 +387,25 @@ pub fn parse(call: &ToolCall, truncated: bool, project: &Path) -> anyhow::Result
     })
 }
 
+/// What comes after the project in a whole path, also when it leads there through a link.
+pub fn within<'a>(path: &'a Path, project: &Path) -> Option<&'a Path> {
+    if let Ok(rest) = path.strip_prefix(project) {
+        return Some(rest);
+    }
+    let whole = path.is_absolute().then(|| path.ancestors())?;
+    let real = project.canonicalize().ok()?;
+    let mut above = whole.filter(|p| p.canonicalize().is_ok_and(|p| p == real));
+    path.strip_prefix(above.next()?).ok()
+}
+
 /// The path relative to the project, without `.` and `..`. Models often send absolute paths, so those inside the
 /// project are accepted. Files does the real checking; this is for clear messages.
-fn relative(path: &str, project: &Path) -> anyhow::Result<String> {
+pub fn relative(path: &str, project: &Path) -> anyhow::Result<String> {
     ensure!(!path.trim().is_empty(), "`path` is empty.");
     ensure!(!path.contains('\0'), "`path` contains a NUL byte.");
     let given = Path::new(path);
     let mut parts: Vec<&str> = vec![];
-    for part in given.strip_prefix(project).unwrap_or(given).components() {
+    for part in within(given, project).unwrap_or(given).components() {
         match part {
             Component::CurDir => {}
             Component::Normal(p) => parts.extend(p.to_str()),
@@ -410,6 +426,7 @@ fn relative(path: &str, project: &Path) -> anyhow::Result<String> {
 /// What a tool needs to run.
 pub struct Cx<'a> {
     pub files: &'a dyn Files,
+    pub limits: &'a Limits,
     pub layer: LayerId,
     pub cancel: &'a CancellationToken,
 }
@@ -489,7 +506,7 @@ impl Tool {
     pub fn shell(command: String, network: bool) -> Self {
         Tool::Bash(Bash {
             command,
-            timeout: Some(MAX_TIMEOUT),
+            timeout: Some(u64::MAX),
             network,
         })
     }
@@ -522,7 +539,7 @@ impl Tool {
         mut on_out: impl FnMut(String) + Send,
     ) -> anyhow::Result<String> {
         match self {
-            Tool::Read(a) => read(&cx.text(&a.path).await?, &a),
+            Tool::Read(a) => read(&cx.text(&a.path).await?, &a, cx.limits.read_bytes()),
             Tool::Write(a) => {
                 ensure!(a.path != ".", "`path` must name a file.");
                 cx.files
@@ -551,7 +568,7 @@ impl Tool {
     }
 }
 
-fn read(text: &str, a: &Read) -> anyhow::Result<String> {
+pub fn read(text: &str, a: &Read, max: usize) -> anyhow::Result<String> {
     let total = text.lines().count();
     let from = a.offset.unwrap_or(1).max(1);
     if total == 0 {
@@ -567,7 +584,8 @@ fn read(text: &str, a: &Read) -> anyhow::Result<String> {
     let mut last = from - 1;
     for (i, line) in text.lines().enumerate().skip(from - 1).take(limit) {
         let shown = head(line, MAX_LINE);
-        if out.len() + shown.len() > MAX_READ_OUT {
+        // At least one line, or it would never go on.
+        if out.len() + shown.len() > max && !out.is_empty() {
             break;
         }
         let cut = if shown.len() < line.len() {
@@ -592,20 +610,24 @@ async fn bash(
     a: Bash,
     on_out: &mut (dyn FnMut(String) + Send),
 ) -> anyhow::Result<String> {
-    let timeout = a.timeout.unwrap_or(DEFAULT_TIMEOUT).clamp(1, MAX_TIMEOUT);
+    let limits = cx.limits;
+    let max = limits.output_bytes;
+    let blind = crate::facts::unsure(&a.command);
+    let timeout = a.timeout.unwrap_or(limits.command_secs);
+    let timeout = timeout.clamp(1, limits.max_command_secs);
     // Kept in case the command has to be dropped before it can return its output itself.
     let mut seen = String::new();
     let result = cx
         .exec(a.command, timeout, a.network, |(_, chunk)| {
             seen.push_str(&chunk);
-            if seen.len() > MAX_COMMAND_OUT * 4 {
-                seen = tail(&seen, MAX_COMMAND_OUT).to_string();
+            if seen.len() > max * 4 {
+                seen = tail(&seen, max).to_string();
             }
             on_out(chunk);
         })
         .await;
     let with = |output: String, note: String| {
-        let output = cut_middle(output, MAX_COMMAND_OUT);
+        let output = cut_middle(output, max);
         match output.trim_end() {
             "" => note,
             out => format!("{out}\n{note}"),
@@ -615,13 +637,19 @@ async fn bash(
         Ok(r) if r.timed_out => bail!(with(
             r.output,
             format!(
-                "[stopped after {timeout} seconds. Set `timeout` higher if it needs longer, and do not start servers \
-                 or anything that waits for input.]"
+                "[stopped after {timeout} seconds. If it needs longer, set `timeout`, {} at most. A server has to run in \
+                 the background of the command that tests it, and nothing can wait for input.]",
+                limits.max_command_secs
             )
         )),
         Ok(r) => match r.code {
             Some(0) if r.output.trim().is_empty() => Ok("(no output)".into()),
-            Some(0) => Ok(with(r.output, "[exit code 0]".into())),
+            Some(0) => {
+                let whose = blind.map_or(String::new(), |line| {
+                    format!("[The exit code is not that of `{line}`, so look at its output.]\n")
+                });
+                Ok(with(r.output, whose + "[exit code 0]"))
+            }
             Some(code) => bail!(with(r.output, format!("[exit code {code}]"))),
             None if cx.cancel.is_cancelled() => bail!(with(r.output, format!("[{CANCELLED}]"))),
             None => bail!(with(r.output, "[killed]".into())),
@@ -671,6 +699,18 @@ mod tests {
     }
 
     #[test]
+    fn a_link_to_the_project_is_the_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().canonicalize().unwrap().join("real");
+        std::fs::create_dir_all(real.join("src")).unwrap();
+        std::os::unix::fs::symlink(&real, dir.path().join("link")).unwrap();
+        let at = |p: &str| relative(dir.path().join(p).to_str().unwrap(), &real);
+        assert_eq!(at("link/src/new.rs").unwrap(), "src/new.rs");
+        assert_eq!(at("link").unwrap(), ".");
+        assert!(at("other/x").is_err() && at("link/../x").is_err());
+    }
+
+    #[test]
     fn read_in_parts() {
         let text: String = (1..=10).map(|i| format!("l{i}\n")).collect();
         let part = |offset, limit| {
@@ -682,6 +722,7 @@ mod tests {
                     offset,
                     limit,
                 },
+                40_000,
             )
         };
         let out = part(Some(3), Some(2)).unwrap();

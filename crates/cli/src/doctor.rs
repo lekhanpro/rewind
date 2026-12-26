@@ -1,4 +1,5 @@
 use crate::config::{Settings, data_dir, user_file, without_login};
+use crate::setup::{System, wrap};
 use anyhow::Result;
 use rw_tui::clean;
 use std::{env, io::IsTerminal, path::Path};
@@ -11,15 +12,22 @@ enum Mark {
 }
 
 /// Prints what works, what does not and what to do about it. False if something needs fixing.
-pub fn doctor(project: &Path, settings: Result<Settings>) -> bool {
+pub fn doctor(project: &Path, note: Option<String>, settings: Result<Settings>) -> bool {
+    let mut advice = None;
     let mut lines: Vec<(Mark, String, String)> = rw_layers::doctor()
         .into_iter()
         .map(|(name, result)| match result {
             Ok(text) => (Mark::Good, name, text),
-            Err(text) => (Mark::Bad, name, text),
+            Err(text) => {
+                advice = Some(System::here().advice(&name, &text));
+                (Mark::Bad, name, "see below".into())
+            }
         })
         .collect();
 
+    if let Some(text) = note {
+        lines.push((Mark::Note, "project".into(), text));
+    }
     lines.push(match data_dir() {
         Ok(dir) => (
             Mark::Good,
@@ -50,12 +58,17 @@ pub fn doctor(project: &Path, settings: Result<Settings>) -> bool {
                 let text = "commands may use the network without asking (allow_network)";
                 lines.push((Mark::Note, "network".into(), text.into()));
             }
-            lines.push(if s.user.model.as_deref() == Some("demo") {
+            if let Some(text) = s.ignored_address() {
+                lines.push((Mark::Note, "address".into(), text));
+            }
+            lines.push(if s.is_demo(None) {
                 (Mark::Good, "model".into(), "the scripted demo model".into())
             } else {
                 match s.llm() {
                     Ok(c) => {
-                        let key = if c.api_key.is_some() {
+                        let key = if crate::accounts::on_plan(&s, None).is_some() {
+                            "with your ChatGPT plan"
+                        } else if c.api_key.is_some() {
                             "with a key"
                         } else {
                             "without a key"
@@ -87,6 +100,9 @@ pub fn doctor(project: &Path, settings: Result<Settings>) -> bool {
             .replace("\n\n", "\n")
             .replace('\n', &format!("\n{:24}", ""));
         println!("{mark}  {:<16}  {text}", clean(&name));
+    }
+    if let Some(text) = advice {
+        println!("\n{}", wrap(&clean(&text)));
     }
     println!(
         "\n{}",

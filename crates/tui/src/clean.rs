@@ -89,6 +89,54 @@ pub fn one_line(text: &str) -> String {
     clean(text).split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// File content as it really is: whatever [`clean`] would drop becomes a name instead, marked true, so that a
+/// reviewer sees every byte. Tabs are marked too, since they look like spaces.
+pub fn visible(text: &str) -> Vec<(char, Seen)> {
+    let mut out = Vec::with_capacity(text.len());
+    let mut col = 0;
+    for c in text.chars() {
+        if c == '\t' {
+            out.push(('→', Seen::Tab));
+            col += 1;
+            while col % 4 != 0 {
+                out.push((' ', Seen::Tab));
+                col += 1;
+            }
+        } else if hidden(c) {
+            let name = match c {
+                '\x1b' => "ESC".into(),
+                '\r' => "CR".into(),
+                '\n' => "LF".into(),
+                '\0' => "NUL".into(),
+                '\x07' => "BEL".into(),
+                '\x08' => "BS".into(),
+                '\x7f' => "DEL".into(),
+                c => format!("U+{:04X}", c as u32),
+            };
+            for c in format!("<{name}>").chars() {
+                out.push((c, Seen::Control));
+                col += 1;
+            }
+        } else {
+            col += char_width(c);
+            out.push((c, Seen::Plain));
+        }
+    }
+    out
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Seen {
+    Plain,
+    Tab,
+    Control,
+}
+
+/// [`visible`] as plain text, for names in a sentence.
+pub fn visible_name(text: &str) -> String {
+    visible(text).into_iter().map(|c| c.0).collect()
+}
+
 pub fn char_width(c: char) -> usize {
     c.width().unwrap_or(0)
 }
@@ -115,6 +163,22 @@ pub fn fit(s: &str, max: usize) -> String {
         out.push('…');
     }
     out
+}
+
+/// A path cut from the front, a whole folder at a time.
+pub fn fit_path(path: &str, max: usize) -> String {
+    if width(path) <= max {
+        return path.to_string();
+    }
+    let from = path
+        .match_indices('/')
+        .map(|(i, _)| i)
+        .find(|&i| width(&path[i..]) < max);
+    match from {
+        // One folder alone is a name, not a path.
+        Some(i) if path[i + 1..].contains('/') => format!("…{}", &path[i..]),
+        _ => fit_end(path.rsplit('/').next().unwrap_or(path), max),
+    }
 }
 
 /// Cut from the front, for paths, whose end says the most.

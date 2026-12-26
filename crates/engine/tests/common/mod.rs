@@ -31,6 +31,8 @@ pub struct FakeFiles {
     pub networked: Mutex<Vec<String>>,
     /// Paths that count as git-ignored.
     pub ignored: Mutex<Vec<String>>,
+    /// Writing fails after so many more. None for never.
+    pub writes: Mutex<Option<usize>>,
     /// Calls of plan_apply.
     pub plans: AtomicUsize,
 }
@@ -114,6 +116,23 @@ impl FakeFiles {
             });
             return Ok(Some(kinds.collect()));
         }
+        if command.starts_with("look() {") {
+            let view = self.view(layer)?;
+            let lines = command.lines().filter(|l| l.starts_with("look '"));
+            let looks = lines.map(|l| match view.get(&names(l)[0]) {
+                None => "-\n".to_string(),
+                Some(b) if b.starts_with(b"link ") => "L bGluaw==\n".into(),
+                Some(b) => {
+                    let kind = if b.starts_with(b"#!") { "X" } else { "F" };
+                    let hash = b.iter().map(|b| format!("{b:02x}")).collect::<String>();
+                    format!("{kind} {} h{hash}\n", b.len())
+                }
+            });
+            return Ok(Some(looks.collect()));
+        }
+        if command.starts_with("if [ -d ") {
+            return Ok(Some(String::new()));
+        }
         if !command.starts_with("rm -f -- ") && !command.starts_with("{ [ -x ") {
             return Ok(None);
         }
@@ -159,6 +178,20 @@ impl Files for FakeFiles {
     ) -> anyhow::Result<ExecResult> {
         if cmd.network {
             self.networked.lock().unwrap().push(cmd.command.clone());
+        }
+        if cmd.command.contains("pdftotext") {
+            // What follows the first line of a fake PDF is its text.
+            let pdf = self.view(layer)?.remove(".rewind-reads-this.pdf");
+            let pdf = String::from_utf8(pdf.ok_or(anyhow!("no PDF"))?)?;
+            let text = pdf.split_once('\n').map(|p| p.1.as_bytes().to_vec());
+            let code = text.is_none() as i32;
+            if let Some(text) = text {
+                self.put(layer, ".rewind-reads-this.txt", &text, true)?;
+            }
+            return Ok(ExecResult {
+                code: Some(code),
+                ..Default::default()
+            });
         }
         if let Some(output) = self.merging(layer, &cmd.command)? {
             return Ok(ExecResult {
@@ -229,6 +262,10 @@ impl Files for FakeFiles {
     }
 
     async fn write(&self, layer: LayerId, path: &str, data: &[u8]) -> anyhow::Result<()> {
+        if let Some(left) = &mut *self.writes.lock().unwrap() {
+            ensure!(*left > 0, "the disk is full");
+            *left -= 1;
+        }
         self.put(layer, path, data, false)
     }
 
@@ -328,6 +365,16 @@ pub enum Act {
     Fail(&'static str),
     /// Streams the first text, then fails with the second.
     Break(&'static str, &'static str),
+    /// Streams it, then the connection is gone.
+    Cut(&'static str),
+    /// Says this many letters, no two pieces alike.
+    Flood(usize),
+    /// Waits for the server until hurried, then says this.
+    Wait(&'static str),
+    /// Says this over and over until it is stopped.
+    Chant(&'static str),
+    /// Says it, and this is how many tokens the request had.
+    Used(&'static str, u64),
     /// Streams a word, then waits for ever and ignores being cancelled.
     Hang,
 }
@@ -337,6 +384,7 @@ type Script = Box<dyn Fn(&Request) -> Act + Send + Sync>;
 pub struct FakeModel {
     script: Script,
     pub seen: Mutex<Vec<(String, Vec<Message>)>>,
+    hurried: tokio::sync::Notify,
 }
 
 impl FakeModel {
@@ -344,6 +392,7 @@ impl FakeModel {
         Arc::new(Self {
             script: Box::new(script),
             seen: Mutex::default(),
+            hurried: Default::default(),
         })
     }
 }
@@ -354,11 +403,15 @@ impl Provider for FakeModel {
         "fake".into()
     }
 
+    fn hurry(&self) {
+        self.hurried.notify_waiters();
+    }
+
     async fn reply(
         &self,
         req: Request,
         out: mpsc::Sender<Delta>,
-        _cancel: CancellationToken,
+        cancel: CancellationToken,
     ) -> anyhow::Result<Reply> {
         let act = (self.script)(&req);
         self.seen.lock().unwrap().push((req.system, req.messages));
@@ -399,10 +452,52 @@ impl Provider for FakeModel {
                 };
                 reply.calls = calls.into_iter().map(call).collect();
             }
+            Act::Wait(text) => {
+                let hurried = self.hurried.notified();
+                let reason = "too many requests".into();
+                out.send(Delta::Wait {
+                    seconds: 3600,
+                    reason,
+                })
+                .await?;
+                hurried.await;
+                out.send(Delta::Text(text.into())).await?;
+                reply.text = text.into();
+            }
+            Act::Chant(text) => {
+                while !cancel.is_cancelled() {
+                    out.send(Delta::Text(text.into())).await?;
+                }
+                bail!("cancelled")
+            }
+            Act::Used(text, input) => {
+                out.send(Delta::Text(text.into())).await?;
+                reply.text = text.into();
+                reply.usage.input = input;
+            }
             Act::Fail(text) => bail!(text),
             Act::Break(text, why) => {
                 out.send(Delta::Text(text.into())).await?;
                 bail!(why)
+            }
+            Act::Cut(text) => {
+                out.send(Delta::Text(text.into())).await?;
+                let (reason, received) = ("the connection closed".into(), text.into());
+                bail!(rw_llm::Interrupted {
+                    reason,
+                    received,
+                    temporary: true
+                })
+            }
+            Act::Flood(size) => {
+                let mut said = 0;
+                for n in 0.. {
+                    let text: String = (n..n + 1500).map(|n| format!("{n} ")).collect();
+                    said += text.len();
+                    if said > size || out.send(Delta::Text(text)).await.is_err() {
+                        break;
+                    }
+                }
             }
             Act::Hang => {
                 out.send(Delta::Text("hm".into())).await?;
@@ -451,7 +546,11 @@ pub struct Ui {
 }
 
 impl Ui {
-    pub async fn start(files: &Arc<FakeFiles>, model: &Arc<FakeModel>, opts: Options) -> Self {
+    pub async fn start<F: Files + 'static>(
+        files: &Arc<F>,
+        model: &Arc<FakeModel>,
+        opts: Options,
+    ) -> Self {
         let (tx, rx) = rw_engine::start(files.clone(), model.clone(), opts).unwrap();
         let mut ui = Self {
             tx,

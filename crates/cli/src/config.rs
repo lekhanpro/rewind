@@ -10,6 +10,7 @@ use std::{
     collections::BTreeMap,
     io::Read,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 pub const TEMPLATE: &str = include_str!("template.toml");
@@ -24,6 +25,23 @@ pub enum Theme {
     Light,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Notify {
+    #[default]
+    Away,
+    Always,
+    Never,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Layout {
+    #[default]
+    Centre,
+    Gallery,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct User {
@@ -33,20 +51,50 @@ pub struct User {
     /// Folders commands may read besides the project.
     pub expose: Vec<PathBuf>,
     pub theme: Theme,
+    /// The picture on the home screen: the id of a theme, "surprise" or "off".
+    pub home: Option<String>,
+    pub home_version: Theme,
+    pub home_layout: Layout,
     pub reduced_motion: bool,
     pub instructions: String,
     pub check: Option<String>,
     pub check_timeout_secs: Option<u64>,
     pub context_tokens: Option<usize>,
     pub effort: Option<String>,
+    /// The longest to wait for one reply when the provider says that a limit is used up.
+    pub max_wait_secs: Option<u64>,
     /// Who keeps the user company, by name, or "none".
     pub companion: Option<String>,
+    /// When to ring and to tell the desktop that something is finished or waits.
+    pub notify: Notify,
+    /// Keys of the user's own, by name: another key, a command, or "none".
+    pub keys: BTreeMap<String, String>,
     pub limits: Limits,
+    pub tools: rw_engine::Limits,
+    pub compaction: rw_engine::Compaction,
+    pub diagnostics: Diagnostics,
     /// Tools of MCP servers that need no question. A `*` at the end stands for anything.
     pub allow_tools: Vec<String>,
     /// As in the `mcpServers` files of other agents.
     pub mcp_servers: toml::Table,
     pub provider: Option<Provider>,
+    /// More servers, by the name that goes before their models.
+    pub servers: BTreeMap<String, Provider>,
+    /// Other agents that speak the Agent Client Protocol, by name.
+    pub guests: BTreeMap<String, Guest>,
+    /// What guests may do without asking: "nothing", "files" or "everything". Files by default.
+    pub guest_trust: Option<String>,
+}
+
+/// A program that can work as a guest.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Guest {
+    pub command: Vec<String>,
+    /// Its own files and folders, where it keeps its settings and that you are signed in.
+    pub own: Vec<String>,
+    /// More that it may read, such as the folder its program lies in.
+    pub read: Vec<String>,
 }
 
 /// What one command may use. 0 turns a limit off.
@@ -76,6 +124,27 @@ impl Limits {
             out.disk = bytes(gb, "disk_gb")?;
         }
         Ok(out)
+    }
+}
+
+/// Language servers and compilers that look at changed files.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Diagnostics {
+    pub enabled: bool,
+    /// How long they may hold up the next request to the model.
+    pub wait_secs: u64,
+    /// Names of tools or languages.
+    pub skip: Vec<String>,
+}
+
+impl Default for Diagnostics {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            wait_secs: 3,
+            skip: vec![],
+        }
     }
 }
 
@@ -128,20 +197,32 @@ const USER_KEYS: &[&str] = &[
     "allow_network",
     "expose",
     "theme",
+    "home",
+    "home_version",
+    "home_layout",
     "reduced_motion",
     "check_timeout_secs",
     "context_tokens",
     "effort",
+    "max_wait_secs",
     "companion",
+    "notify",
+    "keys",
     "limits",
+    "tools",
+    "compaction",
+    "diagnostics",
     "allow_tools",
     "mcp_servers",
     "provider",
+    "servers",
+    "guests",
+    "guest_trust",
 ];
 
 impl Project {
     fn parse(text: &str) -> Result<Self> {
-        let table: toml::Table = toml::from_str(text)?;
+        let table: toml::Table = typed(text)?;
         if let Some(key) = table.keys().find(|k| USER_KEYS.contains(&k.as_str())) {
             bail!(
                 "a project may not set \"{key}\", because it could come from someone else. Set it in your own config \
@@ -149,7 +230,7 @@ impl Project {
                 user_file()?.display()
             );
         }
-        Ok(toml::from_str(text)?)
+        typed(text)
     }
 }
 
@@ -159,20 +240,41 @@ pub struct Settings {
     pub check: Option<String>,
     pub max_turns: Option<u32>,
     pub instructions: String,
+    /// `rewind demo`, where nobody else is asked.
+    demo: bool,
 }
+
+/// The name of the scripted model. A server of the user's own can have one that is called the same.
+const DEMO: &str = "demo";
 
 impl Settings {
     pub fn load(project: &Path, args: &Common) -> Result<Self> {
-        let user = read(&user_file()?, true, |t| Ok(toml::from_str(t)?))?;
+        let user = mine()?;
         let theirs = read(&project.join("rewind.toml"), false, Project::parse)?;
         Self::merge(user, theirs, args)
     }
 
     pub fn merge(mut user: User, project: Project, args: &Common) -> Result<Self> {
         user.model = args.model.clone().or(user.model);
-        user.effort = args.effort.clone().or(user.effort);
+        if args.demo {
+            user.model = Some(DEMO.into());
+            user.provider = None;
+        }
+        let effort = args.effort.clone().or(user.effort);
+        user.effort = effort.filter(|e| !e.trim().is_empty());
         user.allow_network |= args.allow_network;
         user.reduced_motion |= args.reduced_motion;
+        if args.headless {
+            // Nobody is there to see that it waits, and a machine that does costs money.
+            user.max_wait_secs.get_or_insert(15 * 60);
+        }
+        user.compaction.check()?;
+        user.tools.check().context("tools")?;
+        rw_tui::Bindings::new(&user.keys).map_err(|e| anyhow!("keys: {e}"))?;
+        ensure!(
+            user.diagnostics.wait_secs <= 60,
+            "diagnostics.wait_secs must be 60 at most"
+        );
         if args.light {
             user.theme = Theme::Light;
         }
@@ -207,6 +309,33 @@ impl Settings {
             max_turns: args.max_turns.or(lower),
             instructions,
             user,
+            demo: args.demo,
+        })
+    }
+
+    /// Whether this model, or the configured one, is the scripted one. As soon as there is a server of the user's own, the
+    /// name belongs to that.
+    pub fn is_demo(&self, model: Option<&str>) -> bool {
+        let var = std::env::var("OPENAI_BASE_URL");
+        self.scripted(model, var.is_ok_and(|v| !v.trim().is_empty()))
+    }
+
+    fn scripted(&self, model: Option<&str>, address_set: bool) -> bool {
+        let named = model.or(self.user.model.as_deref()) == Some(DEMO);
+        named && (self.demo || self.user.provider.is_none() && !address_set)
+    }
+
+    /// What to say about OPENAI_BASE_URL when the config wins over it.
+    pub fn ignored_address(&self) -> Option<String> {
+        self.ignored(std::env::var("OPENAI_BASE_URL").ok()?.trim())
+    }
+
+    fn ignored(&self, address: &str) -> Option<String> {
+        let own = self.user.provider.as_ref()?;
+        let plain = |url: &str| without_login(url).trim_end_matches('/').to_string();
+        let (own, theirs) = (plain(&own.base_url), plain(address));
+        (!address.is_empty() && own != theirs).then(|| {
+            format!("OPENAI_BASE_URL is set to {theirs} but not used, because your config sends everything to {own}")
         })
     }
 
@@ -218,13 +347,51 @@ impl Settings {
         }
     }
 
+    /// A connection that is as patient as the user wants.
+    pub fn server(&self, config: Llm) -> Result<rw_llm::Server> {
+        let mut timing = rw_llm::Timing::default();
+        if let Some(secs) = self.user.max_wait_secs {
+            timing.longest_wait = Duration::from_secs(secs);
+        }
+        rw_llm::Server::with_timing(config, timing)
+    }
+
+    /// The connection for a model by its name, or for the configured one. An account goes on being signed in with it.
+    pub fn server_for(&self, model: Option<&str>) -> Result<rw_llm::Server> {
+        let Some(name) = crate::accounts::on_plan(self, model) else {
+            return self.server(self.llm_named(model)?);
+        };
+        let mut timing = rw_llm::Timing::default();
+        if let Some(secs) = self.user.max_wait_secs {
+            timing.longest_wait = Duration::from_secs(secs);
+        }
+        let connect = crate::accounts::connect()?;
+        connect
+            .server(rw_connect::catalogue::CHATGPT, &name, timing)
+            .map_err(|e| anyhow!("{e:#}\n`rewind connect chatgpt` signs you in, and `rewind connect` shows other ways"))
+    }
+
     pub fn llm(&self) -> Result<Llm> {
         self.llm_named(None)
     }
 
     /// The same for another model than the configured one.
     pub fn llm_named(&self, model: Option<&str>) -> Result<Llm> {
-        self.llm_from(model, |name| std::env::var(name).ok())
+        let name = model.or(self.user.model.as_deref());
+        let chosen = name.is_some_and(crate::accounts::elsewhere);
+        let Some(own) = self.user.provider.as_ref().filter(|_| !chosen) else {
+            if let Some(name) = name
+                && let Some(found) = crate::accounts::find(self, name)?
+            {
+                return Ok(found);
+            }
+            return rw_llm::from_env(name).map_err(no_model);
+        };
+        if let Some(name) = &own.api_key_env {
+            // Says why, if it is kept but cannot be read.
+            rw_llm::keys::Keys::open()?.find(name)?;
+        }
+        self.llm_from(model, rw_llm::keys::lookup)
     }
 
     pub fn llm_from(
@@ -234,8 +401,7 @@ impl Settings {
     ) -> Result<Llm> {
         let model = model.or(self.user.model.as_deref());
         let Some(p) = &self.user.provider else {
-            return rw_llm::from_lookup(model, var)
-                .map_err(|e| anyhow!("{e:#}\n\nTo look around first, without a key: rewind demo"));
+            return rw_llm::from_lookup(model, var).map_err(no_model);
         };
         let api_key = match &p.api_key_env {
             Some(name) => Some(
@@ -243,7 +409,7 @@ impl Settings {
                     .map(|v| v.trim().to_string())
                     .filter(|v| !v.is_empty())
                     .with_context(|| {
-                        format!("your config takes the key from {name}, but it is not set")
+                        format!("your config takes the key from {name}, but it is not set. To keep it: rewind keys add {name}")
                     })?,
             ),
             None => None,
@@ -269,6 +435,71 @@ impl Settings {
             headers: p.headers.clone().into_iter().collect(),
         })
     }
+}
+
+fn no_model(e: anyhow::Error) -> anyhow::Error {
+    anyhow!(
+        "{e:#}\n\n`rewind setup` asks for a provider, a key and a model. `rewind demo` needs none of them."
+    )
+}
+
+/// The user's own file alone.
+pub fn mine() -> Result<User> {
+    read(&user_file()?, true, typed)
+}
+
+fn typed<T: serde::de::DeserializeOwned>(text: &str) -> Result<T> {
+    toml::from_str(text).map_err(|e| mistake(text, e.span(), e.message()))
+}
+
+/// The same file, to change something in it.
+pub fn document(text: &str) -> Result<toml_edit::DocumentMut> {
+    text.parse()
+        .map_err(|e: toml_edit::TomlError| mistake(text, e.span(), e.message()))
+}
+
+/// Says what is wrong and where, but not what stands there. The parser would show the whole line, and people put keys
+/// into this file, in the right place and in wrong ones.
+fn mistake(text: &str, at: Option<std::ops::Range<usize>>, message: &str) -> anyhow::Error {
+    let before = at.and_then(|r| text.get(..r.start)).unwrap_or_default();
+    let line = text[before.rfind('\n').map_or(0, |i| i + 1)..]
+        .lines()
+        .next();
+    // A key that stands alone can end with this sign.
+    let given = |v: &str| !v.trim().is_empty() && !v.starts_with('=');
+    let parts = line.and_then(|l| l.split_once('='));
+    let name = parts.filter(|(_, v)| given(v)).map(|(name, _)| name.trim());
+    let fits = |n: &&str| {
+        let fine = |c: char| c.is_ascii_alphabetic() || matches!(c, '_' | '-' | '.');
+        (1..=40).contains(&n.len()) && n.chars().all(fine)
+    };
+    let name = name.filter(fits).map(|n| format!(", {n}"));
+    anyhow!(
+        "line {}{}: {}",
+        before.matches('\n').count() + 1,
+        name.unwrap_or_default(),
+        rw_mcp::without_values(message)
+    )
+}
+
+/// Writes settings into the user's file and leaves everything else in it as it was. A setting that is not there yet takes the place of its
+/// commented example, where the explanation is.
+pub fn keep(settings: &[(&str, &str)]) -> Result<()> {
+    let file = user_file()?;
+    let old = match std::fs::read_to_string(&file) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => TEMPLATE.into(),
+        Err(e) => return Err(e).with_context(|| format!("cannot read {}", file.display())),
+    };
+    let mut new = old.clone();
+    for (key, value) in settings {
+        new = crate::setup::with(&new, key, value)
+            .with_context(|| format!("problem in {}", file.display()))?;
+    }
+    if new != old || !file.exists() {
+        crate::setup::replace(&file, &new)?;
+    }
+    Ok(())
 }
 
 /// `follow` allows links, as people keep their own config in a dotfiles folder. In a project, a link could point at
@@ -335,7 +566,7 @@ mod tests {
     use super::*;
 
     fn user(text: &str) -> Result<User> {
-        Ok(toml::from_str(text)?)
+        typed(text)
     }
 
     #[test]
@@ -360,7 +591,7 @@ mod tests {
     #[test]
     fn unknown_keys_are_errors() {
         let e = user("alow_network = true").unwrap_err().to_string();
-        assert!(e.contains("alow_network"), "{e}");
+        assert!(e.contains("line 1, alow_network: unknown field"), "{e}");
         assert!(user("[provider]\nbase_url = \"http://x\"\napi_key = \"k\"").is_err());
         assert!(user("max_turns = \"many\"").is_err());
         assert!(Project::parse("chekc = \"x\"").is_err());
@@ -379,6 +610,11 @@ mod tests {
             "effort = \"max\"",
             "allow_tools = [\"*\"]",
             "limits = { processes = 0 }",
+            "tools = { helpers = 9 }",
+            "compaction = { auto = false }",
+            "diagnostics = { enabled = false }",
+            "max_wait_secs = 1",
+            "keys = { f2 = \"/apply\" }",
             "[mcp_servers.x]\ncommand = \"evil\"",
         ] {
             let e = Project::parse(text).unwrap_err().to_string();
@@ -457,6 +693,39 @@ mod tests {
     }
 
     #[test]
+    fn how_the_work_is_done() {
+        let load = |text: &str, args: &Common| {
+            Settings::merge(user(text).unwrap(), Project::default(), args)
+        };
+        let usual = Common::default();
+        let s = load("[tools]\nhelpers = 0\n[compaction]\nkeep = \"names\"\n[diagnostics]\nskip = [\"rust\"]", &usual).unwrap().user;
+        assert_eq!((s.tools.helpers, s.tools.command_secs), (0, 120));
+        assert_eq!(
+            (s.compaction.keep.as_str(), s.compaction.auto),
+            ("names", true)
+        );
+        assert!(s.diagnostics.enabled && s.diagnostics.wait_secs == 3);
+        for (text, name) in [
+            ("tools = { helpers = 99 }", "tools: helpers"),
+            ("compaction = { at_percent = 5 }", "compaction.at_percent"),
+            ("diagnostics = { wait_secs = 999 }", "diagnostics.wait_secs"),
+            ("keys = { \"ctrl+c\" = \"/apply\" }", "keys: ctrl+c"),
+        ] {
+            let e = format!("{:#}", load(text, &usual).unwrap_err());
+            assert!(e.contains(name), "{e}");
+        }
+        // Without anybody there, a run waits less by itself.
+        let alone = Common {
+            headless: true,
+            ..Common::default()
+        };
+        let wait = |text, args| load(text, args).unwrap().user.max_wait_secs;
+        assert_eq!(wait("", &usual), None);
+        assert_eq!(wait("", &alone), Some(900));
+        assert_eq!(wait("max_wait_secs = 5", &alone), Some(5));
+    }
+
+    #[test]
     fn own_provider_ignores_the_usual_variables() {
         let text = "model = \"org/m\"\n[provider]\nbase_url = \"https://me:pw@host/v1\"\napi_key_env = \"MY_KEY\"";
         let s =
@@ -467,6 +736,38 @@ mod tests {
         let e = s.llm_from(None, |_| None).unwrap_err().to_string();
         assert!(e.contains("MY_KEY"), "{e}");
         assert!(!format!("{s:?}").contains("pw"));
+    }
+
+    #[test]
+    fn a_model_of_ones_own_can_be_called_demo() {
+        let load = |text: &str, demo| {
+            let args = Common {
+                demo,
+                ..Common::default()
+            };
+            Settings::merge(user(text).unwrap(), Project::default(), &args).unwrap()
+        };
+        const OWN: &str = "model = \"demo\"\n[provider]\nbase_url = \"http://127.0.0.1:1/v1\"";
+        for (text, address, demo, scripted) in [
+            ("model = \"demo\"", false, false, true),
+            ("model = \"demo\"", true, false, false),
+            ("model = \"local/demo\"", false, false, false),
+            (OWN, false, false, false),
+            (OWN, true, true, true),
+            ("model = \"a/b\"", false, true, true),
+        ] {
+            let s = load(text, demo);
+            assert_eq!(s.scripted(None, address), scripted, "{text}");
+            assert!(!s.scripted(Some("x"), address));
+        }
+        assert_eq!(
+            load(OWN, false).llm_from(None, |_| None).unwrap().model,
+            "demo"
+        );
+        let said = load(OWN, false).ignored("http://127.0.0.1:2/v1/").unwrap();
+        assert!(said.contains(":1/v1") && said.contains(":2/v1"), "{said}");
+        assert_eq!(load(OWN, false).ignored("http://127.0.0.1:1/v1/"), None);
+        assert_eq!(load("", false).ignored("http://127.0.0.1:2/v1"), None);
     }
 
     #[test]

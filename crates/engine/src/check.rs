@@ -1,7 +1,7 @@
 //! Checks: a shell command on the files of one step, in a layer that is thrown away. And finding the step that broke
 //! one.
 
-use crate::run::{End, MAX_RESULT, Run};
+use crate::run::{End, Run};
 use crate::text::{cut_middle, last_lines, one_line};
 use crate::tools::Cx;
 use crate::{Engine, lock};
@@ -45,8 +45,10 @@ impl Engine {
         mut live: impl FnMut(String) + Send,
     ) -> anyhow::Result<Checked> {
         let layer = self.open_layer(step).await?;
+        self.share_programs(step, layer);
         let cx = Cx {
             files: &*self.files,
+            limits: &self.opts.limits,
             layer,
             cancel,
         };
@@ -66,7 +68,7 @@ impl Engine {
             end if end.is_empty() => format!("Check failed, {how}."),
             end => format!("Check failed, {how}. {end}"),
         };
-        let output = cut_middle(result.output, MAX_RESULT);
+        let output = cut_middle(result.output, self.opts.limits.result_bytes());
         let output = format!("{}\n[{how}]", output.trim_end());
         Ok(Checked {
             passed,
@@ -82,6 +84,9 @@ impl Engine {
                 None,
                 "The check is empty. Give a command, such as: make test",
             );
+        }
+        if lock(&self.session).tree.get(step).is_none() {
+            return self.error(None, format!("There is no step {step}."));
         }
         let engine = self.clone();
         jobs.spawn(async move {

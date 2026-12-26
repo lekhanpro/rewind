@@ -1,9 +1,12 @@
-//! What the program around the engine can plug in: tools such as those of MCP servers, other models, and repairs.
+//! What the program around the engine can plug in: tools such as those of MCP servers, other models, a look at changed
+//! files, and repairs.
 
 use async_trait::async_trait;
-use rw_core::{CancellationToken, Provider, ToolSpec};
+use rw_core::{CancellationToken, Diagnostic, LayerId, Provider, ToolSpec};
 use serde_json::Value;
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 /// These tools work outside the steps: what they change is neither recorded nor undone. Built-in tools win when
 /// two have the same name, and plan mode leaves all of these out.
@@ -50,6 +53,7 @@ pub struct Approval {
     pub question: String,
 }
 
+#[async_trait]
 pub trait Models: Send + Sync {
     /// Makes a model for new runs. Without a name it is the one the program started with. Nothing is contacted.
     fn connect(
@@ -62,6 +66,55 @@ pub trait Models: Send + Sync {
     fn context_tokens(&self, _model: Option<&str>) -> Option<usize> {
         None
     }
+
+    /// What this model can look at.
+    fn sees(&self, _model: Option<&str>) -> Sees {
+        Sees::default()
+    }
+
+    /// Asks the server about the model, if that is needed to answer `context_tokens` and `sees`. Returns what the user
+    /// should know before starting, such as that a local server gives it too little context.
+    async fn inspect(&self, _model: Option<&str>) -> Vec<String> {
+        vec![]
+    }
+}
+
+/// Which files a model takes as they are. None when nobody knows; then pictures are tried, and PDFs are given as text when
+/// they have any.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Sees {
+    pub pictures: Option<bool>,
+    pub pdfs: Option<bool>,
+}
+
+/// Looks for problems in changed files, as language servers and compilers do.
+#[async_trait]
+pub trait Diagnose: Send + Sync {
+    /// Get ready for changes to `paths`, which the model has just read, and return at once.
+    fn prepare(&self, layer: LayerId, paths: &[PathBuf]);
+
+    /// What is new since the changes to `paths`, in the files as seen from `layer`. Takes no longer than `budget`; what
+    /// is found later comes with the next call.
+    async fn after(&self, layer: LayerId, paths: &[PathBuf], budget: Duration) -> Findings;
+
+    /// Which tools there are and how they are doing, for the user.
+    fn status(&self) -> String;
+
+    async fn shutdown(&self);
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Findings {
+    /// Only what the changes brought, errors first.
+    pub items: Vec<Diagnostic>,
+    /// False when something is still working or could not check.
+    pub complete: bool,
+    /// Who has looked at the files as they are now. Empty when nobody has.
+    pub checked: Vec<String>,
+    /// The items for the model.
+    pub text: String,
+    /// What was not checked and why, for the user. Empty when there is nothing to say.
+    pub note: String,
 }
 
 /// For applies that a crash cut off.
@@ -81,4 +134,4 @@ macro_rules! debug_by_name {
         }
     )*};
 }
-debug_by_name!(ExtraTools Models Repair);
+debug_by_name!(ExtraTools Models Diagnose Repair);

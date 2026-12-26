@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::PathBuf;
 use tokio::sync::mpsc;
+mod commits;
+pub use commits::*;
 pub use tokio_util::sync::CancellationToken;
 
 pub type StepId = u32;
@@ -130,7 +132,7 @@ pub struct Step {
     /// What this step adds to the conversation.
     pub messages: Vec<Message>,
     /// Where the files of this step live. None when it changed none. A user step has one only for
-    /// the user's own shell command.
+    /// the user's own shell command, and for an agent of a workflow that starts with the files of others.
     pub layer: Option<LayerId>,
     pub changes: Vec<Change>,
     pub usage: Usage,
@@ -298,6 +300,25 @@ pub trait Files: Send + Sync {
     async fn apply(&self, layer: LayerId) -> anyhow::Result<String>;
     /// Put back what the last apply overwrote. Refuses if those files changed again since.
     async fn unapply(&self, id: &str) -> anyhow::Result<()>;
+    /// The commits, branches and tags that the agent made on the way to `layer` and the user's repository lacks.
+    async fn plan_commits(&self, _layer: LayerId) -> anyhow::Result<CommitPlan> {
+        Ok(CommitPlan::default())
+    }
+    /// Like `apply`, and brings what `take` names. When that is not possible any more the files are copied all the same
+    /// and `Brought` says so.
+    async fn apply_with(&self, layer: LayerId, take: &Take) -> anyhow::Result<(String, Brought)> {
+        let id = self.apply(layer).await?;
+        let mut brought = Brought::default();
+        if !take.is_empty() {
+            let note = "Commits cannot be brought here, only files.";
+            brought.notes.push(note.into());
+        }
+        Ok((id, brought))
+    }
+    /// Like `unapply`. Says what became of commits that came with it, if there were any.
+    async fn unapply_all(&self, id: &str) -> anyhow::Result<Option<String>> {
+        self.unapply(id).await.map(|()| None)
+    }
 }
 
 // ---------------------------------------------------------------- engine <-> interface
@@ -474,6 +495,136 @@ pub enum Event {
         run: Option<RunId>,
         text: String,
     },
+    /// Who works on this run, when it is not the model of the session. Follows its `RunStarted`.
+    RunBy {
+        run: RunId,
+        who: String,
+        /// The model as in `SetModel`, for its price. None for the one the session started with and for guests, whose
+        /// bill is not known here.
+        #[serde(default)]
+        name: Option<String>,
+        /// Another program does the work.
+        #[serde(default)]
+        guest: bool,
+    },
+    /// The question `id` can also be answered with `AnswerAlways`, which means this. Follows its `Ask`.
+    MayAlways {
+        id: u32,
+        about: String,
+    },
+    /// Something needs more than a yes or no. Answered with `Reply`, or with `Answer` to turn it down.
+    Question {
+        id: u32,
+        run: RunId,
+        question: String,
+        detail: String,
+        choices: Vec<Choice>,
+        /// More than one of them can be chosen.
+        several: bool,
+        /// Something else can be typed as well.
+        typed: bool,
+    },
+    /// Nobody waits for the answer to this `Ask` or `Question` any more. Also sent when it was answered.
+    Answered {
+        id: u32,
+    },
+    /// Which other agents are installed. Sent when asked for, and when one of them changes.
+    Guests {
+        list: Vec<GuestInfo>,
+    },
+    /// A workflow begins, or goes on when `again`. What it brings becomes a step of `run`. `flow` stays the same when it
+    /// goes on in the same session.
+    WorkflowStarted {
+        flow: u32,
+        /// Its name on disk, for `ResumeWorkflow`.
+        id: String,
+        run: RunId,
+        name: String,
+        about: String,
+        /// Those known before it starts.
+        phases: Vec<WorkflowPhase>,
+        again: bool,
+    },
+    /// The agents that come now belong to this phase, unless they name another.
+    WorkflowPhase {
+        flow: u32,
+        title: String,
+    },
+    /// A line of the script for the user.
+    WorkflowLog {
+        flow: u32,
+        text: String,
+    },
+    /// The script asked for an agent. It may have to wait for a place. `agent` counts from 1 in each workflow.
+    WorkflowAgent {
+        flow: u32,
+        agent: u32,
+        label: String,
+        phase: Option<String>,
+        /// Its model or program. Empty for the model of the session.
+        who: String,
+        prompt: String,
+    },
+    /// From now on the events of `run` are about this agent. Comes before its `Delegated` and `RunStarted`, and once more
+    /// with another run each time the agent is tried again.
+    WorkflowAgentRun {
+        flow: u32,
+        agent: u32,
+        run: RunId,
+    },
+    WorkflowAgentEnded {
+        flow: u32,
+        agent: u32,
+        /// Done, Failed or Cancelled.
+        state: RunState,
+        /// The answer is from an earlier round and cost nothing now.
+        reused: bool,
+        usage: Usage,
+        files: u32,
+        /// The answer, or why there is none.
+        text: String,
+    },
+    /// Two agents changed the same file at the same time. The version of `kept` stays.
+    WorkflowConflict {
+        flow: u32,
+        conflict: FileConflict,
+    },
+    WorkflowPaused {
+        flow: u32,
+        paused: bool,
+    },
+    /// It was put back as `RewindWorkflow` asked, and rests until `ResumeWorkflow`. Comes after its `WorkflowEnded`.
+    WorkflowRewound {
+        flow: u32,
+    },
+    /// All its agents are done and their changes are joined.
+    WorkflowEnded {
+        flow: u32,
+        /// Done, Failed or Cancelled.
+        state: RunState,
+        /// Why it failed, or what became of it, in one line.
+        note: String,
+        /// The step that holds the joined files. None when there is none, or when the run that started it is still at
+        /// work and saves them with its own step.
+        step: Option<StepId>,
+        changes: Vec<Change>,
+        conflicts: Vec<FileConflict>,
+    },
+    /// Commits, branches or tags of the agent that the user's repository lacks. Comes just before the `ApplyPlanned` of
+    /// the same step, and only when there are any.
+    CommitsPlanned {
+        step: StepId,
+        plan: CommitPlan,
+    },
+    /// What `ApplyWith` did in the repository. Comes just before its `Applied`.
+    CommitsBrought {
+        step: StepId,
+        brought: Brought,
+    },
+    /// All programs that keep running, complete each time. Sent when one starts, ends or is opened, and after `ListJobs`.
+    Jobs {
+        list: Vec<JobInfo>,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -561,6 +712,79 @@ pub enum Command {
     Restore {
         id: String,
     },
+    /// Yes to an `Ask`, and do not ask again. The same as yes where `MayAlways` did not offer it.
+    AnswerAlways {
+        id: u32,
+    },
+    /// To a `Question`: labels of its choices, or what was typed.
+    Reply {
+        id: u32,
+        said: Vec<String>,
+    },
+    /// A race in which each lane names who runs it: a model as in `SetModel`, a guest such as `guest:claude`, or None for
+    /// the model of the session.
+    RaceWith {
+        at: StepId,
+        text: String,
+        lanes: Vec<Option<String>>,
+        check: Option<String>,
+    },
+    /// Answered with `Guests`. To work with one: `SetModel` with `guest:<id>` as the model.
+    ListGuests,
+    /// The user no longer agrees that this guest is started.
+    ForgetGuest {
+        id: String,
+    },
+    /// Shows what it would do and asks before it starts. `args` is what its script sees.
+    StartWorkflow {
+        at: StepId,
+        name: String,
+        args: Option<Value>,
+        /// Output tokens for all its agents together.
+        budget: Option<u64>,
+    },
+    /// Go on with one that was stopped, failed or cut off. Agents that are done are not asked again.
+    ResumeWorkflow {
+        at: StepId,
+        id: String,
+    },
+    /// Agents at work finish what they do, others do not start. With `paused: false` it goes on.
+    PauseWorkflow {
+        flow: u32,
+        paused: bool,
+    },
+    StopWorkflow {
+        flow: u32,
+    },
+    /// Stops it, and forgets what its agents did, except for these. Going on asks the others again. Every step stays.
+    RewindWorkflow {
+        flow: u32,
+        keep: Vec<u32>,
+    },
+    /// The script goes on without this agent.
+    StopAgent {
+        flow: u32,
+        agent: u32,
+    },
+    /// Starts an agent that is at work from the beginning.
+    RetryAgent {
+        flow: u32,
+        agent: u32,
+    },
+    /// `Apply`, together with commits, branches and tags that the user has seen and agreed to.
+    ApplyWith {
+        step: StepId,
+        take: Take,
+    },
+    /// Answered with `Jobs`.
+    ListJobs,
+    StopJob {
+        id: u32,
+    },
+    /// Let the browser on this machine reach its ports. Answered with a `Notice` that says where, and with `Jobs`.
+    OpenJob {
+        id: u32,
+    },
     Quit,
 }
 
@@ -583,6 +807,70 @@ pub struct Diagnostic {
     pub message: String,
     /// Such as "rustc" or "pyright".
     pub source: String,
+}
+
+/// A program that keeps running while work goes on, such as a development server.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobInfo {
+    pub id: u32,
+    /// The run that has it, or the last one that had.
+    pub run: RunId,
+    pub name: String,
+    pub command: String,
+    /// Where it listens. Only commands of the same run reach that.
+    pub ports: Vec<u16>,
+    /// Addresses for the browser on this machine. Empty until the user agrees.
+    pub open: Vec<String>,
+    /// Milliseconds since the epoch.
+    pub since: u64,
+    /// The end of its output, in one line.
+    pub last: String,
+    /// Why it is over.
+    pub ended: Option<String>,
+}
+
+/// One answer to a `Question`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Choice {
+    pub label: String,
+    #[serde(default)]
+    pub about: String,
+}
+
+/// Another agent that is installed and can work here.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuestInfo {
+    /// As in `guest:<id>`.
+    pub id: String,
+    pub name: String,
+    pub path: PathBuf,
+    /// The user agreed that it is started. Otherwise they are asked before the first time.
+    pub agreed: bool,
+    /// What it costs and what its maker may do with what it reads, in one line.
+    pub cost: String,
+    /// The line that signs in to it, in a terminal. Empty when that is not known.
+    pub sign_in: String,
+    /// What to know before it is chosen, such as that it cannot start as things are. Short lines, often none.
+    #[serde(default)]
+    pub heads_up: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkflowPhase {
+    pub title: String,
+    #[serde(default)]
+    pub detail: String,
+}
+
+/// A file that two agents of a workflow changed at the same time.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileConflict {
+    pub path: PathBuf,
+    /// The agent whose version stays.
+    pub kept: String,
+    /// The agent whose version was left out, and the step that has it.
+    pub other: String,
+    pub step: Option<StepId>,
 }
 
 /// Something the user can start by typing a slash.

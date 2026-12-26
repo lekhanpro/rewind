@@ -1,10 +1,12 @@
 """A program running in a pseudo-terminal: keys and mouse in, timed output and a screen out."""
 
+import fcntl
 import json
 import os
 import re
 import select
 import signal
+import struct
 import sys
 import tempfile
 import termios
@@ -53,7 +55,7 @@ def key_bytes(name, kitty=0):
 
 
 class Session:
-    def __init__(self, command, size=(160, 45), env=None, cwd=None, fg="d8d8d8", bg="101010"):
+    def __init__(self, command, size=(160, 45), env=None, cwd=None, fg="d8d8d8", bg="101010", cell=(12, 24), graphics=""):
         self.home = tempfile.TemporaryDirectory(prefix="rwpty-", ignore_cleanup_errors=True)
         root = Path(self.home.name)
         for d in ("work", "data", "config", "state", "cache", "tmp"):
@@ -65,13 +67,16 @@ class Session:
             "XDG_STATE_HOME": f"{root}/state", "XDG_CACHE_HOME": f"{root}/cache", "TMPDIR": f"{root}/tmp",
         }
         full |= env or {}
-        self.term = Emulator(*size, fg=fg, bg=bg)
+        self.term = Emulator(*size, fg=fg, bg=bg, cell=cell, graphics=graphics)
+        # The first use of the parser is slow, and the program should not have to wait for it.
+        Emulator(9, 9).feed(b"\x1b[1;2H\x1b[0;1;38;2;1;2;3mwarm\x1b[0m\x1b]11;?\x1b\\\x1b[?2026h\x1b[c\x1b[2J")
         self.log = [(0.0, "size", size)]  # everything that happened, for recordings
         self.inbox, self.lock = [], threading.Condition()
         self.closed, self.ended = False, 0.0
         self.start = time.perf_counter()
         self.proc = ptyprocess.PtyProcess.spawn(command, cwd=cwd or f"{root}/work", env=full, dimensions=size[::-1])
         self.pid = self.proc.pid
+        self.tell_size(*size)
         self.before = termios.tcgetattr(self.proc.fd)
         threading.Thread(target=self.read, daemon=True).start()
 
@@ -145,7 +150,12 @@ class Session:
         self.drain()
         self.log.append((self.now(), "size", (cols, rows)))
         self.term.resize(cols, rows)
-        self.proc.setwinsize(rows, cols)
+        self.tell_size(cols, rows)
+
+    def tell_size(self, cols, rows):
+        """In characters and in pixels, as terminals do."""
+        w, h = self.term.cell
+        fcntl.ioctl(self.proc.fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, cols * w, rows * h))
 
     def find(self, pattern):
         """Where a text is on the screen: (x, y, length)."""
@@ -191,6 +201,7 @@ class Session:
                 out.append("raw mode")
         except termios.error:
             out.append("unknown terminal settings")
+        out += sorted(f"shared memory {p.name}" for p in Path("/dev/shm").glob(f"rw-*{self.pid}*"))
         return out
 
     def usage(self):

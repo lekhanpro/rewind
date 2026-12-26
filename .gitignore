@@ -1,3 +1,6 @@
 target/
 *.cast
 __pycache__/
+.claude/
+# Early sketches of the home screen with their videos. Kept on disk only.
+docs/design/home/

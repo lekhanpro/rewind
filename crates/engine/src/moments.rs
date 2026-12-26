@@ -141,7 +141,8 @@ impl Engine {
 
     /// When hooks should hear that nothing goes on any more. None when none wants to.
     pub fn idle_from_now(&self) -> Option<Instant> {
-        let free = lock(&self.runs).is_empty() && self.listens("idle_prompt");
+        let free = lock(&self.open).is_empty() && lock(&self.looping).is_none();
+        let free = free && self.listens("idle_prompt");
         free.then(|| Instant::now() + self.opts.idle_after)
     }
 

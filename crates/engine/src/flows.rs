@@ -418,6 +418,7 @@ impl Engine {
         }
         let id = self.next_run.fetch_add(1, Ordering::Relaxed);
         let mut run = self.launch(id, at, None, 0, &self.stop);
+        lock(&self.open).insert(id);
         jobs.spawn(async move {
             let end = AssertUnwindSafe(run.play(wish)).catch_unwind().await;
             let end = end.unwrap_or_else(|_| Err(anyhow!("internal error: the run crashed")));

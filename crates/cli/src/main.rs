@@ -464,6 +464,8 @@ impl Job {
         }));
         opts.places = self.places.clone();
         opts.interactive = interactive;
+        // An editor only shows what belongs to a prompt.
+        opts.by_itself = interactive && editor.is_none();
         opts.check_timeout_secs = s.user.check_timeout_secs.unwrap_or(opts.check_timeout_secs);
         opts.compaction = s.user.compaction.clone();
         opts.limits = s.user.tools.clone();

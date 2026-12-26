@@ -34,6 +34,7 @@ impl Engine {
         }
         let id = self.next_run.fetch_add(1, Ordering::Relaxed);
         let mut run = self.launch(id, at, None, 0, &self.stop);
+        lock(&self.open).insert(id);
         if matches!(work, Work::Shell(_)) {
             run.programs = self.take_programs(at, id);
         }

@@ -76,6 +76,16 @@ A command is one markdown file. `commands/fix.md` is `/fix`, and `commands/db/re
 
 You are asked first, see [Trust](#trust). Without a yes, and in a script where nobody has agreed before, the text asks the model to run the lines itself. That also happens with the skills that a subagent starts with.
 
+## Repeating a prompt
+
+`/loop 10m check the build` sends a prompt now and then every 10 minutes, for as long as the session is open. The time is a number with `s`, `m`, `h` or `d`, such as `90s` or `1h30m`, up to a week. The prompt can also be a skill, a command from a file, or `/plan`.
+
+- **When.** The time counts from the start of a round. A round that takes longer leaves a whole interval before the next. While anything of yours is at work, also what you have queued, the next round waits until that is done.
+- **Where.** Each round goes on from where the last work ended. If you went back in between and asked something there, that is the place.
+- **The end.** After 24 rounds, or as many as you say: `/loop 50 10m check the build`, up to 1,000. Before that with `/loop off`, with esc while nothing runs, when you stop a round, and after three rounds in a row that broke off.
+
+`/loop` alone shows what is on. There can be one at a time, and a session that you open again has none. Questions of the agent wait for you as always, so a round that asks holds up the next. There is no `/loop` in editors, since they only show what belongs to a prompt.
+
 ## Instructions
 
 In each folder Rewind reads `AGENTS.override.md` or else `AGENTS.md`, then `CLAUDE.md` or else `.claude/CLAUDE.md`, then `AGENTS.local.md` and `CLAUDE.local.md`. A file that says the same as another, or is a link to it, counts once.

@@ -8,13 +8,19 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use tokio::task::JoinSet;
 
+const LOOP: &str = "loop";
 /// Name, arguments and explanation of what is built in.
-const BUILT_IN: [(&str, &str, &str); 17] = [
+const BUILT_IN: [(&str, &str, &str); 18] = [
     ("plan", "<what>", "Get a plan first, without any changes"),
     (
         "goal",
         "[text|check: <command>|off]",
         "Work until this is reached, or until the command succeeds",
+    ),
+    (
+        LOOP,
+        "[<interval> <prompt>|off]",
+        "Send a prompt again and again, such as: 10m check the build",
     ),
     (
         "init",
@@ -71,12 +77,16 @@ const BUILT_IN: [(&str, &str, &str); 17] = [
 
 impl Engine {
     pub fn actions(&self) -> Vec<Action> {
-        let built_in = BUILT_IN.iter().map(|(name, args, about)| Action {
-            name: name.to_string(),
-            about: about.to_string(),
-            args: args.to_string(),
-            source: "built in".into(),
-        });
+        let there = |name: &str| name != LOOP || self.opts.by_itself;
+        let built_in = BUILT_IN
+            .iter()
+            .filter(|b| there(b.0))
+            .map(|(name, args, about)| Action {
+                name: name.to_string(),
+                about: about.to_string(),
+                args: args.to_string(),
+                source: "built in".into(),
+            });
         let own = self.own.iter().flat_map(|o| o.ext().actions());
         let mut all: Vec<_> = built_in.chain(own).collect();
         self.more_actions(&mut all);
@@ -101,6 +111,13 @@ impl Engine {
         let name = name.trim().trim_start_matches('/');
         match name {
             "goal" if self.about_goal(args) => {}
+            LOOP if !self.opts.by_itself => {
+                self.error(
+                    None,
+                    "Nothing can be repeated here, as nobody would see it.",
+                );
+            }
+            LOOP => self.about_loop(at, args),
             "plan" | "init" | "goal" => {
                 let text = format!("/{name} {args}").trim().to_string();
                 self.begin(jobs, at, text.into(), None, VecDeque::new())

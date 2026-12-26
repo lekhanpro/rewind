@@ -446,6 +446,9 @@ impl App {
         if self.stop() {
             return self.say("Stopping", Tone::Plain);
         }
+        if self.looping.is_some() {
+            return self.command("loop", "off");
+        }
         if self.armed.take().is_some() {
             return;
         }
@@ -1398,6 +1401,19 @@ impl App {
             }
             "btw" => self.ask_aside(args),
             "jobs" if args.is_empty() => self.show_jobs(),
+            "loop" if matches!(args, "" | "off") => {
+                self.asked_report = true;
+                let (name, args) = (name.into(), args.into());
+                self.outbox.push(Command::Action { at, name, args });
+            }
+            // It waits by itself for what is at work.
+            "loop" => {
+                if matches!(self.at, At::Step(_)) && self.looping.is_none() {
+                    self.sent = Some((String::new(), None));
+                }
+                let (name, args) = (name.into(), args.into());
+                self.outbox.push(Command::Action { at, name, args });
+            }
             "goal" if matches!(args, "" | "off") => {
                 self.asked_report = true;
                 let (name, args) = (name.into(), args.into());
@@ -1704,6 +1720,16 @@ impl App {
                 self.goal.as_ref().map_or("none, see /goal".into(), |g| {
                     let text = one_line(&g.text);
                     format!("{text}, round {} of {}", g.round, g.rounds)
+                }),
+            ),
+            (
+                "Loop",
+                self.looping.as_ref().map_or(String::new(), |l| {
+                    let when = match l.next {
+                        Some(at) => format!("the next round at {}", crate::draw::talk::time_of(at)),
+                        None => format!("round {} of {}", l.round, l.rounds),
+                    };
+                    format!("{}, {when}", one_line(&l.text))
                 }),
             ),
             ("Theme", self.look.theme.clone()),

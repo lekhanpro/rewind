@@ -463,7 +463,7 @@ fn fold(rows: &mut Vec<Row>, open: bool, t: &Theme) -> Option<usize> {
 }
 
 /// When something was said, on the clock of the user. With the day when that was not today.
-fn time_of(at: u64) -> String {
+pub fn time_of(at: u64) -> String {
     let zone = jiff::tz::TimeZone::system();
     let on =
         |ms: u64| jiff::Timestamp::from_millisecond(ms as i64).map(|t| t.to_zoned(zone.clone()));

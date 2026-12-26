@@ -429,6 +429,8 @@ pub struct App {
     pub(crate) auto_check: Option<String>,
     /// What a run is sent back to work for.
     pub(crate) goal: Option<GoalInfo>,
+    /// What is sent again and again.
+    pub(crate) looping: Option<LoopInfo>,
     pub(crate) extras: Vec<(StepId, Extra)>,
     pub(crate) ready: bool,
     pub(crate) last_check: Option<String>,
@@ -594,6 +596,7 @@ impl App {
             asked_report: false,
             auto_check: None,
             goal: None,
+            looping: None,
             extras: vec![],
             ready: false,
             last_check: opts.check.clone(),
@@ -1717,6 +1720,10 @@ impl App {
             Event::Jobs { list } => self.jobs_came(list),
             Event::Goal { goal } => {
                 self.goal = goal;
+                self.changed();
+            }
+            Event::Loop { info } => {
+                self.looping = info;
                 self.changed();
             }
             Event::Guests { list } => {

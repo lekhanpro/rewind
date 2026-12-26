@@ -301,6 +301,7 @@ impl Run {
             } if note.is_empty() => self.facts(),
             _ => note,
         };
+        let note = self.engine.round_over(self.id, state, note);
         self.close(state, note.clone()).await;
         Lane {
             tip: self.tip,
@@ -421,7 +422,7 @@ impl Run {
         }
         if self.agent.is_none() {
             // Behind what waited, which goes first.
-            let _ = engine.later.send(Later::Over);
+            let _ = engine.later.send(Later::Over { run: self.id });
         }
         let file = lock(&engine.session).handle();
         if let Some(file) = file {

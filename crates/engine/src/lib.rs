@@ -17,6 +17,7 @@ mod flows;
 mod goal;
 mod guests;
 mod kept;
+mod loops;
 mod media;
 mod moments;
 mod notes;
@@ -104,6 +105,8 @@ pub struct Options {
     /// Somebody is there to choose from the list of actions, which is then sent after `Ready` and on change, and to be
     /// asked about hooks, whose answers are kept.
     pub interactive: bool,
+    /// Runs may begin without a prompt, as after `/loop`, and whoever shows them can tell.
+    pub by_itself: bool,
     /// Where instructions, skills, commands, agents, hooks and notes are found. Without it only AGENTS.md is read.
     pub places: Option<Places>,
     /// Puts right what a crash left behind in the project.
@@ -145,6 +148,7 @@ impl Options {
             models: None,
             effort: None,
             interactive: false,
+            by_itself: false,
             places: None,
             repair: None,
             diagnose: None,
@@ -220,6 +224,8 @@ pub fn start(
         own,
         greeting: Default::default(),
         resumed: session.tree.steps.len() > 1,
+        open: Mutex::default(),
+        looping: Mutex::default(),
         last: Mutex::new(session.tree.steps.last().map_or(ROOT, |s| s.id)),
         opts,
         session: Mutex::new(session),
@@ -293,6 +299,10 @@ struct Engine {
     greeting: tokio::sync::Mutex<Option<moments::Greeting>>,
     /// The session is an earlier one.
     resumed: bool,
+    /// The user's own runs that are at work, or whose end the command loop has not heard of.
+    open: Mutex<HashSet<RunId>>,
+    /// There is one at a time.
+    looping: Mutex<Option<loops::Loop>>,
     /// Where the last work of the user's own runs ended.
     last: Mutex<StepId>,
     session: Mutex<Session>,
@@ -433,7 +443,9 @@ enum Later {
         text: String,
     },
     /// A run of the user is over.
-    Over,
+    Over {
+        run: RunId,
+    },
 }
 
 impl Engine {
@@ -500,18 +512,18 @@ impl Engine {
         let mut idle: Option<tokio::time::Instant> = None;
         let mut left = false;
         loop {
-            let quiet = async {
-                match idle {
-                    Some(at) => tokio::time::sleep_until(at).await,
-                    None => std::future::pending().await,
-                }
+            let until = async |at: Option<tokio::time::Instant>| match at {
+                Some(at) => tokio::time::sleep_until(at).await,
+                None => std::future::pending().await,
             };
+            let (quiet, round) = (until(idle), until(self.next_round_at()));
             tokio::select! {
                 _ = self.stop.cancelled() => break,
                 _ = quiet => {
                     idle = None;
                     self.tell_idle();
                 }
+                _ = round => self.begin_round(&mut jobs).await,
                 c = commands.recv() => match c {
                     None => break,
                     Some(Command::Quit) => {
@@ -543,7 +555,11 @@ impl Engine {
                     },
                     Later::Check { step, line } => self.check_step(&mut jobs, step, line),
                     Later::Asked { id, text } => self.tell_question(id, text),
-                    Later::Over => idle = self.idle_from_now(),
+                    Later::Over { run } => {
+                        lock(&self.open).remove(&run);
+                        self.let_user_first();
+                        idle = self.idle_from_now();
+                    }
                 },
                 Some(_) = jobs.join_next() => {}
             }
@@ -786,6 +802,7 @@ impl Engine {
         let stop = &self.stop;
         let runs = (0..lanes).map(|l| {
             let mut run = self.launch(first + l, from, race_id, l, stop);
+            lock(&self.open).insert(run.id);
             run.prompt = hooked.clone();
             run.typed = typed.take();
             run.programs = self.take_programs(from, run.id);

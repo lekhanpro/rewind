@@ -127,6 +127,10 @@ pub fn note(settings: Settings, last: Option<Last>, session: PathBuf, engine: Pi
     tokio::spawn(async move {
         while let Some(command) = asked.recv().await {
             if let Command::SetModel { model, .. } = &command {
+                if let Some(name) = model {
+                    // Whoever chooses it wants it asked, whatever it said before.
+                    crate::relay::wake(name);
+                }
                 let mut list = list.lock().unwrap_or_else(PoisonError::into_inner);
                 list.push(model.clone());
             }

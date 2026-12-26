@@ -80,7 +80,8 @@ uninstall() {
 	rm -f -- "$receipt"
 	say
 	say "Your sessions are still in $data, and settings in ${XDG_CONFIG_HOME:-$HOME/.config}/$name."
-	say "Delete those folders too if you do not want them any more."
+	say "Delete those folders too if you do not want them any more. Keys that you gave to $name are in the key store of your"
+	say "desktop, or in the settings folder where there is none."
 }
 
 main() {

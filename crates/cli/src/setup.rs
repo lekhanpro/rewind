@@ -149,7 +149,7 @@ impl System {
         match self.ids.first().map(String::as_str) {
             Some("ubuntu") => major >= 25,
             _ if old_ubuntu => false,
-            Some("debian") => major >= 12,
+            Some("debian") => major >= 13,
             Some("fedora") => major >= 43,
             // All of them up to 10.
             _ if self.is("rhel") && !self.is("fedora") => false,

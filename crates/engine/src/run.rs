@@ -72,6 +72,8 @@ pub struct Run {
     pub prompt: Option<String>,
     /// To be put into the conversation once it has begun.
     pub typed: Option<Typed>,
+    /// Who answered last, as `SetModel` takes it, when a model hands over to others.
+    answers_by: std::sync::Mutex<Option<String>>,
     /// Rules of `allowed-tools` of the skills used in it.
     pub granted: Vec<String>,
     /// What hooks want in the next summary.
@@ -216,6 +218,7 @@ impl Run {
             sent: 0,
             prompt: None,
             typed: None,
+            answers_by: std::sync::Mutex::default(),
             granted: vec![],
             cover: String::new(),
             keeps_all: false,
@@ -1086,7 +1089,13 @@ impl Run {
         });
     }
 
+    /// Tells who answers, when that is not who it was.
     fn handed(&self, to: String, reason: String) {
+        let before = lock(&self.answers_by).replace(to.clone());
+        // The first word is only news when somebody else than the chosen model speaks.
+        if before.as_ref() == Some(&to) || before.is_none() && reason.is_empty() {
+            return;
+        }
         if !reason.is_empty() {
             self.engine.notice(format!("Going on with {to}"), reason);
         }

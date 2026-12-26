@@ -486,3 +486,68 @@ fn secrets_stay_out_of_requests_unless_the_user_wants_it() {
     let (sent, log) = run("hide_secrets = false\n");
     assert!(sent.contains(password) && !log.contains("Hidden"), "{sent}");
 }
+
+/// Which model each request went to.
+fn models(w: &World) -> Vec<String> {
+    let name = |b: &Value| b["model"].as_str().unwrap_or("").to_string();
+    w.asked().iter().map(name).collect()
+}
+
+#[test]
+fn a_short_wait_beats_somebody_with_a_long_limit() {
+    let faults = vec![
+        Planned(1, Fault::Limit(12)),
+        Planned(2, Fault::Limit(18_000)),
+    ];
+    let w = World::new(vec![Turn::say("hello")], faults);
+    w.config("fallback = \"local/two\"\n");
+    let (o, log) = w.run(&["run", "--model", "local/one", "hi"]);
+    assert!(o.status.success(), "{log}");
+    assert_eq!(models(&w), ["one", "two", "one"], "{log}");
+}
+
+#[test]
+fn a_fallback_that_does_not_suit_is_passed_over() {
+    let faults = vec![
+        Planned(1, Fault::Limit(600)),
+        Planned(2, Fault::Status(413)),
+    ];
+    let w = World::new(vec![Turn::say("hello")], faults);
+    w.config("fallback = \"local/two, local/three\"\n");
+    let (o, log) = w.run(&["run", "--model", "local/one", "hi"]);
+    assert!(o.status.success(), "{log}");
+    assert_eq!(models(&w), ["one", "two", "three"], "{log}");
+    // All of them for good: what the chosen one said is what counts, and nobody is asked for ever.
+    let w = World::new(
+        vec![Turn::say("hello")],
+        (1..9).map(|n| Planned(n, Fault::Status(404))).collect(),
+    );
+    w.config("fallback = \"local/two\"\n");
+    let (o, log) = w.run(&["run", "--model", "local/one", "hi"]);
+    assert!(!o.status.success() && models(&w).len() <= 4, "{log}");
+}
+
+#[test]
+fn the_conversation_goes_to_nobody_who_was_not_named() {
+    let w = World::new(vec![Turn::say("hello")], vec![Planned(1, Fault::Limit(12))]);
+    // There is no key for this company, and its name must not lead to the server that is there.
+    w.config("fallback = \"anthropic/claude-opus-5-6\"\n");
+    let (o, log) = w.run(&["run", "--model", "local/one", "hi"]);
+    assert!(o.status.success(), "{log}");
+    assert_eq!(models(&w), ["one", "one"], "{log}");
+}
+
+#[test]
+fn every_lane_says_who_answers() {
+    let w = World::new(vec![Turn::say("hello")], vec![Planned(1, Fault::Status(404))]);
+    w.config("fallback = \"local/two\"\n");
+    let (o, log) = w.run(&["run", "--model", "local/one", "--race", "3", "--json", "hi"]);
+    assert!(o.status.success(), "{log}");
+    let out = String::from_utf8_lossy(&o.stdout).into_owned();
+    let events = out.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok());
+    let by: Vec<Value> = events
+        .filter(|e| e["event"] == "run_by" && e["name"] == "local/two")
+        .map(|e| e["run"].clone())
+        .collect();
+    assert_eq!(by.len(), 3, "{out}");
+}

@@ -395,7 +395,7 @@ pub struct RunArgs {
     #[arg(long, value_name = "USD", value_parser = usd)]
     pub max_cost: Option<f64>,
     /// The answer has to be JSON that fits the JSON Schema in this file. Only that is printed on standard output.
-    #[arg(long, value_name = "FILE", conflicts_with_all = ["json", "race"])]
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["json", "race", "goal"])]
     pub schema: Option<PathBuf>,
     /// Copy the result into the real folder if the run succeeded.
     #[arg(long)]

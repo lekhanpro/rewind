@@ -73,6 +73,9 @@ impl Models for Catalog {
             ensure!(effort.is_none(), "the demo model has no effort levels");
             return Ok(scripted::demo_at(Pace::Natural));
         }
+        if let Some(name) = model.filter(|m| helper().as_deref() == Some(*m)) {
+            relay::own_company(&self.0, name)?;
+        }
         let server = self.0.server_for(model)?;
         Ok(relay::wrap(&self.0, model, server.provider(None, effort)?))
     }

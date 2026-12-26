@@ -641,6 +641,8 @@ fn prepare_run(common: &Common, args: &RunArgs) -> Result<(Job, run::Job)> {
     }
     let shape = args.schema.as_deref().map(shape).transpose()?;
     if let Some(shape) = &shape {
+        let goal = prompt.trim_start().starts_with("/goal");
+        ensure!(!goal, "--schema does not go with /goal");
         prompt.push_str(&shape.ask());
     }
     whole(&project)?;

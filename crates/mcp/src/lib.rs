@@ -3,7 +3,7 @@
 //! Each server is looked after by a task of its own, and the rest of the program only ever sees the last known
 //! state. A server that is slow, broken or gone can therefore never hold up another one.
 //!
-//! How to connect it to the engine is described in docs/mcp-integration.md.
+//! For users, docs/extending.md says how to add servers.
 
 mod config;
 mod conn;

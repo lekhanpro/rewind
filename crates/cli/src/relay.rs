@@ -14,6 +14,10 @@ use tokio::sync::mpsc;
 
 /// A shorter wait than this is not worth a change of the model.
 const PATIENCE: u64 = 10;
+/// How often one may refuse the same request.
+const TRIES: u8 = 2;
+/// Nobody is asked more often than this after a refusal.
+const SHORTEST: Duration = Duration::from_secs(5);
 /// How long one is left alone that failed without saying for how long.
 const REST: Duration = Duration::from_secs(15 * 60);
 /// The same after something that may be over soon, such as an overloaded server.
@@ -24,7 +28,15 @@ static LIST: Mutex<Vec<String>> = Mutex::new(vec![]);
 /// For those who wait right now.
 static CHANGED: tokio::sync::Notify = tokio::sync::Notify::const_new();
 /// Who needs a rest, and until when.
-static RESTING: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
+static RESTING: Mutex<Option<HashMap<String, Rest>>> = Mutex::new(None);
+
+#[derive(Clone)]
+struct Rest {
+    until: Instant,
+    /// The server said when it goes on. Else this is only a guess, and nobody waits for it.
+    known: bool,
+    why: String,
+}
 
 fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
     of.lock().unwrap_or_else(PoisonError::into_inner)
@@ -46,17 +58,26 @@ pub fn set(names: Vec<String>) {
 }
 
 /// None when it may be asked now.
-fn rests(name: &str) -> Option<Instant> {
-    let until = *lock(&RESTING).as_ref()?.get(name)?;
-    Some(until).filter(|t| *t > Instant::now())
+fn rests(name: &str) -> Option<Rest> {
+    let rest = lock(&RESTING).as_ref()?.get(name)?.clone();
+    Some(rest).filter(|r| r.until > Instant::now())
 }
 
-fn rest(name: &str, time: Duration) {
+fn rest(name: &str, time: Duration, known: bool, why: String) {
     // Limits for a day are looked at again after a while, in case somebody paid.
-    let until = Instant::now() + time.min(Duration::from_secs(3600));
+    let until = Instant::now() + time.clamp(SHORTEST, Duration::from_secs(3600));
+    let rest = Rest { until, known, why };
     lock(&RESTING)
         .get_or_insert_default()
-        .insert(name.into(), until);
+        .insert(name.into(), rest);
+    CHANGED.notify_waiters();
+}
+
+/// It is asked again at once: the user has chosen it, or given a key to its provider.
+pub fn wake(name: &str) {
+    if let Some(all) = &mut *lock(&RESTING) {
+        all.retain(|n, _| n != name && n.split('/').next() != Some(name));
+    }
 }
 
 /// Whether another model may do better, and how long to leave this one alone.
@@ -80,14 +101,14 @@ pub struct Relay {
     model: Arc<dyn Provider>,
     /// Who is being asked now.
     active: Mutex<Arc<dyn Provider>>,
-    /// Who answered last.
-    last: Mutex<String>,
 }
 
 enum End {
     Reply(Result<Reply>),
-    /// Nothing was said yet. Why, and for how long.
-    Leave(String, Duration),
+    /// Nothing was said yet, and it is busy for this long.
+    Busy(String, Duration),
+    /// Nothing was said, and it will not be soon.
+    Refused(anyhow::Error, Duration),
 }
 
 /// `model` as it is where nothing could take its place: for the demo and for a server that gets everything.
@@ -106,7 +127,6 @@ pub fn wrap(
             Arc::new(Relay {
                 settings: settings.clone(),
                 active: Mutex::new(model.clone()),
-                last: Mutex::new(name.clone()),
                 name,
                 model,
             })
@@ -117,15 +137,16 @@ pub fn wrap(
 
 impl Relay {
     fn other(&self, name: &str) -> Result<Arc<dyn Provider>> {
+        own_company(&self.settings, name)?;
         // The effort is in the words of another provider.
         self.settings.server_for(Some(name))?.provider(None, None)
     }
 
-    /// Everybody who may be asked now, best first. Never empty.
-    fn who(&self, tokens: usize) -> Vec<String> {
+    /// Whom to ask now. When all of them rest, the one that is ready first, if that is known.
+    fn next(&self, tokens: usize, failed: &HashMap<String, u8>) -> Option<String> {
         let list = list();
         if list.is_empty() {
-            return vec![self.name.clone()];
+            return (!failed.contains_key(&self.name)).then(|| self.name.clone());
         }
         let known = crate::models::Catalog(self.settings.clone());
         let fits = |n: &String| {
@@ -139,13 +160,13 @@ impl Relay {
                 all.push(name);
             }
         }
-        let awake: Vec<_> = all.iter().filter(|n| rests(n).is_none()).cloned().collect();
-        if !awake.is_empty() {
-            return awake;
+        all.retain(|n| failed.get(n).is_none_or(|n| *n < TRIES));
+        if let Some(awake) = all.iter().find(|n| rests(n).is_none()) {
+            return Some(awake.clone());
         }
-        // All of them rest. The one that is ready first says how long it still takes.
-        let first = all.iter().min_by_key(|n| rests(n));
-        vec![first.unwrap_or(&self.name).clone()]
+        let ready = |n: &String| rests(n).filter(|r| r.known).map(|r| r.until);
+        let soon = all.into_iter().filter_map(|n| Some((ready(&n)?, n)));
+        soon.min_by_key(|(until, _)| *until).map(|(_, n)| n)
     }
 
     async fn ask(
@@ -155,40 +176,44 @@ impl Relay {
         req: Request,
         out: &mpsc::Sender<Delta>,
         cancel: &CancellationToken,
-        tried: &[String],
+        failed: &HashMap<String, u8>,
     ) -> End {
         let tokens = size(&req);
-        // Looked at anew each time, as the user may name somebody while this one waits.
-        let may_leave = || {
-            let who = self.who(tokens);
-            who.iter()
-                .any(|n| n != name && !tried.contains(n) && rests(n).is_none())
+        // Looked at anew each time: the user may name somebody while this one waits, and the rest of another ends.
+        let better = || {
+            self.next(tokens, failed)
+                .is_some_and(|n| n != name && rests(&n).is_none())
         };
         let own = cancel.child_token();
         let (tx, mut rx) = mpsc::channel(64);
         let reply = model.reply(req, tx, own.clone());
         tokio::pin!(reply);
-        let (mut said, mut waited, mut why) = (false, 0, None);
+        // Why it waits, and until when.
+        let mut waits: Option<(String, Instant)> = None;
+        let mut look = tokio::time::interval(Duration::from_secs(1));
+        let (mut said, mut waited) = (false, 0);
+        let left = |until: Instant| until.saturating_duration_since(Instant::now());
         let result = loop {
             tokio::select! {
                 biased;
                 Some(delta) = rx.recv() => {
                     if let Delta::Wait { seconds, reason } = &delta {
                         waited += seconds;
-                        if !said && waited >= PATIENCE && may_leave() {
+                        if !said && waited >= PATIENCE && better() {
                             own.cancel();
-                            return End::Leave(reason.clone(), Duration::from_secs(waited));
+                            return End::Busy(reason.clone(), Duration::from_secs(*seconds));
                         }
-                        why = Some(reason.clone());
+                        waits = Some((reason.clone(), Instant::now() + Duration::from_secs(*seconds)));
                     } else {
-                        (said, why) = (true, None);
+                        (said, waits) = (true, None);
                     }
                     let _ = out.send(delta).await;
                 }
-                () = CHANGED.notified(), if why.is_some() && !said => {
-                    if may_leave() && let Some(why) = why.take() {
+                _ = look.tick(), if waits.is_some() && !said => {
+                    // Not for the last seconds of a wait.
+                    if let Some((why, until)) = waits.take_if(|w| left(w.1).as_secs() >= PATIENCE / 2 && better()) {
                         own.cancel();
-                        return End::Leave(why, Duration::from_secs(waited));
+                        return End::Busy(why, left(until));
                     }
                 }
                 result = &mut reply => break result,
@@ -199,16 +224,39 @@ impl Relay {
             let _ = out.send(delta).await;
         }
         match result {
-            Err(e) if !said && !cancel.is_cancelled() && may_leave() => {
-                let why = format!("{e:#}");
-                match leaves(&why) {
-                    Some(time) => End::Leave(why, time),
+            Err(e) if !said && !cancel.is_cancelled() => {
+                // What the chosen model says about the request itself is for the user. Of another one it only says that it does not
+                // suit.
+                let time = leaves(&format!("{e:#}")).or((name != self.name).then_some(REST));
+                match time {
+                    Some(time) => End::Refused(e, time),
                     None => End::Reply(Err(e)),
                 }
             }
             other => End::Reply(other),
         }
     }
+}
+
+/// An error where a name such as `anthropic/x` would lead to another company, as there is no key for the one that it names. Such names are
+/// for whoever chooses a model and sees where it leads; here the conversation would go there without anybody looking.
+pub fn own_company(settings: &Settings, name: &str) -> Result<()> {
+    if crate::accounts::on_plan(settings, Some(name)).is_some() {
+        return Ok(());
+    }
+    let Some((provider, bare)) = name.split_once('/') else {
+        return Ok(());
+    };
+    let known = rw_connect::catalogue::provider(provider);
+    if let Some(known) = known
+        && settings.llm_named(Some(name))?.model != bare
+    {
+        anyhow::bail!(
+            "there is no key for {0} yet. /connect adds one. If {name} should come from OpenRouter, write openrouter/{name}",
+            known.name
+        );
+    }
+    Ok(())
 }
 
 /// About four bytes for each token.
@@ -238,37 +286,43 @@ impl Provider for Relay {
         cancel: CancellationToken,
     ) -> Result<Reply> {
         purse::check(&self.settings, Some(&self.name))?;
-        let mut tried: Vec<String> = vec![];
-        let mut why = String::new();
+        let tokens = size(&req);
+        let mut failed: HashMap<String, u8> = HashMap::new();
+        // What the chosen model said is what the user has to know in the end.
+        let mut error: Option<anyhow::Error> = None;
+        // A new reply may begin with another one, as the chosen model still rests.
+        let mut why = rests(&self.name).map_or(String::new(), |r| r.why);
         loop {
-            let who = self.who(size(&req));
-            let next = who.iter().find(|n| !tried.contains(n));
-            let name = next.unwrap_or(&self.name).clone();
+            let Some(name) = self.next(tokens, &failed) else {
+                return Err(error.unwrap_or_else(|| {
+                    let why = rests(&self.name).map(|r| r.why).unwrap_or_default();
+                    anyhow::anyhow!("no model can answer now: {why}")
+                }));
+            };
             let model = if name == self.name {
                 self.model.clone()
             } else {
                 match self.other(&name) {
                     Ok(model) => model,
-                    // Its key is gone.
-                    Err(_) => {
-                        rest(&name, REST);
-                        tried.push(name);
+                    Err(e) => {
+                        rest(&name, REST, false, format!("{name}: {e:#}"));
+                        failed.insert(name, TRIES);
                         continue;
                     }
                 }
             };
             *lock(&self.active) = model.clone();
-            let before = std::mem::replace(&mut *lock(&self.last), name.clone());
-            if before != name {
-                let handed = Delta::Handed {
-                    to: name.clone(),
-                    reason: std::mem::take(&mut why),
-                };
-                let _ = out.send(handed).await;
-            }
-            tried.push(name.clone());
+            // Said each time, as many runs share this. Each of them knows what it has told already.
+            let handed = Delta::Handed {
+                reason: match name == self.name {
+                    true => String::new(),
+                    false => std::mem::take(&mut why),
+                },
+                to: name.clone(),
+            };
+            let _ = out.send(handed).await;
             let end = self
-                .ask(&name, &model, req.clone(), &out, &cancel, &tried)
+                .ask(&name, &model, req.clone(), &out, &cancel, &failed)
                 .await;
             match end {
                 End::Reply(reply) => {
@@ -277,9 +331,17 @@ impl Provider for Relay {
                     }
                     return reply;
                 }
-                End::Leave(reason, time) => {
-                    rest(&name, time);
+                End::Busy(reason, time) => {
                     why = format!("{name}: {reason}");
+                    rest(&name, time, true, why.clone());
+                }
+                End::Refused(e, time) => {
+                    why = format!("{name}: {e:#}");
+                    rest(&name, time, false, why.clone());
+                    *failed.entry(name.clone()).or_default() += 1;
+                    if error.is_none() || name == self.name {
+                        error = Some(e);
+                    }
                 }
             }
         }

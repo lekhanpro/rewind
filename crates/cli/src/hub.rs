@@ -266,6 +266,8 @@ impl Hub {
 
     /// Checks a key with the provider's list of models, which costs nothing, and keeps it if it is not refused.
     pub async fn key(&self, id: &str, key: &str, need: Option<&str>) -> Result<Gained> {
+        // What was refused for the old key may work with this one.
+        crate::relay::wake(id);
         let p = provider(id).context("there is no such provider")?;
         let key = key.trim();
         if let Some(problem) = rw_connect::catalogue::key_problem(p, key) {

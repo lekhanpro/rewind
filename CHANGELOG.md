@@ -2,7 +2,9 @@
 
 Notable changes for people who use Rewind. Versions follow [Semantic Versioning](https://semver.org); before 1.0 a new minor version may change settings and commands.
 
-## Unreleased
+## 0.2.0 (2026-12-27)
+
+The first version that was used with real models, and what that taught us.
 
 - The agent can search the web, with a key of your own for Tavily or your own SearXNG. `rewind keys add tavily` or `[search]` in the config sets it up; without it nothing changes.
 - Values that look like secrets in files and output are replaced with placeholders before they go to the provider, and put back in the files and commands of the agent. `hide_secrets = false` turns it off. [What it finds and what not](docs/secrets.md).
@@ -24,6 +26,12 @@ Notable changes for people who use Rewind. Versions follow [Semantic Versioning]
 - Commands can reach single hosts instead of the whole network. You are asked for each by name, for one command or until you quit, and `allow_hosts` in your config names those that need no question. [What it does and what not](docs/network.md).
 - The agent can work programs that ask for input, such as `npm create vite`, in a terminal. Choose one in `/jobs` to type into it yourself, and ctrl+] hands it back.
 - On the pages of `/diff` and `/apply`: `/` searches, `f` folds what is the same, `[` and `]` go from file to file, and `c` writes a comment on the marked line. `s` sends all comments to the agent as one prompt.
+- `/fallback`: another of your models goes on when the chosen one has reached a limit or cannot be reached, in the middle of the work if need be. It is off until you name somebody.
+- `/pets` replaces `/buddy` and `/pet`: a slider with seven companions, each with a trick of its own.
+- `/status`, `/rewind`, `/find` and `/history`, and the names people know from other agents, such as `/clear` and `/resume`.
+- A first start without a model opens the home screen with the ways to get one, instead of questions in plain text.
+- Limits and errors of providers in one plain sentence, with what to do. What went wrong is kept with the session, in `errors.log`.
+- Tables that fit the window, code that breaks after a word, one line for each helper, and a waiting time that is always in view.
 
 ## 0.1.0 (2026-12-26)
 
@@ -34,7 +42,6 @@ The first version.
 - Commits, new branches and tags of the agent can come along when you apply, with a page that lists them, and `/unapply` takes them back.
 - A sandbox for all commands, without network unless you agree.
 - The agent can keep programs running, such as a development server, while it works. They see its changes, each lane of a race has its own, and `/jobs` lists them, opens them in your browser and stops them.
-- `/fallback`: another of your models goes on when the chosen one has reached a limit or cannot be reached, in the middle of the work if need be.
 - Races of several attempts with a check that decides, automatic checks, and bisect.
 - Anthropic, OpenAI, OpenRouter, DeepSeek, Google Gemini, Groq, Ollama, and any server with one of their formats.
 - `/connect`, `/model` and `rewind connect`: sign in with ChatGPT or OpenRouter, add keys for 18 providers, and use models on this machine, with what each costs and does with your content.
@@ -43,7 +50,7 @@ The first version.
 - Workflows: scripts that direct many agents, in the format of Claude Code's, with a plan beforehand and a way to go on after a stop. `review`, `migrate` and `research` come with it.
 - The crew, `alt+c`: every agent at work with its time, tokens and conversation, to steer, stop or start over.
 - Guests: Claude Code, Codex, Antigravity, OpenCode and Qoder can do the work in the sandbox, as their own programs. Not tried with the real programs yet.
-- Seven companions, each with sixteen things it does while the agent works: `/pets` shows each with a trick of its own, to choose from.
+- Seven companions, each with sixteen things it does while the agent works: `/buddy` chooses with a look at each, `/pet` pats it.
 - `/status`, `/rewind`, `/find` and `/history`, and the names people know from other agents, such as `/clear` and `/resume`.
 - Keys of your own, a bell and desktop message that `notify` controls, the time beside each prompt, and ignored files with `@`.
 - `rewind setup`, `rewind keys`, `rewind doctor`, completions for shells and a manual page.

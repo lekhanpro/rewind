@@ -61,6 +61,7 @@
 #helper_model = "anthropic/claude-haiku-5-5"
 
 # Above roughly this many tokens, old command output is shortened before it is sent again.
+# Without this line, three quarters of what the model takes, and 150000 at most
 #context_tokens = 150000
 
 # Tools of MCP servers that may be used without asking. A * at the end stands for anything.
@@ -83,6 +84,7 @@
 # What one command may use, so that a runaway one cannot take the machine down. 0 turns a limit off.
 #[limits]
 #processes = 8192
+# Without this line, three quarters of the memory there is
 #memory_gb = 16
 #disk_gb = 64
 

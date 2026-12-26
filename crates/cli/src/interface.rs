@@ -488,8 +488,8 @@ impl Host for World {
 
     fn set_fallback(&self, list: Vec<String>) -> Result<(), String> {
         for name in &list {
-            self.settings
-                .server_for(Some(name))
+            crate::relay::own_company(&self.settings, name)
+                .and_then(|()| self.settings.server_for(Some(name)))
                 .map_err(|e| format!("{name} cannot be used: {e:#}"))?;
         }
         config::keep(&[("fallback", &list.join(", "))]).map_err(|e| format!("{e:#}"))?;
@@ -506,8 +506,8 @@ impl Host for World {
             if name.starts_with(crate::teams::PREFIX) {
                 return Err("A guest cannot be the model for all helpers".into());
             }
-            self.settings
-                .server_for(Some(name))
+            crate::relay::own_company(&self.settings, name)
+                .and_then(|()| self.settings.server_for(Some(name)))
                 .map_err(|e| format!("{name} cannot be used: {e:#}"))?;
         }
         config::keep(&[("helper_model", name.unwrap_or_default())])

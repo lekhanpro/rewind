@@ -76,10 +76,11 @@ fn regex(text: &str) -> Regex {
     Regex::new(text).expect("a fixed expression")
 }
 
-/// The last word of the name decides: `API_KEY`, but not `API_KEY_FILE` or `max_tokens`.
+/// The last word of the name decides: `API_KEY`, but not `API_KEY_FILE` or `max_tokens`. Those with `key` come first, or
+/// `SECRET_KEY` would be taken for a `SECRET` with something after it.
 static NAME: LazyLock<Regex> = LazyLock::new(|| {
     regex(
-        r"(?i)passwords?|passwd|passphrase|pwd|secret|token|credentials?|(?:api|app|access|secret|private|auth|encryption|signing|master|account|service|client|session|webhook|deploy)[_-]?key",
+        r"(?i)secret[_-]?key[_-]?base|(?:(?:api|app|access|secret|token|private|auth|encryption|signing|master|account|service|client|session|webhook|deploy|role|jwt)[_-]?)+key|[a-z0-9_-]?(?:passwords?|passwd|passphrase)|[_-]pass|(?-i:[a-z0-9]Pass)|pwd|secret|token|credentials?",
     )
 });
 
@@ -88,6 +89,31 @@ static NAME: LazyLock<Regex> = LazyLock::new(|| {
 static VALUE: LazyLock<Regex> = LazyLock::new(|| {
     regex(
         r#"^["']?(\s*(?::=|=>|:|=)\s*|[ \t]+)(?:"([^"\s\\]{16,})"|'([^'\s\\]{16,})'|`([^`\s\\]{16,})`|([A-Za-z0-9+/=_.~!@#%^*-]{16,})(\()?)"#,
+    )
+});
+
+/// The same where a quote stands before the name, as in `- "PASSWORD=..."`. It ends at that quote.
+static IN_QUOTES: LazyLock<[Regex; 2]> = LazyLock::new(|| {
+    ['"', '\''].map(|q| regex(&format!(r#"\A=([^\s{q}]{{6,}}?)\\?(?:[\s{q}]|\z)"#)))
+});
+
+/// What `grep` with lines around a match puts before each: `2-`, or `.env-2-`.
+static GREP: LazyLock<Regex> = LazyLock::new(|| regex(r"\A(?:.*-)?[0-9]+-"));
+
+/// A call, an index or a path to a value, up to the bracket or the end.
+static CODE: LazyLock<Regex> = LazyLock::new(|| {
+    regex(r"\A[&*!]?[A-Za-z_$][\w$]*((?:!?\.|\?\.|::|->)[A-Za-z_$][\w$]*)*(?:([(\[<])|[,;)]*\z)")
+});
+
+/// Where a tool of ours has left something out, as `cut_middle` and `kept` say it.
+static CUT_AFTER: LazyLock<Regex> = LazyLock::new(|| regex(r"\A\n\[\.\.\. [0-9,]+ bytes "));
+static CUT_BEFORE: LazyLock<Regex> =
+    LazyLock::new(|| regex(r"\A\[\.\.\. [0-9,]+ bytes .* \.\.\.\]\z"));
+
+/// What stands in for a value, as a whole: `$NAME`, `${...}`, `<...>`, `{{...}}`, `%NAME%`, `[...]`.
+static TEMPLATE: LazyLock<Regex> = LazyLock::new(|| {
+    regex(
+        r#"\A(?:\$(?:[({'"]|\w+(?:\z|[/:.,;$\["')>-]))|<(?:.*>|[<(])|\{(?:.*\}|\z)|%(?:.*%\z|[({\[<]|[0-9.]*[a-z]\z)|\[(?:.*\]|\z)|\*\w+[,;)]*\z|\((?:.*\)|\z))"#,
     )
 });
 
@@ -122,14 +148,10 @@ pub fn find(text: &str) -> Vec<Found> {
     let mut all = vec![];
     let mut add = |at: Range<usize>, kind, anywhere| {
         let (before, after) = (&text[..at.start], &text[at.end..]);
-        // As tools of ours and `cut_middle` say it.
+        let line = before.strip_suffix('\n').map(|b| b.rsplit('\n').next());
         let cut = after.starts_with(" [line cut]")
-            || after.starts_with("\n[... ")
-                && after
-                    .lines()
-                    .nth(1)
-                    .is_some_and(|l| l.ends_with(" bytes cut ...]"))
-            || before.ends_with(" bytes cut ...]\n");
+            || CUT_AFTER.is_match(after)
+            || line.flatten().is_some_and(|l| CUT_BEFORE.is_match(l));
         all.push(Found {
             at,
             kind,
@@ -162,12 +184,20 @@ pub fn find(text: &str) -> Vec<Found> {
             add(end + value.start..end + value.end, kind_of(name), true);
         }
         let capitals = |b: u8| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_';
-        let own = name.trim_start_matches(['-', '.']);
+        let listed = GREP.find(name).map_or(0, |g| g.end());
+        let own = name[listed..].trim_start_matches(['-', '.']);
         let before = text[..end - own.len()].chars().next_back();
+        let how = match before {
+            Some('"') => &IN_QUOTES[0],
+            Some('\'') => &IN_QUOTES[1],
+            _ => &*VARIABLE,
+        };
         if own.bytes().all(capitals)
-            && before.is_none_or(|c| c.is_whitespace() || ":+-".contains(c))
-            && let Some(c) = VARIABLE.captures(rest)
+            && before.is_none_or(|c| c.is_whitespace() || ":+-\"'".contains(c))
+            && let Some(c) = how.captures(rest)
             && let Some(value) = value_of(&c, 1)
+            && (rest[..value.start].ends_with(['"', '\''])
+                || !is_expression(&rest[value.clone()], rest.starts_with(':')))
             && is_password(own, &rest[value.clone()])
         {
             let odd = is_odd(&rest[value.clone()]);
@@ -225,6 +255,23 @@ fn is_code(value: &str) -> bool {
     let constant = |b: u8| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_';
     first.len() < value.len() && first.bytes().all(name)
         || value.contains('_') && value.bytes().all(constant)
+}
+
+/// The same where a password may stand without quotes: `z.string().min(1),`, `process.env.DB_2` or `Optional[str]`. No line
+/// of YAML ends with a comma, but those of code do.
+fn is_expression(value: &str, yaml: bool) -> bool {
+    let Some(c) = CODE.captures(value) else {
+        return yaml && value.ends_with([',', ';']);
+    };
+    let path = c.get(1).is_some();
+    if c.get(2).is_some() {
+        let end = value.trim_end_matches([',', ';', ':']);
+        return path || end.ends_with(['(', ')', '[', ']', '{', '>']);
+    }
+    let known = ["process", "os", "env", "config", "settings", "self", "this"];
+    let root = value.split(|c: char| !c.is_alphanumeric()).next();
+    path && (yaml || root.is_some_and(|r| known.contains(&r)))
+        || yaml && value.ends_with([',', ';', ')'])
 }
 
 fn value_of(c: &Captures, first: usize) -> Option<Range<usize>> {
@@ -325,20 +372,19 @@ fn made_up(value: &str) -> bool {
     letters.sort_unstable();
     letters.dedup();
     letters.len() < 4
-        || value.starts_with(['$', '<', '{', '%', '[', '*', '('])
+        || TEMPLATE.is_match(value)
         || ["${", "{{", "$(", "#{"].iter().any(|s| value.contains(s))
         || WORDS.contains(&low.as_str())
         || PARTS.iter().any(|p| low.contains(p))
 }
 
-/// Whether it is a mix that stands for nothing else, wherever it turns up.
+/// Whether it is a mix that stands for nothing else, wherever it turns up. Letters and digits alone could be a name in code,
+/// and so could signs that code is made of.
 fn is_odd(value: &str) -> bool {
-    let has = |what: fn(&u8) -> bool| value.as_bytes().iter().any(what) as usize;
-    let kinds = has(u8::is_ascii_lowercase)
-        + has(u8::is_ascii_uppercase)
-        + has(u8::is_ascii_digit)
-        + has(u8::is_ascii_punctuation);
-    random(value) || value.len() >= 8 && kinds >= 3
+    let has = |what: fn(&u8) -> bool| value.as_bytes().iter().any(what);
+    let sign = has(|b| b.is_ascii_punctuation() && !b"_-.,:;/()[]{}<>=".contains(b));
+    random(value)
+        || value.len() >= 8 && has(u8::is_ascii_alphabetic) && has(u8::is_ascii_digit) && sign
 }
 
 /// Whether nobody would think of this value or say it: long, with digits spread among the letters. Names in code can be
@@ -521,6 +567,14 @@ mod tests {
             format!("deploy --token {v} --now"),
             format!("Authorization: Bearer {v}"),
             format!("https://x.y/a?access_token={v}&b=1"),
+            format!("DB_PASS={v}"),
+            format!("smtpPass: '{v}'"),
+            format!("SECRET_KEY={v}"),
+            format!("DJANGO_SECRET_KEY = \"{v}\""),
+            format!("{{\"secretKey\": \"{v}\"}}"),
+            format!("secret_key = '{v}'"),
+            format!("SECRET_KEY_BASE={v}"),
+            format!("SUPABASE_SERVICE_ROLE_KEY={v}"),
         ] {
             assert_eq!(all(&text), [v], "{text}");
         }
@@ -532,6 +586,24 @@ mod tests {
             ("+MAIL_PASSWORD='correct#horse'", "correct#horse"),
             ("postgres://app:hunter2@db.internal/app", "hunter2"),
             ("redis://:q8Wd-ax@cache:6379/0", "q8Wd-ax"),
+            // Names of nodemailer, Rails, Django and Supabase.
+            ("SMTP_PASS=s3cr3t!x", "s3cr3t!x"),
+            ("JWT_KEY=k3yk4rd99", "k3yk4rd99"),
+            ("SECRET_KEY=hunter22x", "hunter22x"),
+            // Signs that could be code, or begin a template.
+            ("A_PASSWORD=ab(c9x", "ab(c9x"),
+            ("A_PASSWORD=hunter.22", "hunter.22"),
+            ("A_PASSWORD=%9fQz7Lm", "%9fQz7Lm"),
+            ("A_PASSWORD='$9f!Qz7L'", "$9f!Qz7L"),
+            ("A_PASSWORD: '*9fQz-7L'", "*9fQz-7L"),
+            // What grep prints around a match, and names in quotes.
+            ("1:DB_HOST=x\n2-DB_PASSWORD=hunter22", "hunter22"),
+            (".env-2-DB_PASSWORD=hunter22", "hunter22"),
+            ("app/.env-12-DB_PASSWORD=hunter22", "hunter22"),
+            ("  - \"POSTGRES_PASSWORD=tr0ub4dor\"", "tr0ub4dor"),
+            ("[\"A=1\", \"DB_PASSWORD=tr0ub4dor\", 'B']", "tr0ub4dor"),
+            ("sh -c 'PGPASSWORD=s3cr3t! psql'", "s3cr3t!"),
+            (r#""env: \"DB_PASSWORD=tr0ub4dor\"""#, "tr0ub4dor"),
         ] {
             assert_eq!(all(text), [want], "{text}");
         }
@@ -573,9 +645,35 @@ mod tests {
             "`-----BEGIN PRIVATE KEY-----` begins a key, and what comes after it is hidden up to the end of the key.",
             "-----BEGIN CERTIFICATE-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj",
             "123e4567-e89b-12d3-a456-426614174000",
+            "DATABASE_URL: z.string().min(1),\nAUTH_SECRET: z.string().min(1),\nSMTP_PASSWORD: z.string().min(1),",
+            "DB_PASSWORD: Joi.string().min(8).required(),",
+            "DB_PASSWORD: z.string({",
+            "DB_PASSWORD: str(),",
+            "API_KEY: process.env.STRIPE_LIVE_2,",
+            "DB_PASSWORD: Optional[str]",
+            "    DB_PASSWORD=os.environ[\"PG_1\"],",
+            "    API_KEY=settings.API_KEY2,",
+            "DB_PASSWORD: dbPass1,",
+            "DB_PASS: Secret<string2>;",
+            "PASSWORD=%s2 PASSWORD=%PG_PASS1% PASSWORD=$PG_PASS1",
+            "PASSWORD=\"$HOME/pw1\"",
+            "PASSWORD='{{ vault.pw1 }}' PASSWORD={vault_pw1}",
+            "\"API_KEY={key_1}\"",
+            "PASS: test_utf8_v2_x86",
+            "BYPASS=2-pass-x264",
+            "SECRET_KEY_FILE=/run/k3ys/1a2b",
         ] {
             assert!(all(text).is_empty(), "{text}: {:?}", all(text));
         }
+    }
+
+    #[test]
+    fn only_what_nobody_would_write_is_hidden_everywhere() {
+        let anywhere = |text: &str| find(text)[0].anywhere;
+        assert!(anywhere("DB_PASSWORD=q7Kx2mVb9RtLw4Zc8N"));
+        assert!(anywhere("DB_PASSWORD=C0rrect#horse9"));
+        assert!(!anywhere("DB_PASSWORD=hunter22"));
+        assert!(!anywhere("API_TOKEN=myService2"));
     }
 
     #[test]
@@ -627,6 +725,10 @@ mod tests {
         assert!(cut(format!("x {key} [line cut]")));
         assert!(cut(format!("x {key}\n[... 12 bytes cut ...]\ny")));
         assert!(cut(format!("x\n[... 12 bytes cut ...]\n{key}")));
+        let kept = "[... 17,019 bytes cut here. The whole output is in /tmp/rewind/output-1-1.txt: `read` ...]";
+        assert!(cut(format!("x {key}\n{kept}\ny")));
+        assert!(cut(format!("x\n{kept}\n{key}")));
         assert!(!cut(format!("x {key}\n[exit code 0]")));
+        assert!(!cut(format!("{kept}\nx\n{key}\nz")));
     }
 }

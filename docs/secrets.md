@@ -14,8 +14,8 @@ The model can work with that word as with any other. When it writes or edits a f
 
 - Keys in formats that are known: Anthropic, OpenAI, OpenRouter, AWS, GitHub, GitLab, Slack, Stripe, Google, Groq, xAI, Hugging Face, npm, PyPI, Tavily, SendGrid, DigitalOcean, Linear, Shopify, Databricks and age.
 - Private keys, line by line, also when only a part of the file was read.
-- Long random values beside a name that ends in `password`, `secret`, `token`, `api_key` and the like, in any language, and after `Bearer` and `Basic`.
-- Shorter passwords beside such a name in capitals, as in `.env` files, commands and `compose.yml`.
+- Long random values beside a name that ends in `password`, `_PASS`, `secret`, `token`, `api_key`, `SECRET_KEY`, `SERVICE_ROLE_KEY` and the like, in any language, and after `Bearer` and `Basic`.
+- Shorter passwords beside such a name in capitals, as in `.env` files, commands and `compose.yml`, also in the output of `grep`. Code beside such a name, as in `DB_PASSWORD: z.string().min(1),`, is no password.
 - Passwords in addresses: `postgres://app:password@host`.
 
 Hashes, ids and lock files are left alone, and so are values that only stand in for something, such as `changeme` or `${PASSWORD}`.
@@ -23,6 +23,7 @@ Hashes, ids and lock files are left alone, and so are values that only stand in 
 ## What is not
 
 - A password that people can say, beside a name in small letters: `password: hunter2` in YAML, INI or code. Many tests are full of them.
+- A password of letters only, such as `ADMIN_PASSWORD=correcthorsebattery`, or one with spaces in it.
 - A key in a format that is not in the list, without a telling name. The same goes for a line of a private key that turns up alone, before the rest was seen.
 - A secret in another form, such as in Base64 or with `%40` for `@`, or taken apart by a command.
 - Pictures, and PDFs that are sent as they are.

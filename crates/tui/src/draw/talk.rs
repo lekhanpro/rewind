@@ -409,7 +409,8 @@ fn identity(app: &App, item: &Item) -> (u64, u64, Option<StepId>) {
             (key((6, s)), has as u64, wants)
         }
         Item::Extra(i) => {
-            let state = key(app.extras.len());
+            // A second check of the same step stands where the first one stood.
+            let state = key((app.extras.len(), format!("{:?}", app.extras[*i].1)));
             (key((7, i, app.extras[*i].0)), state, None)
         }
         Item::Race(r) => (key((8, r)), app.version, None),

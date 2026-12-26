@@ -1,6 +1,6 @@
 //! The page of `/pets`: the companions as a slider, each with its trick.
 
-use super::{BOLD, band::hints, put, rect};
+use super::{BOLD, band::{hints, notice}, put, rect};
 use crate::{
     app::App,
     clean::{fit, width},
@@ -57,7 +57,9 @@ pub(crate) fn draw(app: &mut App, buf: &mut Buffer, all: Rect) {
         ("esc", "back"),
     ];
     let foot = rect(all.x + 2, all.bottom() - 1, all.width - 4, 1);
-    hints(&t, buf, foot, keys);
+    if !notice(app, buf, foot) {
+        hints(&t, buf, foot, keys);
+    }
     app.hits.parade = stage;
     if app.cell.is_some() {
         app.pictures.parade = Some(stage);

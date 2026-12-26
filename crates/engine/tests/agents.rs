@@ -347,3 +347,84 @@ async fn pages_are_read_after_a_yes_for_each_host() {
     }
     assert_eq!(step.layer, None);
 }
+
+/// A model for helpers, and which ones were asked for.
+struct Cheaper {
+    small: Arc<FakeModel>,
+    helper: &'static str,
+    asked: std::sync::Mutex<Vec<String>>,
+}
+
+impl rw_engine::Models for Cheaper {
+    fn connect(&self, name: Option<&str>, _: Option<&str>) -> anyhow::Result<Arc<dyn Provider>> {
+        let name = name.unwrap_or("the usual");
+        anyhow::ensure!(name != "x/gone", "there is no key for x");
+        self.asked.lock().unwrap().push(name.into());
+        Ok(self.small.clone())
+    }
+    fn helper(&self) -> Option<String> {
+        Some(self.helper.to_string()).filter(|h| !h.is_empty())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn helpers_use_the_model_that_was_chosen_for_them() {
+    // The model for helpers, who does the work of three of them, and how many notices there are.
+    for (helper, small, notices) in [("x/small", true, 0), ("", false, 0), ("x/gone", false, 1)] {
+        let dir = tempfile::tempdir().unwrap();
+        let mine = dir.path().join("config/agents");
+        std::fs::create_dir_all(&mine).unwrap();
+        let file = |name: &str, model: &str| {
+            let text = format!("---\ndescription: Looks.\n{model}tools: Read\n---\nLook.\n");
+            std::fs::write(mine.join(format!("{name}.md")), text).unwrap();
+        };
+        file("plain", "");
+        file("picky", "model: y/own-one\n");
+        let answers = |r: &Request| match (last_user(r), results(r).len()) {
+            ("go", 0) => Act::Call(vec![
+                task("explorer", "one"),
+                task("worker", "two"),
+                task("plain", "three"),
+                task("picky", "four"),
+            ]),
+            _ => Act::Say("Done."),
+        };
+        let (files, model) = (FakeFiles::new(&[]), FakeModel::new(answers));
+        let models = Arc::new(Cheaper {
+            small: FakeModel::new(answers),
+            helper,
+            asked: Default::default(),
+        });
+        let mut o = opts(dir.path());
+        o.models = Some(models.clone());
+        let at = |name: &str| dir.path().join(name);
+        std::fs::create_dir_all(at("project")).unwrap();
+        let places = rw_engine::Places::new(at("project"), at("home"), at("config"), at("data"));
+        o.places = Some(places.unwrap());
+        let mut ui = Ui::start(&files, &model, o).await;
+        ui.prompt(ROOT, "go").await;
+        assert_eq!(main_ended(&mut ui).await, DONE, "{}", ui.errors());
+        let of_helpers = |m: &FakeModel| {
+            let seen = m.seen.lock().unwrap();
+            seen.iter().filter(|s| s.0.contains("# Your part")).count()
+        };
+        // The one whose file names a model never changes.
+        let want = if small { (0, 4) } else { (3, 1) };
+        assert_eq!(
+            (of_helpers(&model), of_helpers(&models.small)),
+            want,
+            "{helper}"
+        );
+        assert!(models.asked.lock().unwrap().contains(&"y/own-one".into()));
+        let by = ui.log.iter().filter(|e| match e {
+            Event::RunBy { name, .. } => name.as_deref() == Some("x/small"),
+            _ => false,
+        });
+        assert_eq!(by.count(), if small { 3 } else { 0 });
+        let told = ui
+            .log
+            .iter()
+            .filter(|e| matches!(e, Event::Notice { title, .. } if title == "Helpers"));
+        assert_eq!(told.count(), notices, "{helper}");
+    }
+}

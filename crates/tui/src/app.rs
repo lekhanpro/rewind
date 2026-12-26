@@ -1820,7 +1820,7 @@ impl App {
         if self
             .popup
             .as_ref()
-            .is_some_and(|p| p.kind == crate::popup::Kind::Model)
+            .is_some_and(|p| matches!(p.kind, Kind::Model | Kind::Fallback | Kind::Helpers))
         {
             self.refresh_popup();
         }

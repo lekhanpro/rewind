@@ -112,6 +112,28 @@ impl Engine {
     }
 }
 
+impl Engine {
+    /// The user's choice for helpers, if it can be had. Otherwise the model of the session does their work, and the user is
+    /// told so once.
+    fn helper_model(&self) -> Option<String> {
+        let models = self.opts.models.as_ref()?;
+        let name = models.helper()?;
+        match models.connect(Some(&name), None) {
+            Ok(_) => Some(name),
+            Err(e) => {
+                let why = format!(
+                    "{name} cannot work for helpers, so {} does: {e:#}",
+                    lock(&self.model).model.name()
+                );
+                if lock(&self.noted).insert(why.clone()) {
+                    self.notice("Helpers", why);
+                }
+                None
+            }
+        }
+    }
+}
+
 /// One agent about to start, or why it cannot.
 type Started = anyhow::Result<(bool, BoxFuture<'static, Lane>)>;
 
@@ -222,21 +244,27 @@ impl Run {
         run.guest = guest;
         if let Some(own) = &own {
             run.max_turns = run.max_turns.min(own.max_turns.unwrap_or(u32::MAX));
+        }
+        if let Some(models) = engine.opts.models.as_ref().filter(|_| !other) {
             // A project could name one that costs more. Short names such as `opus` are those of other programs.
-            let wish = own.model.as_deref().filter(|m| m.contains(['/', '-']));
-            if let Some(models) = &engine.opts.models
-                && own.origin == Origin::User
-                && (wish.is_some() || own.effort.is_some())
-            {
+            let mine = own.as_ref().filter(|a| a.origin == Origin::User);
+            let wish = mine.and_then(|a| a.model.as_deref());
+            let wish = wish.filter(|m| m.contains(['/', '-']));
+            let effort = mine.and_then(|a| a.effort.as_deref());
+            let helper = match wish {
+                None => engine.helper_model(),
+                Some(_) => None,
+            };
+            if wish.is_some() || effort.is_some() || helper.is_some() {
                 let now = lock(&engine.model).asked.clone();
-                let name = wish.or(now.as_deref());
-                let model = models.connect(name, own.effort.as_deref());
+                let name = wish.or(helper.as_deref()).or(now.as_deref());
+                let model = models.connect(name, effort);
                 run.context_tokens = models.context_tokens(name).unwrap_or(run.context_tokens);
                 run.sees = models.sees(name);
-                let model =
-                    model.with_context(|| format!("the agent {} cannot start", own.name))?;
+                let who = own.as_ref().map_or("helper", |a| &a.name);
+                let model = model.with_context(|| format!("the agent {who} cannot start"))?;
                 run.set_model(model);
-                run.wish = (name.map(String::from), own.effort.clone());
+                run.wish = (name.map(String::from), effort.map(String::from));
                 other = true;
             }
         }

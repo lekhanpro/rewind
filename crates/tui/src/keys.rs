@@ -1036,6 +1036,7 @@ impl App {
             }
             Kind::Buddy => self.take_pet(value),
             Kind::Fallback => self.fall_back(value),
+            Kind::Helpers => self.set_helper(value),
             Kind::Model => {
                 self.wants_model = Some(value.into());
                 self.outbox.push(Command::SetModel {
@@ -1347,11 +1348,13 @@ impl App {
             }
             "theme" if args.is_empty() => self.choose_theme(),
             "theme" => self.set_look(args),
-            "fallback" if self.host.is_none() || !self.can_switch => {
+            "fallback" | "helpers" if self.host.is_none() || !self.can_switch => {
                 self.say(DEMO_ONLY, Tone::Plain);
             }
             "fallback" if args.is_empty() => self.choose(Kind::Fallback),
             "fallback" => self.fall_back(args),
+            "helpers" if args.is_empty() => self.choose(Kind::Helpers),
+            "helpers" => self.set_helper(args),
             "buddy" if args.is_empty() => self.choose_pet(),
             "buddy" => self.take_pet(&args.to_lowercase()),
             "pet" if self.has_buddy() => {
@@ -1598,6 +1601,24 @@ impl App {
         }
     }
 
+    /// Chooses who works for helpers from now on.
+    fn set_helper(&mut self, id: &str) {
+        let Some(host) = self.host.clone() else {
+            return;
+        };
+        let name = Some(id).filter(|id| *id != "off");
+        if name.is_some_and(|n| !crate::popup::may_be_model(n)) {
+            return self.say("No model has that name. /helpers lists them", Tone::Bad);
+        }
+        match (host.set_helper(name), name) {
+            (Ok(()), Some(name)) => {
+                self.say(format!("New helpers use {}", one_line(name)), Tone::Good);
+            }
+            (Ok(()), None) => self.say("Helpers use the model of the session", Tone::Good),
+            (Err(e), _) => self.say(one_line(&e), Tone::Bad),
+        }
+    }
+
     fn pat(&mut self) {
         // Patted again when the last time is just over, it still enjoys it.
         self.roused = true;
@@ -1627,6 +1648,13 @@ impl App {
                 match self.host.as_ref().map_or(vec![], |h| h.fallback()) {
                     l if l.is_empty() => "it waits, see /fallback".into(),
                     l => format!("{} goes on", l.join(", then ")),
+                },
+            ),
+            (
+                "Helpers",
+                match self.host.as_ref().and_then(|h| h.helper()) {
+                    None => String::new(),
+                    Some(name) => format!("work with {name}"),
                 },
             ),
             ("Mode", if self.plan { "plan" } else { "build" }.into()),

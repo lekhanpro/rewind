@@ -67,6 +67,12 @@ pub trait Models: Send + Sync {
         None
     }
 
+    /// Who works for helpers that name no model of their own. None for the model of the session. Asked for each of them, so
+    /// that it can change while work goes on.
+    fn helper(&self) -> Option<String> {
+        None
+    }
+
     /// What this model can look at.
     fn sees(&self, _model: Option<&str>) -> Sees {
         Sees::default()

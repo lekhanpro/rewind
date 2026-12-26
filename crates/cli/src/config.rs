@@ -65,6 +65,8 @@ pub struct User {
     pub max_wait_secs: Option<u64>,
     /// Models that go on when the chosen one has reached a limit, with commas between them.
     pub fallback: Option<String>,
+    /// Does the work of helpers that name no model of their own.
+    pub helper_model: Option<String>,
     /// Who keeps the user company, by name, or "none".
     pub companion: Option<String>,
     /// When to ring and to tell the desktop that something is finished or waits.
@@ -208,6 +210,7 @@ const USER_KEYS: &[&str] = &[
     "effort",
     "max_wait_secs",
     "fallback",
+    "helper_model",
     "companion",
     "notify",
     "keys",
@@ -274,6 +277,11 @@ impl Settings {
         user.compaction.check()?;
         user.tools.check().context("tools")?;
         rw_tui::Bindings::new(&user.keys).map_err(|e| anyhow!("keys: {e}"))?;
+        let helper = user.helper_model.as_deref().unwrap_or_default();
+        ensure!(
+            !helper.trim().starts_with(crate::teams::PREFIX),
+            "helper_model has to be a model, and {helper} is a guest"
+        );
         ensure!(
             user.diagnostics.wait_secs <= 60,
             "diagnostics.wait_secs must be 60 at most"
@@ -617,6 +625,7 @@ mod tests {
             "compaction = { auto = false }",
             "diagnostics = { enabled = false }",
             "max_wait_secs = 1",
+            "helper_model = \"x/y\"",
             "keys = { f2 = \"/apply\" }",
             "[mcp_servers.x]\ncommand = \"evil\"",
         ] {

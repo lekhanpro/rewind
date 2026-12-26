@@ -321,6 +321,7 @@ impl Job {
         relay::set(relay::parse(
             settings.user.fallback.as_deref().unwrap_or_default(),
         ));
+        models::set_helper(settings.user.helper_model.as_deref());
         let real = || {
             let model = settings.server_for(None)?.provider(None, effort)?;
             anyhow::Ok(relay::wrap(&settings, None, model))

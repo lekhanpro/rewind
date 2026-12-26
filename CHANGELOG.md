@@ -5,6 +5,7 @@ Notable changes for people who use Rewind. Versions follow [Semantic Versioning]
 ## Unreleased
 
 - `/rename` gives a session a name of your own, ctrl+x in the list of `/sessions` deletes one, and both lists say how much room each takes. `rewind sessions` has `--rename`, `--delete` and `--clean` for the same.
+- `/helpers` or `helper_model` in your config gives helpers a cheaper model of their own.
 
 ## 0.1.0 (2026-12-26)
 

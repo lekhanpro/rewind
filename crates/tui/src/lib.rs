@@ -89,6 +89,14 @@ pub trait Host: Send + Sync {
     fn set_fallback(&self, _: Vec<String>) -> Result<(), String> {
         Err("There are no other models here".into())
     }
+    /// The model that works for helpers. None when that is the model of the session.
+    fn helper(&self) -> Option<String> {
+        None
+    }
+    /// From now on, and remembered.
+    fn set_helper(&self, _: Option<&str>) -> Result<(), String> {
+        Err("There are no other models here".into())
+    }
     /// Remember who keeps the user company, by its id, or "none".
     fn keep_pet(&self, _: &str) -> Result<(), String> {
         Ok(())

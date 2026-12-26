@@ -108,6 +108,8 @@ Another model goes on with the same conversation. A Claude or Google account can
 
 Free offers have tight limits. `/fallback` names the models that go on when one is reached, so the work does not stop; the conversation then goes to their company as well. It is off until you choose somebody.
 
+`/helpers` chooses a cheaper model for the helpers that the model sends to look around or to do a part of the work, and `/helpers off` gives them the same one as yours again. A helper of your own whose file names a model keeps that. The setting is `helper_model` in your config, and `/fallback` works for it as for any other model.
+
 `rewind setup` asks for all of this. By hand: name a model as `provider/model`, with `--model` or in the config, and give its key by variable or with `rewind keys add <provider>`.
 
 | Provider | Name | Key |

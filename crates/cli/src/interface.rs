@@ -496,6 +496,25 @@ impl Host for World {
         Ok(())
     }
 
+    fn helper(&self) -> Option<String> {
+        crate::models::helper()
+    }
+
+    fn set_helper(&self, name: Option<&str>) -> Result<(), String> {
+        if let Some(name) = name {
+            if name.starts_with(crate::teams::PREFIX) {
+                return Err("A guest cannot be the model for all helpers".into());
+            }
+            self.settings
+                .server_for(Some(name))
+                .map_err(|e| format!("{name} cannot be used: {e:#}"))?;
+        }
+        config::keep(&[("helper_model", name.unwrap_or_default())])
+            .map_err(|e| format!("{e:#}"))?;
+        crate::models::set_helper(name);
+        Ok(())
+    }
+
     fn keep_pet(&self, id: &str) -> Result<(), String> {
         config::keep(&[("companion", id)]).map_err(|e| format!("{e:#}"))
     }

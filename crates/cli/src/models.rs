@@ -6,7 +6,10 @@ use rw_core::{CancellationToken, Delta, Provider, Reply, Request};
 use rw_engine::{Models, Sees};
 use rw_llm::ModelInfo;
 use rw_llm::scripted::{self, Pace};
-use std::{collections::HashSet, sync::Arc};
+use std::{
+    collections::HashSet,
+    sync::{Arc, Mutex, PoisonError},
+};
 use tokio::sync::mpsc;
 
 /// Stands where no model can be had, so that a session can still be looked at.
@@ -26,6 +29,22 @@ impl Provider for NoModel {
     ) -> Result<Reply> {
         bail!("{}", self.0)
     }
+}
+
+/// Who works for helpers. One answer for everything that runs in this program, as the user can change it any time.
+static HELPER: Mutex<Option<String>> = Mutex::new(None);
+
+pub fn helper() -> Option<String> {
+    HELPER
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+}
+
+/// Nobody in particular when it is empty.
+pub fn set_helper(name: Option<&str>) {
+    let name = name.map(str::trim).filter(|n| !n.is_empty());
+    *HELPER.lock().unwrap_or_else(PoisonError::into_inner) = name.map(Into::into);
 }
 
 /// Other models for the same settings.
@@ -54,6 +73,11 @@ impl Models for Catalog {
         }
         let server = self.0.server_for(model)?;
         Ok(relay::wrap(&self.0, model, server.provider(None, effort)?))
+    }
+
+    /// In the demo nobody else is asked.
+    fn helper(&self) -> Option<String> {
+        helper().filter(|_| !self.0.is_demo(None))
     }
 
     /// The configured limit, or one that leaves room for the reply in a model known to be small.

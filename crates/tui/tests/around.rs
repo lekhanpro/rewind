@@ -15,6 +15,7 @@ use std::{
 #[derive(Default)]
 struct World {
     asked: Mutex<Vec<String>>,
+    helper: Mutex<Option<String>>,
 }
 
 impl Host for World {
@@ -26,6 +27,16 @@ impl Host for World {
     }
     fn efforts(&self, _: Option<&str>) -> Vec<String> {
         vec![]
+    }
+    fn helper(&self) -> Option<String> {
+        self.helper.lock().unwrap().clone()
+    }
+    fn set_helper(&self, name: Option<&str>) -> Result<(), String> {
+        if name == Some("x/none") {
+            return Err("x/none cannot be used: there is no key".into());
+        }
+        *self.helper.lock().unwrap() = name.map(Into::into);
+        Ok(())
     }
     fn rename(&self, name: &str) -> Result<String, String> {
         self.asked.lock().unwrap().push(format!("rename {name}"));
@@ -204,4 +215,38 @@ fn a_session_is_deleted_only_after_a_second_question() {
     ui.sees("Dark theme");
     ui.key(KeyCode::Esc);
     assert!(!ui.app.quit);
+}
+
+#[test]
+fn a_model_for_helpers_is_chosen_and_taken_away() {
+    let mut ui = Ui::new(said());
+    assert!(ui.say("/helpers").is_empty());
+    assert_eq!(ui.effects(), [Effect::ListModels]);
+    let model = |id: &str| ModelChoice {
+        id: id.into(),
+        about: "$1 in, $5 out".into(),
+    };
+    ui.app
+        .set_models(Ok(vec![model("x/large"), model("x/small")]));
+    ui.rest();
+    ui.sees("Which model works for helpers?");
+    ui.sees("the same as yours");
+    ui.say("small");
+    ui.sees("New helpers use x/small");
+    assert_eq!(ui.world.helper(), Some("x/small".into()));
+    ui.say("/status");
+    ui.sees("work with x/small");
+    ui.key(KeyCode::Esc);
+    ui.say("/helpers x/none");
+    ui.sees("there is no key");
+    assert_eq!(ui.world.helper(), Some("x/small".into()));
+    ui.say("/helpers");
+    ui.sees("works for helpers now");
+    ui.say("the same");
+    ui.sees("Helpers use the model of the session");
+    assert_eq!(ui.world.helper(), None);
+    // The other list of models fills itself in the same way.
+    ui.say("/helpers x/large");
+    ui.say("/helpers off");
+    assert_eq!(ui.world.helper(), None);
 }

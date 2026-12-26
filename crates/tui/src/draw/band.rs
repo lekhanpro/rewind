@@ -160,6 +160,10 @@ fn placeholder(app: &App) -> String {
             Kind::Fallback => {
                 return "Who goes on after a limit? The conversation then goes there".into();
             }
+            Kind::Helpers if app.models.is_none() && app.host.is_some() => {
+                return "Which model works for helpers? Asking what there is".into();
+            }
+            Kind::Helpers => return "Which model works for helpers?".into(),
             Kind::Session => return "Which session? ctrl+x deletes one".into(),
             Kind::Jobs if app.jobs.is_none() => return "Asking what runs".into(),
             Kind::Jobs => return "enter opens it in your browser, ctrl+x stops it".into(),

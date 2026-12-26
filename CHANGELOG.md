@@ -17,6 +17,8 @@ Notable changes for people who use Rewind. Versions follow [Semantic Versioning]
 - The middle of a long command output is no longer lost: the agent finds the whole of it, up to 4 MB, in a file outside your project.
 - When a provider says that the conversation is too long for the model, the older parts are shortened and it is asked again, instead of stopping.
 - The agent can look up where something is defined, who uses it and what it is, with the language servers that you have installed, and get a short map of the code without any.
+- Hooks can run when a session starts and ends, before older steps are summarised, when you are needed and when a helper is done: `SessionStart`, `SessionEnd`, `PreCompact`, `Notification` and `SubagentStop`, as in Claude Code.
+- ``!`command` `` lines in skills and commands run in the sandbox before the model reads the text, once you have agreed, and `allowed-tools` lets a skill use web pages, web search and MCP tools without a question for one turn.
 
 ## 0.1.0 (2026-12-26)
 

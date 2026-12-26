@@ -43,8 +43,19 @@ The model sees names and descriptions, and reads the text and the other files of
 | `disable-model-invocation: true` | Only you can start it |
 | `user-invocable: false` | Only the model can |
 | `model`, `effort`, `agent` | Passed on to the engine as wishes |
+| `allowed-tools` | Tools that need no question while the skill is at work, see below |
 
-Other settings, `allowed-tools` and `hooks` among them, have no effect.
+Other settings, `hooks` among them, have no effect.
+
+**`allowed-tools`** takes the rules of Claude Code, with spaces or commas between them. It takes no tool away. Commands and files need no leave in Rewind, as they stay in the sandbox, so only these rules make a difference:
+
+| Rule | Allows |
+|---|---|
+| `WebFetch`, `WebFetch(domain:docs.rs)`, `WebFetch(domain:*.docs.rs)` | Reading pages of any host, of this one, or of those below it. An address on your own machine or network must be named. |
+| `WebSearch` | Searching the web |
+| `mcp__github`, `mcp__github__*`, `mcp__github__list_issues` | All tools of that MCP server, or one |
+
+It counts from when the skill is used until the turn is over, and not for helpers. A command that wants the network asks as always, whatever the rule for `Bash` says.
 
 ## Commands
 
@@ -61,7 +72,9 @@ A command is one markdown file. `commands/fix.md` is `/fix`, and `commands/db/re
 
 **In `.claude` folders the numbers start at 0**, as they do in Claude Code: `$0` is the first argument, and a missing one stays as written. If a text uses none of these, the arguments are added at its end.
 
-Claude Code and OpenCode run `` !`command` `` before the model sees the text. Rewind does not: it asks the model to run the command, which then happens in the sandbox.
+**Lines for the shell.** In commands and skills, `` !`git status` `` and blocks that begin with `` ```! `` are run before the model reads the text, and what they print takes their place. At most 20 are run in one text, each with the usual time limit, and 10,000 bytes of each output are kept. They run in the sandbox without network, on the files of the step you are at, and what they change is thrown away. If one fails, the text says so and the model decides.
+
+You are asked first, see [Trust](#trust). Without a yes, and in a script where nobody has agreed before, the text asks the model to run the lines itself. That also happens with the skills that a subagent starts with.
 
 ## Instructions
 
@@ -120,18 +133,29 @@ Hooks are your own programs, run at certain moments:
 | `after_tool` | `PostToolUse` and `PostToolUseFailure` together | The model reads the message |
 | `after_step` | none | The model reads the message |
 | `finish` | `Stop` | The model goes on working, with the message |
+| `agent_finish` | `SubagentStop` | The helper goes on working, with the message |
+| `before_compact` | `PreCompact` | Older steps are not summarised |
+| `session_start` | `SessionStart` | Nothing; you see the message |
+| `session_end` | `SessionEnd` | Nothing |
+| `notification` | `Notification` | Nothing |
 
 Other events are ignored.
 
-**Where they run.** Hooks for tools and steps run in the sandbox, on the files of the current step, without network access. A formatter therefore changes the step, and you can undo it. Your home folder is mostly hidden there. Hooks for `prompt` and `finish` run outside, on your real folder and with your rights. Set `"sandbox": true` or `false` on a hook to change this. This is the one difference to know about when you bring hooks from another tool.
+- **`session_start`** runs when a session is opened. If you have to agree to one of its hooks first, all of them wait for your first prompt. What it prints goes into the instructions of the model, in every branch of the session. `source` is `startup`, or `resume` for an earlier session. `initialUserMessage`, `sessionTitle`, `watchPaths` and `reloadSkills` have no effect; skills are read again with every prompt anyway.
+- **`session_end`** has 1.5 seconds, or the hook's own `timeout` up to 60. `reason` is `prompt_input_exit` when you leave while nothing runs, else `other`.
+- **`before_compact`** adds what it prints to the instructions for the summary. `trigger` is `manual` or `auto`. When it refuses one that comes by itself, it is not asked again in the same run, and old results are cut instead if there is no room.
+- **`notification`** has `permission_prompt`, when a question has waited for 6 seconds, and `idle_prompt`, when nothing was sent for 60 seconds after the agent was done. The engine does not see that you type. Exit codes and output are ignored.
+- **`agent_finish`** is for helpers and the agents of workflows. `agent_type` is `Explore` for an explorer, `general-purpose` for a worker, and else the agent's name. A hook can send one back three times. It is not run for guests such as Claude Code, and neither is `finish`.
 
-**Input.** JSON on stdin with the fields of Claude Code: `session_id`, `cwd`, `hook_event_name`, `model`, `permission_mode`, and as they apply `tool_name`, `tool_input`, `tool_use_id`, `tool_response`, `error`, `prompt`, `last_assistant_message`, `stop_hook_active`. `transcript_path` is always null. Tools have the names of Claude Code, such as `Bash` with `command` and `Edit` with `file_path`, `old_string`, `new_string`. `after_step` has `step`, `title` and `changes`. In the sandbox, long texts are cut so that the input stays under about 100 KB.
+**Where they run.** Hooks for tools and steps run in the sandbox, on the files of the current step, without network access. A formatter therefore changes the step, and you can undo it. Your home folder is mostly hidden there. All others run outside, on your real folder and with your rights. Set `"sandbox": true` or `false` on a hook to change this. This is the one difference to know about when you bring hooks from another tool.
+
+**Input.** JSON on stdin with the fields of Claude Code: `session_id`, `cwd`, `hook_event_name`, `model`, `permission_mode`, and as they apply `tool_name`, `tool_input`, `tool_use_id`, `tool_response`, `error`, `prompt`, `last_assistant_message`, `stop_hook_active`, `source`, `reason`, `trigger`, `custom_instructions`, `message`, `title`, `notification_type`, `agent_id` and `agent_type`. `transcript_path` is always null. Tools have the names of Claude Code, such as `Bash` with `command` and `Edit` with `file_path`, `old_string`, `new_string`. `after_step` has `step`, `title` and `changes`. In the sandbox, long texts are cut so that the input stays under about 100 KB.
 
 **Answer.** Exit code 0 means go on, and 2 refuses, with the reason on stderr. Any other code, a timeout or a program that does not start is shown to you and stops nothing, unless the hook has `"onFailure": "block"` and guards a prompt or tool. With exit code 0, a JSON object on stdout can hold `decision` and `reason`, `continue` and `stopReason`, `systemMessage`, and in `hookSpecificOutput` the fields `permissionDecision` (`deny` or `ask`), `permissionDecisionReason`, `updatedInput` and `additionalContext`. `allow` has no effect: a hook cannot answer a question that is yours, or give a command network access. Plain output of a `prompt` hook is added to the prompt.
 
-**Matching.** `matcher` holds tool names separated by `|` or `,`. With any other character in it, it is a regular expression that may match anywhere in the name; lookahead is not supported. `"if": "Bash(git *)"` narrows it by command or path.
+**Matching.** `matcher` holds tool names separated by `|` or `,`, or for the moments of a session the `source`, `reason`, `trigger`, `notification_type` or `agent_type`. For `prompt`, `after_step` and `finish` it has no meaning. With any other character in it, it is a regular expression that may match anywhere in the name; lookahead is not supported. `"if": "Bash(git *)"` narrows it by command or path.
 
-**Other settings.** `timeout` is in seconds: 600 by default, 30 for `prompt`, 3600 at most. `args` runs the program without a shell. Nothing waits for a hook with `"async": true`, except in the sandbox. All hooks that match run at the same time. Outside the sandbox, a hook gets a short list of environment variables, without API keys. The types `http`, `mcp_tool`, `prompt` and `agent` are not supported.
+**Other settings.** `timeout` is in seconds: 600 by default, 30 for `prompt`, 1.5 for `session_end`, 3600 at most. `args` runs the program without a shell. Nothing waits for a hook with `"async": true`, except in the sandbox. All hooks that match run at the same time. Outside the sandbox, a hook gets a short list of environment variables, without API keys. The types `http`, `mcp_tool`, `prompt` and `agent` are not supported.
 
 ## Plugins
 
@@ -172,7 +196,8 @@ If a server's command has a key in it, Rewind takes the key out before it shows 
 
 A project can come from anyone, so:
 
-- Its skills, commands, agents and instructions are only text for the model. Nothing in them runs by itself.
+- Its skills, commands, agents and instructions are only text for the model. Nothing in them runs before you agree.
+- The lines for the shell in its skills and commands, and their `allowed-tools`, count only after you agree. You see the lines as they are written, before arguments are put in, and are asked again when they, the tools or a project file that they name change. Those in `~/.config/rewind` are trusted, and those for other agents in your home folder and in plugins are asked about once.
 - Its hooks run only after you agree, also those for the sandbox. You see the exact command, where it is written and which project files it names.
 - Your answer is kept by a fingerprint of the project's folder, the hook and the content of those files, in `~/.local/share/rewind/trust.json`. Any change but that of a timeout means a new question.
 - Hooks in `~/.config/rewind/hooks.json` are trusted, unless they run a project's file outside the sandbox. Those written for Claude Code or Codex in your home folder are asked about once.

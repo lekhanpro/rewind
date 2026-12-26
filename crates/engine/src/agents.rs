@@ -40,6 +40,15 @@ pub struct Brief {
 }
 
 impl Brief {
+    /// The name of its kind.
+    pub fn kind(&self) -> String {
+        match &self.own {
+            Some(own) => own.name.clone(),
+            None if self.looks => "explorer".into(),
+            None => "worker".into(),
+        }
+    }
+
     pub fn limit(&self, tools: &mut Vec<ToolSpec>) {
         // One level is enough, and an agent that starts others could go on for ever.
         tools.retain(|t| {

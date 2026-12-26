@@ -1,5 +1,6 @@
 //! What the user can type after a slash, apart from what the interface does itself.
 
+use crate::moments::Typed;
 use crate::text::{one_line, thousands};
 use crate::{Engine, Prompt, context, lock, ondemand, solo, tools};
 use rw_core::*;
@@ -163,11 +164,21 @@ impl Engine {
                     .await
             }
             _ => match self.own_action(name, args) {
+                Some(Ok(_)) if self.wants_more(name) => {
+                    let (name, args) = (name.to_string(), args.to_string());
+                    let prompt = Prompt {
+                        text: String::new(),
+                        made_from: None,
+                        typed: Some(Typed { name, args }),
+                    };
+                    self.begin(jobs, at, prompt, None, VecDeque::new()).await;
+                }
                 Some(Ok(text)) => {
                     let title = one_line(&format!("/{name} {args}"), 60);
                     let prompt = Prompt {
                         text,
                         made_from: Some((title, args.into())),
+                        typed: None,
                     };
                     self.begin(jobs, at, prompt, None, VecDeque::new()).await;
                 }

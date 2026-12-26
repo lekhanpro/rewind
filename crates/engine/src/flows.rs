@@ -270,7 +270,11 @@ impl Engine {
                      start it.\n\n{args}"
                 );
                 let made_from = Some((one_line(&format!("/workflow {args}"), 60), args.into()));
-                let prompt = Prompt { text, made_from };
+                let prompt = Prompt {
+                    text,
+                    made_from,
+                    typed: None,
+                };
                 self.begin(jobs, at, prompt, None, VecDeque::new()).await;
             }
             name => match self.library().and_then(|l| l.find(name)) {

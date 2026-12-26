@@ -143,7 +143,7 @@ impl Rig {
             r#"{"hooks": {
             "Stop": [{"hooks": [{"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}\"/scripts/go.sh $CLAUDE_PLUGIN_OPTION_TEAM"}]}],
             "PostToolUse": [{"matcher": "Write|Edit", "hooks": [{"type": "command", "command": "sh", "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/fmt.sh"]}]}],
-            "SessionStart": [{"hooks": [{"type": "command", "command": "echo start"}]}],
+            "CwdChanged": [{"hooks": [{"type": "command", "command": "echo start"}]}],
             "PreToolUse": [{"hooks": [{"type": "prompt", "prompt": "x"}]}]}}"#,
         );
         w(
@@ -235,7 +235,7 @@ async fn the_page_shows_everything_and_nothing_runs_before_a_yes() {
         ["https://db.example.com/x", "https://api.example.com/mcp"].map(String::from)
     );
     for named in [
-        "SessionStart",
+        "CwdChanged",
         "\"prompt\"",
         "old was ignored",
         "language servers",

@@ -8,7 +8,7 @@ use crate::text::cut_middle;
 use crate::{Engine, lock};
 use anyhow::{Context, bail};
 use rw_core::*;
-use rw_ext::{Agent, Ext, Memory, Moment, Origin, Rule, Session, Trust, Verdict, render};
+use rw_ext::{Agent, Approval, Ext, Memory, Moment, Origin, Prompt, Rule, Trust, Verdict, render};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -115,11 +115,16 @@ impl Engine {
     pub fn own_action(&self, name: &str, args: &str) -> Option<anyhow::Result<String>> {
         let ext = self.own.as_ref()?.ext();
         let prompt = ext.prompt(name)?;
-        let text = prompt.expand(args).map(|text| match &prompt.agent {
-            Some(agent) => format!("Use the agent `{agent}` for this.\n\n{text}"),
-            None => text,
-        });
-        Some(text)
+        Some(prompt.expand(args).map(|text| for_agent(prompt, text)))
+    }
+
+    /// Whether it has lines for the shell, or tools that it wants to use without a question.
+    pub fn wants_more(&self, name: &str) -> bool {
+        let ext = self.own.as_ref().map(|o| o.ext());
+        let prompt = ext.as_ref().and_then(|e| e.prompt(name));
+        prompt.is_some_and(|p| {
+            !p.tools.is_empty() || p.lines("").is_ok_and(|lines| !lines.is_empty())
+        })
     }
 
     pub fn detected_check(&self) -> Option<String> {
@@ -283,7 +288,13 @@ impl Run {
         if !skills.is_empty() {
             self.tools.push(ext.skill_tool());
         }
-        for part in [render(&rules), memory, skills] {
+        let hooks = match &*engine.greeting.lock().await {
+            Some(g) if !g.context.is_empty() && self.agent.is_none() => {
+                format!("# From a hook at the start of the session\n\n{}", g.context)
+            }
+            _ => String::new(),
+        };
+        for part in [render(&rules), memory, skills, hooks] {
             if !part.trim().is_empty() {
                 system.push_str("\n\n");
                 system.push_str(part.trim());
@@ -317,13 +328,19 @@ impl Run {
         if self.agent.is_none() {
             self.ext = Some(engine.reload().await.unwrap_or_else(|| own.ext()));
             self.ask_about_hooks().await?;
+            self.hear_greeting().await?;
+            self.begin_typed().await?;
             self.prompt_hooks().await?;
         }
         Ok(())
     }
 
-    pub async fn skill(&self, args: Value) -> anyhow::Result<String> {
+    pub async fn skill(&mut self, args: Value) -> anyhow::Result<String> {
         let ext = self.ext.clone().context("There are no skills.")?;
+        if args["file"].as_str().unwrap_or("").is_empty() {
+            let skill = ext.wanted(&args)?;
+            return self.fill(skill, args["args"].as_str().unwrap_or("")).await;
+        }
         blocking(move || ext.call_skill(&args)).await
     }
 
@@ -360,7 +377,7 @@ impl Run {
     }
 
     /// Asks about hooks that have never been agreed to. Without anyone to answer they are left out.
-    async fn ask_about_hooks(&mut self) -> anyhow::Result<()> {
+    pub async fn ask_about_hooks(&mut self) -> anyhow::Result<()> {
         let engine = self.engine.clone();
         let (Some(own), Some(ext)) = (&engine.own, self.ext.clone()) else {
             return Ok(());
@@ -374,14 +391,7 @@ impl Run {
             asking = engine.approved.lock() => asking,
         };
         for a in ext.hooks.pending(&ext.places, &own.trust) {
-            let mut detail = format!("{}\nfrom {}", a.what, a.from);
-            if !a.files.is_empty() {
-                detail.push_str(&format!("\nuses {}", a.files.join(", ")));
-            }
-            for w in &a.warnings {
-                detail.push_str(&format!("\n{w}"));
-            }
-            match self.ask(format!("{}?", a.title), detail).await {
+            match self.ask(format!("{}?", a.title), detail(&a)).await {
                 Some(yes) => own.trust.record(&a, yes)?,
                 None => return Ok(()),
             }
@@ -396,12 +406,7 @@ impl Run {
         if !ext.hooks.any(&moment, &ext.places) {
             return None;
         }
-        let session = engine.opts.session_file.parent().and_then(Path::file_name);
-        let session = Session {
-            id: session.unwrap_or_default().to_string_lossy().into_owned(),
-            model: self.model.name(),
-            plan: self.plan,
-        };
+        let session = engine.hook_session(self.model.name(), self.plan);
         let extra = match layer {
             Some(_) => None,
             None => engine.open_layer(self.tip).await.ok(),
@@ -452,9 +457,6 @@ impl Run {
 
     /// Hooks at the end of the turn. True when the model has to go on.
     pub async fn finish_hooks(&mut self) -> anyhow::Result<bool> {
-        if self.agent.is_some() {
-            return Ok(false);
-        }
         let text = {
             let session = lock(&self.engine.session);
             let step = session.tree.get(self.tip);
@@ -464,7 +466,16 @@ impl Run {
             }
         };
         let again = self.again > 0;
-        let Some(verdict) = self.hooks(Moment::Finish { text, again }, None).await else {
+        let moment = match &self.agent {
+            None => Moment::Finish { text, again },
+            Some(agent) => Moment::AgentFinish {
+                id: self.id.to_string(),
+                kind: agent.kind(),
+                text,
+                again,
+            },
+        };
+        let Some(verdict) = self.hooks(moment, None).await else {
             return Ok(false);
         };
         let Some(why) = verdict.go_on.filter(|_| verdict.stop.is_none()) else {
@@ -505,6 +516,26 @@ impl Run {
             output.push_str(&from_hook(&verdict.context));
         }
     }
+}
+
+/// The text of a skill or command, with whom it wants for the work.
+pub fn for_agent(prompt: &Prompt, text: String) -> String {
+    match &prompt.agent {
+        Some(agent) => format!("Use the agent `{agent}` for this.\n\n{text}"),
+        None => text,
+    }
+}
+
+/// What the user reads below the question.
+pub fn detail(a: &Approval) -> String {
+    let mut out = format!("{}\nfrom {}", a.what, a.from);
+    if !a.files.is_empty() {
+        out.push_str(&format!("\nuses {}", a.files.join(", ")));
+    }
+    for w in &a.warnings {
+        out.push_str(&format!("\n{w}"));
+    }
+    out
 }
 
 pub fn from_hook(texts: &[String]) -> String {

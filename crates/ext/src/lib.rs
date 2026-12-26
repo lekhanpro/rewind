@@ -2,8 +2,9 @@
 //! mostly in the formats of Claude Code, Codex and OpenCode.
 //!
 //! A project can be hostile. Its skills, commands, agents and instructions are therefore only ever text for the model,
-//! whose own commands run in the sandbox. Its hooks are programs, so they run only after the user has agreed to exactly
-//! that content; see [`Hooks::pending`] and [`Trust`]. Nothing is run while loading, and loading never fails: what is
+//! whose own commands run in the sandbox. Its hooks are programs, and its skills and commands can have lines for the shell
+//! in them, so these run only after the user has agreed to exactly that content; see [`Hooks::pending`],
+//! [`Prompt::approval`] and [`Trust`]. Nothing is run while loading, and loading never fails: what is
 //! wrong with a file becomes one of [`Ext::warnings`].
 //!
 //! Everything is read from the real project folder, not from the layer of a step. What the model writes there counts
@@ -29,7 +30,7 @@ pub use hooks::{Hook, Hooks, Moment, Session, When};
 pub use memory::Memory;
 pub use packs::Packs;
 pub use places::{Origin, Places};
-pub use prompts::{Kind, Prompt};
+pub use prompts::{Kind, Prompt, allows};
 pub use rules::{Rule, Rules, render};
 pub use run::Verdict;
 pub use trust::{Answer, Approval, Trust};
@@ -57,11 +58,13 @@ pub const RESERVED: &[&str] = &[
     "exit",
     "export",
     "fork",
+    "goal",
     "help",
     "hooks",
     "init",
     "login",
     "logout",
+    "loop",
     "mcp",
     "memory",
     "model",
@@ -146,6 +149,11 @@ impl Ext {
     /// Answers a call of that tool.
     pub fn call_skill(&self, args: &Value) -> anyhow::Result<String> {
         prompts::call(&self.prompts, args)
+    }
+
+    /// The skill that such a call is about, to run its lines for the shell first.
+    pub fn wanted(&self, args: &Value) -> anyhow::Result<&Prompt> {
+        prompts::wanted(&self.prompts, args)
     }
 
     /// The agents, one per line, for the description of the tool that starts one.

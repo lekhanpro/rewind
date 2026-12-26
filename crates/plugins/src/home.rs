@@ -12,15 +12,27 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// The moments that `rw-ext` knows.
-const MOMENTS: [&str; 8] = [
+const MOMENTS: [&str; 20] = [
     "UserPromptSubmit",
     "PreToolUse",
     "PostToolUse",
     "PostToolUseFailure",
     "Stop",
-    "after_step",
+    "SessionStart",
+    "SessionEnd",
+    "PreCompact",
+    "Notification",
+    "SubagentStop",
+    "prompt",
     "before_tool",
     "after_tool",
+    "after_step",
+    "finish",
+    "session_start",
+    "session_end",
+    "before_compact",
+    "notification",
+    "agent_finish",
 ];
 
 /// Where the workflows are in it.

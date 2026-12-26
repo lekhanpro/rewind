@@ -18,6 +18,7 @@ mod goal;
 mod guests;
 mod kept;
 mod media;
+mod moments;
 mod notes;
 mod ondemand;
 mod outbox;
@@ -113,6 +114,9 @@ pub struct Options {
     pub diagnose_for: Duration,
     /// Answers questions about the code of the project. Without it there is no tool for that.
     pub code: Option<Arc<dyn Code>>,
+    /// How long a question waits before hooks hear of it, and how long nothing goes on before they hear of that.
+    pub notify_after: Duration,
+    pub idle_after: Duration,
     /// Scripts that direct many agents. Without it there is no tool for them.
     pub workflows: Option<Workflows>,
     /// Other agents that can work here, such as Claude Code.
@@ -146,6 +150,8 @@ impl Options {
             diagnose: None,
             diagnose_for: Duration::from_secs(3),
             code: None,
+            notify_after: Duration::from_secs(6),
+            idle_after: Duration::from_secs(60),
             workflows: None,
             guests: None,
             guest: None,
@@ -212,6 +218,9 @@ pub fn start(
         asides: aside::Asides::open(&opts.session_file),
         book: whose::Book::open(&opts.session_file, &session.tree),
         own,
+        greeting: Default::default(),
+        resumed: session.tree.steps.len() > 1,
+        last: Mutex::new(session.tree.steps.last().map_or(ROOT, |s| s.id)),
         opts,
         session: Mutex::new(session),
         outbox: Outbox::default(),
@@ -253,6 +262,8 @@ pub fn start(
     engine.take_pick();
     engine.meet_model();
     engine.look_for_workflows();
+    let early = engine.clone();
+    runtime.spawn(async move { early.greet(false).await });
     let out = engine.clone();
     runtime.spawn(async move { out.outbox.forward(event_tx, &out.stop).await });
     runtime.spawn(engine.serve(cmd_rx, later_rx));
@@ -278,6 +289,12 @@ struct Engine {
     model: Mutex<Choice>,
     opts: Options,
     own: Option<own::Own>,
+    /// None until the hooks for the start of the session have run.
+    greeting: tokio::sync::Mutex<Option<moments::Greeting>>,
+    /// The session is an earlier one.
+    resumed: bool,
+    /// Where the last work of the user's own runs ended.
+    last: Mutex<StepId>,
     session: Mutex<Session>,
     outbox: Outbox,
     /// Parent of every run's token.
@@ -367,6 +384,8 @@ struct Prompt {
     text: String,
     /// The title and what the user typed, when `text` was made from a file.
     made_from: Option<(String, String)>,
+    /// The file that `text` is made from once the run has begun.
+    typed: Option<moments::Typed>,
 }
 
 impl From<String> for Prompt {
@@ -374,6 +393,7 @@ impl From<String> for Prompt {
         Self {
             text,
             made_from: None,
+            typed: None,
         }
     }
 }
@@ -407,10 +427,18 @@ enum Later {
         step: StepId,
         line: String,
     },
+    /// A question that hooks want to hear of.
+    Asked {
+        id: u32,
+        text: String,
+    },
+    /// A run of the user is over.
+    Over,
 }
 
 impl Engine {
     fn emit(&self, event: Event) {
+        self.asked(&event);
         self.outbox.push(event);
     }
 
@@ -468,11 +496,28 @@ impl Engine {
         // sent and must never be aborted halfway.
         let (to_folder, folder) = mpsc::unbounded_channel();
         let folder = tokio::spawn(self.clone().keep_folder(folder));
+        // When hooks hear that nothing goes on.
+        let mut idle: Option<tokio::time::Instant> = None;
+        let mut left = false;
         loop {
+            let quiet = async {
+                match idle {
+                    Some(at) => tokio::time::sleep_until(at).await,
+                    None => std::future::pending().await,
+                }
+            };
             tokio::select! {
                 _ = self.stop.cancelled() => break,
+                _ = quiet => {
+                    idle = None;
+                    self.tell_idle();
+                }
                 c = commands.recv() => match c {
-                    None | Some(Command::Quit) => break,
+                    None => break,
+                    Some(Command::Quit) => {
+                        left = self.opts.interactive && lock(&self.runs).is_empty();
+                        break;
+                    }
                     Some(
                         c @ (Command::PlanApply { .. }
                         | Command::Apply { .. }
@@ -483,7 +528,13 @@ impl Engine {
                     Some(c @ Command::Action { .. }) if part::is_apply_only(&c) => {
                         drop(to_folder.send(c));
                     }
-                    Some(c) => self.command(c, &mut jobs).await,
+                    Some(c) => {
+                        // Lists are asked for by the interface itself.
+                        if !matches!(c, Command::ListJobs | Command::ListGuests) {
+                            idle = None;
+                        }
+                        self.command(c, &mut jobs).await;
+                    }
                 },
                 Some(l) = later.recv() => match l {
                     Later::Prompts { run, at, texts } => match run {
@@ -491,6 +542,8 @@ impl Engine {
                         None => self.prompts(&mut jobs, at, texts).await,
                     },
                     Later::Check { step, line } => self.check_step(&mut jobs, step, line),
+                    Later::Asked { id, text } => self.tell_question(id, text),
+                    Later::Over => idle = self.idle_from_now(),
                 },
                 Some(_) = jobs.join_next() => {}
             }
@@ -502,6 +555,7 @@ impl Engine {
         }
         drop(to_folder);
         let _ = folder.await;
+        self.say_goodbye(left).await;
         self.close_programs().await;
         problems::shutdown(&self).await;
         self.desk.close().await;
@@ -691,9 +745,9 @@ impl Engine {
             self.error(None, format!("A race needs 1 to {MAX_LANES} lanes."));
             return false;
         }
-        let goal = match prompt.made_from {
-            None => self.wish(&prompt.text, race.is_some()),
-            Some(_) => Ok(None),
+        let goal = match (&prompt.made_from, &prompt.typed) {
+            (None, None) => self.wish(&prompt.text, race.is_some()),
+            _ => Ok(None),
         };
         let goal = match goal {
             Ok(goal) => goal,
@@ -702,11 +756,25 @@ impl Engine {
                 return false;
             }
         };
-        let typed = prompt.made_from.as_ref().map_or(&prompt.text, |m| &m.1);
-        let files = self.attach(at, &prompt.text, typed).await;
         let first = self.next_run.fetch_add(lanes, Ordering::Relaxed);
-        let hooked = Some(prompt.text.clone()).filter(|t| !t.trim().is_empty());
-        let from = match self.add_prompt(at, prompt, files, first) {
+        let (mut typed, mut hooked) = (None, None);
+        let from = match prompt.typed {
+            // Its text is not there yet, so there is nothing to add.
+            Some(t) => {
+                typed = Some(t);
+                match lock(&self.session).tree.get(at) {
+                    Some(_) => Ok(at),
+                    None => Err(anyhow::anyhow!("There is no step {at}.")),
+                }
+            }
+            None => {
+                let by_hand = prompt.made_from.as_ref().map_or(&prompt.text, |m| &m.1);
+                let files = self.attach(at, &prompt.text, by_hand).await;
+                hooked = Some(prompt.text.clone()).filter(|t| !t.trim().is_empty());
+                self.add_prompt(at, prompt, files, first)
+            }
+        };
+        let from = match from {
             Ok(id) => id,
             Err(e) => {
                 self.error(None, format!("{e:#}"));
@@ -719,6 +787,7 @@ impl Engine {
         let runs = (0..lanes).map(|l| {
             let mut run = self.launch(first + l, from, race_id, l, stop);
             run.prompt = hooked.clone();
+            run.typed = typed.take();
             run.programs = self.take_programs(from, run.id);
             if let Some(worker) = workers.next().flatten() {
                 run.work_with(worker);
@@ -833,7 +902,9 @@ impl Engine {
         files: Vec<Media>,
         run: RunId,
     ) -> anyhow::Result<StepId> {
-        let Prompt { text, made_from } = prompt;
+        let Prompt {
+            text, made_from, ..
+        } = prompt;
         {
             let session = lock(&self.session);
             let Some(step) = session.tree.get(at) else {

@@ -4,10 +4,10 @@
 use anyhow::{anyhow, bail, ensure};
 use async_trait::async_trait;
 use rw_core::*;
-use rw_engine::Options;
+use rw_engine::{Options, Places};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -661,4 +661,46 @@ pub fn outputs(step: &Step) -> Vec<(bool, String)> {
         _ => None,
     });
     tools.collect()
+}
+
+/// A home folder with a project, for what the user and the project have in files.
+pub struct Home {
+    pub dir: tempfile::TempDir,
+    pub project: PathBuf,
+}
+
+impl Home {
+    pub fn new(files: &[(&str, &str)]) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        let me = Self { project, dir };
+        files.iter().for_each(|(p, t)| me.write(p, t));
+        me
+    }
+    pub fn write(&self, path: &str, text: &str) {
+        let path = self.dir.path().join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    pub fn opts(&self) -> Options {
+        let at = |p: &str| self.dir.path().join(p);
+        let places = Places::new(&self.project, at("home"), at("config"), at("data")).unwrap();
+        Options {
+            places: Some(places),
+            interactive: true,
+            ..Options::new(self.project.canonicalize().unwrap(), at("s/session.jsonl"))
+        }
+    }
+}
+
+/// A file with hooks that run outside of the sandbox: when, for what, and the command.
+pub fn hooks(list: &[(&str, &str, &str)]) -> String {
+    let mut all = json!({});
+    for (when, matcher, command) in list {
+        let hook = json!({"matcher": matcher, "hooks": [{"command": command, "sandbox": false}]});
+        let list = all[when].as_array().cloned().unwrap_or_default();
+        all[when] = json!([list, vec![hook]].concat());
+    }
+    json!({"hooks": all}).to_string()
 }

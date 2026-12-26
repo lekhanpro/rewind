@@ -85,7 +85,7 @@ footer p+p{margin-top:8px}
  <div>
   <p>It works on a copy of your project and keeps every step. Go back to any of them, files and conversation together. Your folder changes only when you say so.</p>
   <div class="cmd"><code id="c1">curl -fsSL https://github.com/lekhanpro/rewind/releases/latest/download/install.sh | sh</code><button type="button" data-copy="c1">Copy</button></div>
-  <p class="small dim">Linux on x86-64. Free, Apache-2.0. Needs bubblewrap 0.11.</p>
+  <p class="small dim">Version 0.2.0. Linux on x86-64, with bubblewrap 0.11. Free, Apache-2.0.</p>
  </div>
 </div>
 <div id="stage" role="img" aria-label="A home screen of Rewind, running live"></div>
@@ -106,12 +106,22 @@ footer p+p{margin-top:8px}
  <div class="part"><div><h3>Going back is exact</h3><p>Every step is a layer of files. It makes no difference whether an edit tool, a formatter, <code>sed</code> or a build script changed them. Ignored files and permissions come back too.</p><p class="cmdline">left arrow, then enter</p></div><img src="shots/tape.webp" width="1000" height="562" loading="lazy" alt="The tape: a ruler with a mark for each step, standing at an earlier one"></div>
  <div class="part"><div><h3>Several attempts at once</h3><p>Three lanes try the same task, each on its own copy. A command of yours decides which of them passed.</p><p class="cmdline">/race 3 python3 -m unittest</p></div><img src="shots/race.webp" width="1000" height="562" loading="lazy" alt="Three lanes of a race with their progress"></div>
  <div class="part"><div><h3>One look at the end</h3><p>Commands run in a sandbox that cannot write to your folder, so it does not ask about each of them. You see every changed line once, then say yes. You can take that back as well.</p><p class="cmdline">/apply and /unapply</p></div><img src="shots/apply.webp" width="1000" height="562" loading="lazy" alt="The review of all changes before they are copied"></div>
+
+ <div class="part"><div><h3>It goes on when a limit is reached</h3><p>Free models stop you every few minutes. Name others that take over, in the middle of the work, with the same conversation. The same task took 1 min 29 s instead of 3 min 51 s.</p><p class="cmdline">/fallback</p></div><div><h3>It keeps at it</h3><p>Give it a command that has to succeed. It works round after round, reads what failed, and stops with a reason when it cannot get there.</p><p class="cmdline">/goal check: make test</p></div></div>
+</div></section>
+
+<section id="pets"><div class="wrap">
+ <h2>Somebody to keep you company</h2>
+ <p class="dim" style="max-width:62ch;margin-top:14px">Seven companions show what the agent is doing: reading with glasses, typing on a tiny laptop, throwing confetti when the tests pass. Each has a trick of its own.</p>
+ <img src="shots/pets.webp" width="1536" height="576" loading="lazy" style="width:100%;margin-top:32px" alt="Hue the chameleon, Mochi the cat, Biscuit the dog, Pip the penguin, Tako the octopus, Axo the axolotl and Boo the ghost, each doing its trick">
+ <p class="cmdline" style="font-family:var(--mono);font-size:14px;color:var(--water);margin-top:16px">/pets</p>
 </div></section>
 
 <section><div class="wrap">
  <h2>It fits what you have</h2>
  <dl>
   <div><dt>Workflows with many agents</dt><dd>A script directs them and shows its plan first. <code>alt+c</code> opens the crew: each agent with its time and tokens, to read along, steer, stop or start over.</dd></div>
+  <div><dt>Code it understands</dt><dd>Definitions, uses and types from your language servers, a map of the code without any, and web search with your own key.</dd></div>
   <div><dt>Editors and scripts</dt><dd><code>rewind acp</code> works inside editors, and <code>rewind run</code> in scripts and CI, with JSON events and exit codes.</dd></div>
   <div><dt>Models on your computer</dt><dd>Ollama, LM Studio, llama.cpp, vLLM and others are found by themselves.</dd></div>
   <div><dt>An account or a key</dt><dd>Sign in with ChatGPT or OpenRouter, or use a key for Anthropic, OpenAI, Gemini, Groq, Mistral, DeepSeek and more.</dd></div>
@@ -123,10 +133,10 @@ footer p+p{margin-top:8px}
 <section id="limits"><div class="wrap">
  <h2>What to know before you start</h2>
  <ul>
-  <li>This is an early version. It has over 1,300 tests, but so far it ran only with scripted models and stand-in accounts and guests. If a real one misbehaves, <a href="https://github.com/lekhanpro/rewind/issues">please say so</a>.</li>
+  <li>This is a young program. It has over 1,500 tests and has done small tasks with real models of Groq, Z.ai and Google. Other accounts and guests were only tried with stand-ins so far. If one misbehaves, <a href="https://github.com/lekhanpro/rewind/issues">please say so</a>.</li>
   <li>Linux only, and inside WSL 2. The pictures need a terminal such as kitty or Ghostty; others get the same scenes in characters.</li>
   <li>Going back restores files. A request that was sent or a commit that was pushed stays as it is.</li>
-  <li>The agent can read everything in the project, and what it reads goes to the provider you chose.</li>
+  <li>The agent can read everything in the project, and what it reads goes to the provider you chose. Keys and passwords that it recognises are replaced first, which finds many and not all.</li>
  </ul>
 </div></section>
 

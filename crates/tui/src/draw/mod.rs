@@ -427,6 +427,8 @@ fn talk_view(app: &mut App, buf: &mut Buffer, stage: Rect, text: Rect) {
         live.insert(0, Row::default());
     }
     let height = text.height as usize;
+    let gap = app.talk.slack(height, live.len());
+    live.extend(std::iter::repeat_n(Row::default(), gap));
     let still = app.reduced;
     let first = app.talk.view(height, live.len(), still);
     talk::wanted(app, first, first + height);

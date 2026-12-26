@@ -165,6 +165,96 @@ pub fn render(text: &str, max: usize, t: &Theme) -> Vec<Row> {
     out
 }
 
+/// Text that is still coming in, as it will look once its last line is complete: marks that wait for their other half are
+/// taken as closed, and what could still become something else is left out. So nothing moves when the rest arrives.
+pub fn settled(text: &str) -> String {
+    let start = text.rfind('\n').map_or(0, |i| i + 1);
+    let (whole, last) = text.split_at(start);
+    let body = last.trim_start();
+    let fenced = |t: &str| {
+        t.lines()
+            .filter(|l| l.trim_start().starts_with("```"))
+            .count()
+            % 2
+            == 1
+    };
+    // The widths of a table depend on whole rows.
+    let row = body.starts_with('|') && !fenced(whole);
+    let number = body.trim_end_matches('.');
+    let mark = !body.is_empty()
+        && (body.chars().all(|c| "-*+#>`~_| =:[]".contains(c))
+            || !number.is_empty() && number.chars().all(|c| c.is_ascii_digit()));
+    if row || mark {
+        return whole.trim_end().into();
+    }
+    if fenced(whole) {
+        return text.into();
+    }
+    let mut out = String::from(last);
+    // A link shows its name until it is known where it leads.
+    if let Some(mid) = out.rfind("](")
+        && !out[mid..].contains(')')
+        && let Some(from) = out[..mid].rfind('[')
+    {
+        out = format!("{}{}", &out[..from], &out[from + 1..mid]);
+    }
+    let mut open: Vec<&str> = vec![];
+    let mut at = 0;
+    let mut prev = ' ';
+    while let Some(c) = out[at..].chars().next() {
+        let rest = &out[at..];
+        let code = open.last() == Some(&"`");
+        let found = ["`", "**", "~~", "*"]
+            .into_iter()
+            .find(|m| rest.starts_with(m) && (!code || *m == "`"));
+        let Some(m) = found else {
+            prev = c;
+            at += c.len_utf8();
+            continue;
+        };
+        let next = rest[m.len()..].chars().next();
+        match open.last() {
+            Some(o) if *o == m => drop(open.pop()),
+            // 2 * 3 is none.
+            _ if next == Some(' ') || m != "`" && prev.is_alphanumeric() => {}
+            _ => open.push(m),
+        }
+        prev = 'x';
+        at += m.len();
+    }
+    while let Some(m) = open.pop() {
+        match out.strip_suffix(m) {
+            // Nothing stands in it yet.
+            Some(rest) => out.truncate(rest.len()),
+            None => {
+                out.truncate(out.trim_end().len());
+                out += m;
+            }
+        }
+    }
+    format!("{whole}{out}")
+}
+
+#[cfg(test)]
+#[test]
+fn what_is_still_coming_looks_as_it_will() {
+    for (text, want) in [
+        ("The **once per li", "The **once per li**"),
+        ("The **", "The "),
+        ("It calls `Cart.", "It calls `Cart.`"),
+        ("**a `b", "**a `b`**"),
+        ("2 * 3", "2 * 3"),
+        ("see [the notes](https://ex", "see the notes"),
+        ("done\n-", "done"),
+        ("done\n12.", "done"),
+        ("| a | b |\n|---|---|\n| 1 | tw", "| a | b |\n|---|---|"),
+        ("```\na * b `", "```\na * b `"),
+        ("**all** of it", "**all** of it"),
+    ] {
+        assert_eq!(settled(text), want);
+    }
+}
+
 /// A table as aligned columns under a quiet header. Where it is too wide, the widest columns give way and wrap; with too many of them,
 /// each row becomes a small list.
 fn grid(lines: &[&str], max: usize, t: &Theme) -> Vec<Row> {

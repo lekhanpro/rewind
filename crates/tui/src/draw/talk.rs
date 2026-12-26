@@ -48,6 +48,8 @@ pub struct Talk {
     height: usize,
     pub live: usize,
     still: bool,
+    /// The first row in view when it was last at the end.
+    first: usize,
 }
 
 struct Block {
@@ -68,6 +70,7 @@ impl Talk {
         self.top = None;
         self.glide = 0.0;
         self.still = true;
+        self.first = 0;
     }
     pub fn away(&self) -> bool {
         self.top.is_some()
@@ -116,6 +119,19 @@ impl Talk {
         let top = i.saturating_sub(self.height / 4);
         self.top = (top < self.bottom()).then_some(top);
         self.glide = 0.0;
+    }
+    /// How many empty rows to put at the end, so that the text above does not come back down when a little of it has
+    /// folded, or a line below has gone. The next lines take their place.
+    pub fn slack(&mut self, height: usize, live: usize) -> usize {
+        const MOST: usize = 6;
+        let bottom = (self.total + live).saturating_sub(height);
+        let gap = self.first.saturating_sub(bottom);
+        if self.top.is_some() || gap > MOST {
+            self.first = bottom;
+            return 0;
+        }
+        self.first = self.first.max(bottom);
+        gap
     }
     /// The first row to show, for a view of this height.
     pub fn view(&mut self, height: usize, live: usize, still: bool) -> usize {
@@ -183,6 +199,7 @@ pub fn lay_out(app: &mut App, w: usize) {
     }
     if app.talk.stamp.1 != w || app.talk.cache.len() > 6000 {
         app.talk.cache.clear();
+        app.talk.first = 0;
     }
     // The first whole block in view stays where it is, whatever grows above it.
     let anchor = app.talk.top.and_then(|t| {
@@ -1321,7 +1338,11 @@ pub fn live_rows(app: &App, w: usize) -> Vec<Row> {
             .char_indices()
             .nth(r.shown as usize)
             .map_or(r.text.len(), |(i, _)| i);
-        let mut rows = md::render(&r.text[..end], w, t);
+        // When it stopped, whatever is there is all there is.
+        let mut rows = match r.active() {
+            true => md::render(&md::settled(&r.text[..end]), w, t),
+            false => md::render(&r.text[..end], w, t),
+        };
         if r.shown < r.chars as f32 && !app.reduced {
             fade_end(&mut rows, t);
         }
@@ -1333,7 +1354,9 @@ pub fn live_rows(app: &App, w: usize) -> Vec<Row> {
         return out;
     }
     let mut tight = false;
-    for tool in &r.tools {
+    // The list stands above the composer, and an update of it leaves nothing in the conversation either.
+    let said = |tool: &&LiveTool| tool.call.name != "todo" || tool.ended == Some(false);
+    for tool in r.tools.iter().filter(said) {
         let waits = r.state == RunState::Waiting && tool.ended.is_none();
         let rows = live_tool(app, tool, waits, w);
         let now = rows.len() == 1;

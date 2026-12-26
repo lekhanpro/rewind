@@ -1116,3 +1116,50 @@ fn the_user_is_called_when_they_look_elsewhere_or_always() {
         assert_eq!(calls, if called { 2 } else { 0 }, "{notify:?} {focused}");
     }
 }
+
+/// Where a line of the conversation stands.
+fn row_of(ui: &Ui, text: &str) -> usize {
+    let screen = ui.screen();
+    let at = screen.lines().position(|l| l.contains(text));
+    at.unwrap_or_else(|| panic!("{text:?} is not in\n{screen}"))
+}
+
+#[test]
+fn what_folds_at_the_end_does_not_pull_the_text_back_down() {
+    let mut tree = worked();
+    let lines: Vec<String> = (1..=40).map(|n| format!("Line {n}.\n\n")).collect();
+    let said = Message::Assistant {
+        text: lines.concat(),
+        calls: vec![],
+        opaque: None,
+    };
+    tree.steps
+        .push(step(3, Some(2), StepKind::Model, vec![said], &[]));
+    let mut ui = Ui::new(tree);
+    ui.start(7, 3, None, 0);
+    ui.state(7, RunState::Working);
+    let call = ToolCall {
+        id: "a".into(),
+        name: "bash".into(),
+        args: json!({"command": "make"}),
+    };
+    ui.send(Event::ToolStarted { run: 7, call });
+    let text = "one\ntwo\nthree\n".to_string();
+    ui.send(Event::ToolOutput {
+        run: 7,
+        call_id: "a".into(),
+        text,
+    });
+    ui.rest();
+    ui.sees("three");
+    let before = row_of(&ui, "Line 40.");
+    ui.send(Event::ToolEnded {
+        run: 7,
+        call_id: "a".into(),
+        ok: true,
+        output: "one\ntwo\nthree\n".into(),
+    });
+    ui.rest();
+    ui.sees("Ran make  3 lines");
+    assert_eq!(row_of(&ui, "Line 40."), before);
+}

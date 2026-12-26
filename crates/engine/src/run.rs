@@ -8,12 +8,13 @@ use crate::compact::{self, Note, Part};
 use crate::guests::Seat;
 use crate::media::{self, Shown};
 use crate::notes::Key;
+use crate::ondemand;
 use crate::own::from_hook;
 use crate::problems::Problems;
 use crate::programs::{self, Group};
 use crate::session::NewStep;
 use crate::text::{cut_middle, one_line};
-use crate::tools::{self, CANCEL_GRACE, CANCELLED, Cx, Progress, Tool, fetch, pump};
+use crate::tools::{self, CANCEL_GRACE, CANCELLED, Cx, Progress, Tool, fetch, pump, web};
 use crate::watch::{Chant, Found, Watch};
 use crate::{Engine, ExtraTools, Later, MEET, Sees, context, facts, lock, title};
 use anyhow::anyhow;
@@ -85,6 +86,8 @@ pub struct Run {
     system: Option<String>,
     /// Kept for the same reason.
     pub tools: Vec<ToolSpec>,
+    /// Those of MCP servers that the model has only heard the names of.
+    pub waiting: Vec<ToolSpec>,
     /// Only look around and answer with a plan.
     pub plan: bool,
     /// Takes the place of the older steps in the request.
@@ -202,6 +205,7 @@ impl Run {
             shared: false,
             system: None,
             tools: vec![],
+            waiting: vec![],
             plan: false,
             note: None,
             shortened: 0,
@@ -687,7 +691,7 @@ impl Run {
         self.present(parts)
     }
 
-    /// Pictures and PDFs in the form that this model can use.
+    /// The conversation in the form that this model can use, and without the user's secrets.
     fn present(&self, mut parts: Vec<Part>) -> Vec<Part> {
         let max = self.engine.opts.limits.read_bytes();
         let has_files = |m: &Message| matches!(m, Message::Files { .. });
@@ -698,6 +702,10 @@ impl Run {
             let old = std::mem::take(&mut part.messages);
             let media = &self.engine.media;
             part.messages = media.present(old, self.sees, self.context_tokens, max);
+        }
+        // Last, as the text of a PDF can hold one too.
+        if let Some(secrets) = &self.engine.secrets {
+            secrets.in_parts(&mut parts);
         }
         parts
     }
@@ -848,6 +856,9 @@ impl Run {
         if opts.limits.helpers == 0 {
             self.tools.retain(|t| t.name != "task");
         }
+        if opts.web_search.is_some() {
+            self.tools.push(web::spec());
+        }
         self.plan = self.agent.is_none() && {
             // The latest thing the user said, as they typed it.
             let session = lock(&engine.session);
@@ -860,6 +871,7 @@ impl Run {
             said.next().unwrap_or(false)
         };
         self.read_own(&mut system, agents.as_deref()).await;
+        let mut outside: Vec<String> = vec![];
         if let Some(agent) = &self.agent {
             system.push_str(&agent.about);
         }
@@ -872,8 +884,9 @@ impl Run {
         } else if let Some(extra) = &opts.extra_tools {
             let mut names: HashSet<_> = self.tools.iter().map(|t| t.name.clone()).collect();
             let specs = extra.specs().into_iter();
-            self.tools
-                .extend(specs.filter(|t| names.insert(t.name.clone())));
+            let specs: Vec<_> = specs.filter(|t| names.insert(t.name.clone())).collect();
+            outside.extend(specs.iter().map(|t| t.name.clone()));
+            self.tools.extend(specs);
             let about = extra.about();
             if !about.trim().is_empty() {
                 system.push_str(&format!("\n\n# Additional tools\n\n{}", about.trim()));
@@ -884,6 +897,7 @@ impl Run {
         if let Some(agent) = &self.agent {
             agent.limit(&mut self.tools);
         }
+        self.put_off_tools(&outside, parts);
         system
     }
 
@@ -958,9 +972,14 @@ impl Run {
             Some(s) => s.clone(),
             None => {
                 let s = self.prepare(layer, parts).await;
+                let s = match &self.engine.secrets {
+                    Some(secrets) => secrets.in_text(s),
+                    None => s,
+                };
                 self.system.insert(s).clone()
             }
         };
+        self.tell_hidden();
         let tools = self.tools.clone();
         let sizes = (context::estimate(system.len()), context::specs_size(&tools));
         if self.agent.is_none() {
@@ -1055,6 +1074,13 @@ impl Run {
             limit: self.context_tokens as u64,
         });
         Ok(Some(reply))
+    }
+
+    pub fn tell_hidden(&self) {
+        let news = self.engine.secrets.as_ref().and_then(|s| s.news());
+        if let Some(news) = news {
+            self.engine.notice("Hidden from the model", news);
+        }
     }
 
     /// The conversation made to fit: first old outputs are shortened, then older steps give way to a summary. None
@@ -1334,7 +1360,13 @@ impl Run {
     ) -> anyhow::Result<String> {
         // The layer an explorer looks at belongs to its parent, whose step this is not.
         let own_layer = self.agent.as_ref().is_none_or(|a| a.shared.is_none());
-        let (call, mut said, ran) = self.before(call, Some(layer)).await?;
+        // Hooks see what will really be done. The session keeps the call as the model made it.
+        let engine = self.engine.clone();
+        let (call, hidden) = match &engine.secrets {
+            Some(secrets) => secrets.put_back(call)?,
+            None => (call.clone(), vec![]),
+        };
+        let (call, mut said, ran) = self.before(&call, Some(layer)).await?;
         *touched |= own_layer && ran;
         let result = self.dispatch(layer, &call, truncated, touched).await;
         let ok = result.is_ok();
@@ -1353,6 +1385,9 @@ impl Run {
         if !said.is_empty() {
             output = self.with_more(output, from_hook(&said));
         }
+        if let Some(secrets) = &engine.secrets {
+            output = secrets.without(output, &hidden);
+        }
         match ok {
             true => Ok(output),
             false => Err(anyhow!(output)),
@@ -1366,6 +1401,7 @@ impl Run {
         truncated: bool,
         touched: &mut bool,
     ) -> anyhow::Result<String> {
+        self.too_early(&call.name)?;
         if let Some(extra) = self.source(&call.name)? {
             return self.run_extra(&*extra, call, truncated).await;
         }
@@ -1380,6 +1416,8 @@ impl Run {
                 let args = tools::args(call, truncated)?;
                 return self.workflow_tool(layer, &args, touched).await;
             }
+            ondemand::TOOL => return self.load_tools(&tools::args(call, truncated)?),
+            web::TOOL => return self.search_web(&tools::args(call, truncated)?).await,
             _ => {}
         }
         if call.name == "read"
@@ -1490,6 +1528,9 @@ impl Run {
         let built_in = ["skill", "remember"].contains(&name) && self.ext.is_some()
             || name == rw_flow::TOOL && self.engine.opts.workflows.is_some()
             || name == programs::TOOL && self.programs.is_some()
+            // Those of MCP servers have the name of their server before their own.
+            || name == ondemand::TOOL
+            || name == web::TOOL && self.engine.opts.web_search.is_some()
             || tools::specs().iter().any(|t| t.name == name);
         if self.tools.iter().any(|t| t.name == name) {
             let extra = self.engine.opts.extra_tools.clone();
@@ -1588,6 +1629,25 @@ impl Run {
             }
         }
         anyhow::bail!("Too many redirects, the last one to {url}.")
+    }
+
+    /// The user agrees to the service once, as to the host of a page.
+    async fn search_web(&mut self, args: &Value) -> anyhow::Result<String> {
+        let engine = self.engine.clone();
+        let web = engine.opts.web_search.as_ref();
+        let web = web.ok_or(anyhow!("No web search is set up."))?;
+        let query = args["query"].as_str().unwrap_or_default().trim();
+        anyhow::ensure!(!query.is_empty(), "`query` is missing.");
+        if !engine.opts.auto_network {
+            let (name, host) = (web.service.name, web.host());
+            let question = format!("Search the web with {name} ({host}) in this session?");
+            self.approve(format!("search {host}"), question, query.into())
+                .await?;
+        }
+        tokio::select! {
+            _ = self.cancel.cancelled() => anyhow::bail!(CANCELLED),
+            found = web.search(query) => found,
+        }
     }
 
     fn todos(&mut self, list: tools::List) -> String {

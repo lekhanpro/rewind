@@ -15,6 +15,7 @@ mod flows;
 mod guests;
 mod media;
 mod notes;
+mod ondemand;
 mod outbox;
 mod own;
 mod part;
@@ -22,6 +23,7 @@ mod picked;
 mod problems;
 mod programs;
 mod run;
+mod secrets;
 mod session;
 mod settings;
 mod solo;
@@ -53,6 +55,7 @@ pub use session::{Summary, summary};
 pub use settings::{Compaction, Limits};
 pub use title::of_session as session_name;
 pub use tools::specs as tool_specs;
+pub use tools::web::{SERVICES as SEARCH_SERVICES, SearchService, WebSearch};
 
 const MAX_LANES: u32 = 16;
 /// How long runs get to save their open step when the engine stops.
@@ -67,6 +70,7 @@ pub struct Options {
     pub project: PathBuf,
     /// One step per line. Next to it are `<session_file>.layers`, which keeps layer ids from repeating,
     /// `<session_file>.notes` with summaries, `<session_file>.model` with the model chosen in it,
+    /// `<session_file>.salt` with a number that the placeholders of hidden secrets are made with,
     /// `<session_file>.damaged-<time>` where a part could not be read, and the folder `<session_file>.media` with pictures and PDFs.
     pub session_file: PathBuf,
     /// Model replies allowed in one run.
@@ -83,6 +87,10 @@ pub struct Options {
     pub check_timeout_secs: u64,
     /// More tools for the model, such as those of MCP servers.
     pub extra_tools: Option<Arc<dyn ExtraTools>>,
+    /// Hides what looks like a credential from the company that runs the model.
+    pub hide_secrets: bool,
+    /// Searches the web. Without it there is no tool for that.
+    pub web_search: Option<WebSearch>,
     /// Makes other models for `SetModel`. Without it the model stays.
     pub models: Option<Arc<dyn Models>>,
     /// The effort the first model was made with, to show it.
@@ -121,6 +129,8 @@ impl Options {
             limits: Limits::default(),
             check_timeout_secs: 600,
             extra_tools: None,
+            hide_secrets: true,
+            web_search: None,
             models: None,
             effort: None,
             interactive: false,
@@ -185,6 +195,7 @@ pub fn start(
             guest,
         }),
         media: Arc::new(media::Store::new(&opts.session_file)),
+        secrets: secrets::Secrets::open(&opts.session_file, &session.tree, opts.hide_secrets),
         // Without any, the tool to start them is not there.
         helpers: Semaphore::new(opts.limits.helpers as usize),
         learned: Mutex::default(),
@@ -279,6 +290,7 @@ struct Engine {
     /// Who did the work of agents and lanes.
     book: whose::Book,
     media: Arc<media::Store>,
+    secrets: Option<secrets::Secrets>,
     /// Places for agents that work for a run.
     helpers: Semaphore,
     /// By name of the model.

@@ -22,6 +22,7 @@ mod programs;
 mod relay;
 mod rooms;
 mod run;
+mod search;
 mod servers;
 mod setup;
 mod shelf;
@@ -449,6 +450,11 @@ impl Job {
         opts.check_timeout_secs = s.user.check_timeout_secs.unwrap_or(opts.check_timeout_secs);
         opts.compaction = s.user.compaction.clone();
         opts.limits = s.user.tools.clone();
+        opts.hide_secrets = s.user.hide_secrets.unwrap_or(true);
+        // The demo has nothing to look up.
+        if self.places.is_some() {
+            opts.web_search = search::ready(&s.user.search);
+        }
         // The demo is the same on every machine.
         if s.user.diagnostics.enabled && self.places.is_some() {
             let tools = diagnose::Tools::new(files.clone(), &s.user.diagnostics);

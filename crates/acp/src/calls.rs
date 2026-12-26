@@ -111,6 +111,10 @@ pub fn begin(run: RunId, call: &ToolCall, project: &Path) -> Value {
             "fetch",
             format!("Read {}", one_line(args.str(&["url"]), 300)),
         ),
+        "web_search" => (
+            "fetch",
+            format!("Search the web for {}", one_line(args.str(&["query"]), 300)),
+        ),
         "skill" => (
             "read",
             format!(

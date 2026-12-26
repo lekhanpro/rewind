@@ -112,6 +112,7 @@ impl Run {
     /// Replaces the whole conversation up to here with a summary, for every run that goes on from here.
     async fn compact(&mut self, keep: &str) -> anyhow::Result<End> {
         let parts = self.parts();
+        self.tell_hidden();
         let last = parts.last().context("there is nothing to summarise")?.step;
         let size = |note: Option<&compact::Note>| context::size(&context::build(&parts, note));
         let before = size(None);

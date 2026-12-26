@@ -2720,6 +2720,7 @@ dependencies = [
  "async-trait",
  "blake3",
  "futures",
+ "regex",
  "reqwest",
  "rw-core",
  "rw-ext",

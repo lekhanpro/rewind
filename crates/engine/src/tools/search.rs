@@ -59,7 +59,11 @@ pub async fn grep(cx: &Cx<'_>, a: Grep) -> anyhow::Result<String> {
         Some(0) => Ok(list(
             r.output
                 .lines()
-                .map(|l| head(l.strip_prefix("./").unwrap_or(l), 400).to_string()),
+                .map(|l| l.strip_prefix("./").unwrap_or(l))
+                .map(|l| match head(l, 400) {
+                    all if all.len() == l.len() => all.to_string(),
+                    part => format!("{part} [line cut]"),
+                }),
             MAX_MATCHES,
             "No matches.",
         )),

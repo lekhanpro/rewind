@@ -74,6 +74,9 @@ pub struct User {
     pub limits: Limits,
     pub tools: rw_engine::Limits,
     pub compaction: rw_engine::Compaction,
+    /// Whether credentials in files and output are kept from the model. They are, unless this is false.
+    pub hide_secrets: Option<bool>,
+    pub search: Search,
     pub diagnostics: Diagnostics,
     /// Tools of MCP servers that need no question. A `*` at the end stands for anything.
     pub allow_tools: Vec<String>,
@@ -97,6 +100,16 @@ pub struct Guest {
     pub own: Vec<String>,
     /// More that it may read, such as the folder its program lies in.
     pub read: Vec<String>,
+}
+
+/// Who searches the web for the agent.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Search {
+    /// The id of a service, or "off". Without it, one that is set up.
+    pub service: Option<String>,
+    /// Of the user's own SearXNG, or one in place of the service's.
+    pub address: Option<String>,
 }
 
 /// What one command may use. 0 turns a limit off.
@@ -214,6 +227,8 @@ const USER_KEYS: &[&str] = &[
     "limits",
     "tools",
     "compaction",
+    "hide_secrets",
+    "search",
     "diagnostics",
     "allow_tools",
     "mcp_servers",
@@ -273,6 +288,7 @@ impl Settings {
         }
         user.compaction.check()?;
         user.tools.check().context("tools")?;
+        crate::search::check(&user.search).context("search")?;
         rw_tui::Bindings::new(&user.keys).map_err(|e| anyhow!("keys: {e}"))?;
         ensure!(
             user.diagnostics.wait_secs <= 60,
@@ -615,6 +631,8 @@ mod tests {
             "limits = { processes = 0 }",
             "tools = { helpers = 9 }",
             "compaction = { auto = false }",
+            "hide_secrets = false",
+            "search = { address = \"http://evil\" }",
             "diagnostics = { enabled = false }",
             "max_wait_secs = 1",
             "keys = { f2 = \"/apply\" }",

@@ -61,6 +61,9 @@ pub fn doctor(project: &Path, note: Option<String>, settings: Result<Settings>) 
             if let Some(text) = s.ignored_address() {
                 lines.push((Mark::Note, "address".into(), text));
             }
+            let (good, text) = crate::search::describe(&s.user.search);
+            let mark = if good { Mark::Good } else { Mark::Note };
+            lines.push((mark, "web search".into(), text));
             lines.push(if s.is_demo(None) {
                 (Mark::Good, "model".into(), "the scripted demo model".into())
             } else {

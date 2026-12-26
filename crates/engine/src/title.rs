@@ -117,6 +117,8 @@ fn of_call(call: &ToolCall) -> String {
         "todo" => "Update the list".into(),
         "task" => format!("Ask an agent: {}", arg(&["title", "description"])),
         "fetch" => format!("Fetch {}", arg(&["url"])),
+        "load_tools" => "Look for tools".into(),
+        "web_search" => format!("Search the web for {}", arg(&["query"])),
         other => format!("Call {other}"),
     };
     label.trim().to_string()

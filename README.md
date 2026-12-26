@@ -126,6 +126,15 @@ Kept keys lie in the key store of your desktop, or without one in a file that on
 
 Ollama gives models 4,096 tokens of context on machines with less than 24 GiB of video memory, which is too little for any coding agent. [Its documentation](https://docs.ollama.com/context-length) advises at least 64,000 for this: `OLLAMA_CONTEXT_LENGTH=64000 ollama serve`.
 
+## Searching the web
+
+The agent can read a page when it knows the address. To let it search as well, connect a service of your own. You are asked before the first search of a session, and `--allow-network` agrees beforehand.
+
+- **Tavily**: `rewind keys add tavily`, or the key in `TAVILY_API_KEY`. [1,000 searches a month are free](https://docs.tavily.com/documentation/api-credits), without a card. [Its terms](https://www.tavily.com/terms) let it use what is searched for to improve its products.
+- **Your own SearXNG**: `address` under `[search]` in the config. It has to give out JSON, which [is off at first](https://docs.searxng.org/dev/search_api.html).
+
+Brave, Exa, Serper and Firecrawl are left out: Rewind keeps results in the session, and their terms forbid that or do not make clear that it is allowed. An MCP server of theirs can be added with `/mcp`.
+
 ## Configuration
 
 `rewind init-config` writes `~/.config/rewind/config.toml` with every setting explained and switched off. `[keys]` there sets your own keys, and `notify` says when it rings. A project can have a `rewind.toml`, but only with instructions, a check command and a limit of turns, because it may come from a stranger.
@@ -146,7 +155,7 @@ Commands of the agent run in a sandbox made with bubblewrap. There they
 
 What this does **not** cover:
 
-- The agent can read everything in the project, a `.env` file with passwords included, and what it reads goes to the provider you chose.
+- The agent can read everything in the project, and what it reads goes to the provider you chose. [Values that look like secrets](docs/secrets.md) are replaced with placeholders first: keys in formats that Rewind knows, private keys, and passwords and tokens beside a name that says so, as in most `.env` files. That finds many, not all. Whatever must not leave your computer does not belong in the project.
 - MCP servers, and hooks for prompts and for the end of a run, are programs of yours and run outside. You are asked before one starts for the first time.
 - A command that you gave the network can send away what it can read, which includes the project.
 - What you apply is then in your folder and runs with your rights. Look at it first.

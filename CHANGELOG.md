@@ -2,6 +2,12 @@
 
 Notable changes for people who use Rewind. Versions follow [Semantic Versioning](https://semver.org); before 1.0 a new minor version may change settings and commands.
 
+## Unreleased
+
+- The agent can search the web, with a key of your own for Tavily or your own SearXNG. `rewind keys add tavily` or `[search]` in the config sets it up; without it nothing changes.
+- Values that look like secrets in files and output are replaced with placeholders before they go to the provider, and put back in the files and commands of the agent. `hide_secrets = false` turns it off. [What it finds and what not](docs/secrets.md).
+- When MCP servers bring so many tools that their descriptions take more than 5 percent of the context, the model gets a list of names and adds the tools it needs. `mcp_percent` under `[tools]` sets the limit.
+
 ## 0.1.0 (2026-12-26)
 
 The first version.

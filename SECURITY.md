@@ -24,7 +24,7 @@ These are promises, and breaking one of them is a security problem:
 
 These are not, because Rewind does not claim them:
 
-- The model reads files of the project, `.env` included, and they go to the provider you chose.
+- The model reads files of the project, `.env` included, and they go to the provider you chose. What looks like a secret is [replaced first](docs/secrets.md), but not everything is recognised. One that gets through is worth an ordinary issue, with a made-up value in the same format.
 - A command that you gave network access sends data away.
 - Text in a project talks the model into doing something in the sandbox.
 - An attack on the Linux kernel from inside the sandbox.

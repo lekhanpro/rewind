@@ -3,6 +3,7 @@
 mod edit;
 pub mod fetch;
 pub mod search;
+pub mod web;
 
 use crate::settings::Limits;
 use crate::text::{cut_middle, head, tail};
@@ -268,7 +269,7 @@ pub fn specs_with(limits: &Limits) -> Vec<ToolSpec> {
 
 /// Whether it leaves everything as it is, so that plan mode and explorers have it.
 pub fn only_looks(name: &str) -> bool {
-    matches!(name, "read" | "ls" | "grep" | "glob" | "fetch")
+    matches!(name, "read" | "ls" | "grep" | "glob" | "fetch" | web::TOOL)
 }
 
 /// The arguments as an object, also when they came as text.

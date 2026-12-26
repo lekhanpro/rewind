@@ -42,6 +42,9 @@ pub struct Limits {
     pub max_command_secs: u64,
     /// The most a command returns to the model. Files are shown in parts of about the same size.
     pub output_bytes: usize,
+    /// How much of the context the descriptions of all MCP tools together may take, in percent. When they are larger, the
+    /// model gets their names and adds those it needs.
+    pub mcp_percent: u8,
 }
 
 impl Default for Limits {
@@ -51,6 +54,7 @@ impl Default for Limits {
             command_secs: 120,
             max_command_secs: 600,
             output_bytes: 30_000,
+            mcp_percent: 5,
         }
     }
 }
@@ -80,6 +84,7 @@ impl Limits {
             (2_000..=1_000_000).contains(&self.output_bytes),
             "output_bytes must be from 2000 to 1000000"
         );
+        ensure!(self.mcp_percent <= 100, "mcp_percent must be 100 at most");
         Ok(())
     }
 

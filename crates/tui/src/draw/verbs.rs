@@ -62,6 +62,23 @@ pub fn words(call: &ToolCall) -> (&'static str, &'static str, String) {
             ("Searching for", "Searched for", what)
         }
         "fetch" => ("Fetching", "Fetched", one_line(arg(call, &["url"]))),
+        "web_search" => (
+            "Searching the web for",
+            "Searched the web for",
+            one_line(arg(call, &["query"])),
+        ),
+        "load_tools" => {
+            let names = call.args["names"].as_array().into_iter().flatten();
+            let names: Vec<_> = names.filter_map(Value::as_str).collect();
+            match names.is_empty() {
+                true => (
+                    "Looking for tools with",
+                    "Looked for tools with",
+                    one_line(arg(call, &["search"])),
+                ),
+                false => ("Adding tools", "Added tools", one_line(&names.join(", "))),
+            }
+        }
         "task" => (
             "Handing over",
             "Handed over",
@@ -216,6 +233,7 @@ pub fn undone(call: &ToolCall) -> &'static str {
         "ls" => "Did not list",
         "grep" | "glob" => "Did not search for",
         "fetch" => "Did not fetch",
+        "web_search" => "Did not search the web for",
         "task" => "Did not hand over",
         "workflow" => "Did not start the workflow",
         "remember" => "Did not remember",
@@ -252,7 +270,7 @@ fn only_the_test_itself_says_that_it_passed() {
 
 pub fn act(call: &ToolCall) -> Act {
     match call.name.as_str() {
-        "read" | "grep" | "glob" | "ls" | "fetch" => Act::Read,
+        "read" | "grep" | "glob" | "ls" | "fetch" | "web_search" => Act::Read,
         "write" | "edit" => Act::Type,
         "check" => Act::Test,
         _ if is_test(call) => Act::Test,

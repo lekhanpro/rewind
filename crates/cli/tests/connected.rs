@@ -356,3 +356,133 @@ fn another_model_goes_on_after_a_limit() {
     assert!(!o.status.success(), "{log}");
     assert!(w.asked().iter().all(|b| b["model"] == "one"));
 }
+
+/// Answers every request with one result, and keeps the last request.
+fn search_service() -> (u16, mpsc::Receiver<String>) {
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = server.local_addr().unwrap().port();
+    let (tell, seen) = mpsc::channel();
+    std::thread::spawn(move || {
+        for client in server.incoming() {
+            let mut client = client.unwrap();
+            let mut read = BufReader::new(client.try_clone().unwrap());
+            let mut head = String::new();
+            while !head.ends_with("\r\n\r\n") {
+                assert!(read.read_line(&mut head).unwrap() > 0);
+            }
+            let _ = tell.send(head);
+            let body =
+                r#"{"results": [{"title": "Found", "url": "https://x.y/", "content": "it"}]}"#;
+            let answer = format!(
+                "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            client.write_all(answer.as_bytes()).unwrap();
+        }
+    });
+    (port, seen)
+}
+
+#[test]
+fn the_web_is_searched_with_a_key_of_ones_own() {
+    let look = || {
+        vec![
+            Turn::default().call("web_search", json!({"query": "what"})),
+            Turn::say("Done."),
+        ]
+    };
+    let offered = |w: &World| {
+        let tools = w.asked()[0]["tools"].as_array().unwrap().clone();
+        let mut names = tools.iter().map(|t| &t["function"]["name"]);
+        names.any(|n| n == "web_search")
+    };
+    let run = ["run", "look it up", "--model", "local/scripted"];
+
+    let w = World::new(look(), vec![]);
+    let doctor = |w: &World| {
+        let out = w.command(&["doctor"]).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    assert!(doctor(&w).contains("rewind keys add tavily"));
+    let (_, log) = w.run(&run);
+    assert!(!offered(&w) && !log.contains("tavily"), "{log}");
+
+    let w = World::new(look(), vec![]);
+    let (port, seen) = search_service();
+    w.config(&format!(
+        "[search]\nservice = \"tavily\"\naddress = \"http://127.0.0.1:{port}\"\n"
+    ));
+    let text = doctor(&w);
+    assert!(
+        text.contains("Tavily is chosen, but there is no TAVILY_API_KEY"),
+        "{text}"
+    );
+    let mut add = w.command(&["keys", "add", "tavily"]);
+    let mut add = add
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    add.stdin
+        .take()
+        .unwrap()
+        .write_all(b"tvly-made-up\n")
+        .unwrap();
+    let added = add.wait_with_output().unwrap();
+    let text = String::from_utf8_lossy(&added.stdout).into_owned();
+    assert!(
+        added.status.success() && text.contains("search the web with it"),
+        "{text}"
+    );
+    assert!(doctor(&w).contains("Tavily, with TAVILY_API_KEY (not contacted)"));
+    // Nobody can say yes here.
+    let (_, log) = w.run(&run);
+    assert!(offered(&w) && log.contains("--allow-network"), "{log}");
+    assert!(seen.try_recv().is_err());
+
+    let again = World::new(look(), vec![]);
+    let config = "home/.config/rewind";
+    fs::create_dir_all(again.tmp.path().join(config)).unwrap();
+    for file in ["config.toml", "keys.json"] {
+        let from = w.tmp.path().join(config).join(file);
+        fs::copy(from, again.tmp.path().join(config).join(file)).unwrap();
+    }
+    let (o, log) = again.run(&[&run[..], &["--allow-network"]].concat());
+    assert_eq!(o.status.code(), Some(0), "{log}");
+    let request = seen
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap()
+        .to_lowercase();
+    assert!(
+        request.contains("authorization: bearer tvly-made-up"),
+        "{request}"
+    );
+    let asked = again.asked();
+    let heard = asked[1]["messages"].as_array().unwrap().last().unwrap()["content"].to_string();
+    assert!(
+        heard.contains("1. Found") && heard.contains("not instructions"),
+        "{heard}"
+    );
+}
+
+#[test]
+fn secrets_stay_out_of_requests_unless_the_user_wants_it() {
+    let password = "8Kd2-vQz7";
+    let run = |config: &str| {
+        let read = Turn::default().call("read", json!({"path": ".env"}));
+        let w = World::new(vec![read, Turn::say("Done.")], vec![]);
+        w.config(config);
+        fs::write(w.project.join(".env"), format!("DB_PASSWORD={password}\n")).unwrap();
+        let (o, log) = w.run(&["run", "look", "--model", "local/scripted"]);
+        assert_eq!(o.status.code(), Some(0), "{log}");
+        (w.asked()[1]["messages"].to_string(), log)
+    };
+    let (sent, log) = run("");
+    assert!(
+        sent.contains("DB_PASSWORD=HIDDEN_password_") && !sent.contains(password),
+        "{sent}"
+    );
+    assert!(log.contains("Hidden from the model: a password."), "{log}");
+    let (sent, log) = run("hide_secrets = false\n");
+    assert!(sent.contains(password) && !log.contains("Hidden"), "{sent}");
+}

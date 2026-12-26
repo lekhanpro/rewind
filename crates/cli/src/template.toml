@@ -20,6 +20,11 @@
 # Let commands use the network without asking first.
 #allow_network = false
 
+# Keys, private keys and passwords that stand in files and output are replaced with words such as HIDDEN_password_1a2b...
+# before they go to the provider. Where the model uses such a word in a file or a command, the real value takes its place.
+# It finds what looks like a secret, not every secret.
+#hide_secrets = true
+
 # Folders commands can read besides the project. Everything else in your home folder is hidden from them.
 #expose = ["~/Projects/shared"]
 
@@ -83,6 +88,9 @@
 #max_command_secs = 600
 # The most output of one command that the model gets to see.
 #output_bytes = 30000
+# How much of the context the descriptions of all MCP tools together may take, in percent. When they are larger, the model
+# gets a list of their names and adds those it needs. 0 for always, 100 for never.
+#mcp_percent = 5
 
 # When a conversation gets too long, its older part is replaced with a summary for the model. What you said stays word for
 # word, and the session keeps everything. /compact does it at once.
@@ -96,6 +104,14 @@
 #model = "anthropic/claude-haiku-5-5"
 # What they must never leave out.
 #keep = "Names of tables and open questions."
+
+# Lets the agent search the web, with a service of your own. A key is enough: `rewind keys add tavily`. Rewind has none, so
+# without this the agent can only read pages whose address it knows. You are asked before the first search of a session.
+#[search]
+# tavily, searxng, or off. Without this, the one that is set up.
+#service = "searxng"
+# Your own SearXNG. It has to give out JSON: `json` in the list `formats` under `search` in its settings.yml.
+#address = "http://localhost:8888"
 
 # After a step that changes files, installed language servers and compilers look at them, and the model hears of new
 # problems. They run in a sandbox without network. /diagnostics shows them.

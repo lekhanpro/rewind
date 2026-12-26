@@ -2,9 +2,9 @@
 
 A coding agent for the Linux terminal. It works on a copy of your project, keeps every step, and lets you go back to any of them, files and conversation together. Your folder changes only when you say so.
 
-![The home screen of Rewind: a koi pond made of dots, the name, and a glass prompt in the middle](docs/picture.png)
+![Rewind at work: a task goes wrong, the tape goes back to the start, three lanes race, and the winner is applied](docs/film.webp)
 
-One of eleven living home screens; `/theme` shows the others.
+One real session with the scripted model that comes with it, waits sped up. The pond is one of eleven living home screens, and `/theme` shows the others. **[See them live](https://lekhanpro.github.io/rewind/).**
 
 > **Early version.** It works, and it is tested, but only with scripted models and stand-in accounts, and it has had few users.
 
@@ -12,15 +12,19 @@ One of eleven living home screens; `/theme` shows the others.
 
 You need Linux 5.11 or newer and [bubblewrap](https://github.com/containers/bubblewrap) 0.11 or newer. Ubuntu 24.04 ships an older one; `rewind setup` then shows how to get a newer one, as it does for every other problem of this kind.
 
-There is no release to download yet, so for now you build it: with Rust 1.90 or newer and a C compiler, in a copy of this repository:
-
 ```sh
-cargo install --locked --path crates/cli
+curl -fsSL https://github.com/lekhanpro/rewind/releases/latest/download/install.sh | sh
 ```
 
-The first build takes several minutes. It puts one program into `~/.cargo/bin`, and `cargo uninstall rewind` takes it out again. There are also a [PKGBUILD](packaging/PKGBUILD) for Arch and a [Nix flake](packaging/flake.nix).
+The [script](install.sh) compares checksums, writes only to your home folder, and never asks for sudo. `rewind update` gets the next version, and `sh install.sh --uninstall` takes everything out again. Each [release](https://github.com/lekhanpro/rewind/releases) also has a `.deb` and an archive. They are for x86-64; on ARM, build it.
 
-Later, each release will have a `.deb` and an [install.sh](install.sh), which compares checksums, writes only below `~/.local`, and never asks for sudo.
+To build it, you need Rust 1.90 or newer, a C compiler and some minutes:
+
+```sh
+cargo install --locked --git https://github.com/lekhanpro/rewind rewind
+```
+
+There are also a [PKGBUILD](packaging/PKGBUILD) for Arch and a [Nix flake](packaging/flake.nix).
 
 ## Two minutes
 

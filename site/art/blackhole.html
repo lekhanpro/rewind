@@ -1,0 +1,249 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>rewind</title><style>@import url('https://fonts.googleapis.com/css2?family=Julius+Sans+One&family=JetBrains+Mono:wght@400;500;700&display=block');html,body{margin:0;height:100%;overflow:hidden}canvas{display:block;width:100vw;height:100vh}</style></head><body><canvas id="c"></canvas><script>
+// Black hole. An original picture, computed: every ray of light is followed backwards from the eye through a Schwarzschild field,
+// to the hot disk, to the sky behind, or into the hole. Printed as halftone dots on a 200 by 100 grid. No image is embedded.
+// Studied, not copied: J.-P. Luminet's ink-dot plate of 1979, J. Schnittman's NASA visualisation (SVS 13326), James et al. 2015 (arXiv 1502.03808), Hubble's Einstein rings.
+// The idea of printing a scene as dots was learned from ascii.rest (MIT); scene and code are our own. Logo: Julius Sans One, Luciano Vergara (OFL).
+const cl=v=>v<0?0:v>1?1:v,sm=(a,b,v)=>{const k=cl((v-a)/(b-a));return k*k*(3-2*k)},mix=(a,b,k)=>a+(b-a)*k,S=Math.sin,C=Math.cos,PI=Math.PI,TAU=2*PI
+const hash=(x,y)=>{let h=Math.imul(x|0,374761393)+Math.imul(y|0,668265263);h=Math.imul(h^(h>>>13),1274126177);return((h^(h>>>16))>>>0)/4294967296}
+// smooth noise, periodic in x with period px
+const noise=(x,y,px)=>{const i=Math.floor(x),j=Math.floor(y),f=x-i,g=y-j,u=f*f*(3-2*f),v=g*g*(3-2*g),m=k=>((k%px)+px)%px,a=hash(m(i),j),b=hash(m(i+1),j),c=hash(m(i),j+1),d=hash(m(i+1),j+1);return a+(b-a)*u+(c-a)*v+(a-b-c+d)*u*v}
+const W=200,H=100,SS=3,N=W*H
+const Q=new URLSearchParams('?theme=dark&t=2'),LIGHT=Q.get('theme')=='light'
+// ---------------------------------------------------------------- palette: [colour, dot size 0..4]
+const TH=LIGHT?{page:'#f1e9d8',ground:'#efe6d3',ink:'#2a2018',dim:'#7a6a55',box:'#e7dcc5',acc:'#a3531a',logo:'#3a2a1c',body:'#d3b58b',dot:'#a3531a',
+  sky:[['#e2d5bc',1],['#d6c6a8',1],['#c9b592',2]],star:[['#b9a586',2],['#8d795f',3],['#4d3d2e',4]],
+  fire:[['#e0cda8',1],['#dcc49a',2],['#d2b07c',2],['#c89a5c',3],['#b98040',3],['#a4662c',4],['#8b4e20',4],['#6f3a19',4],['#532a15',4],['#392013',4],['#24150e',4]]}
+ :{page:'#050507',ground:'#050508',ink:'#f2e8d5',dim:'#857c70',box:'#100f12',acc:'#f0b45a',logo:'#f6e6c4',dot:'#f0b45a',
+  sky:[['#10131f',1],['#151a2a',1],['#1a2136',2],['#242d47',2],['#323d5b',2]],star:[['#4a5470',1],['#7c87a3',2],['#b9c1d2',2],['#fff6e4',3],['#ffffff',4]],ember:[['#26100e',1],['#3a1610',2],['#571f11',2],['#7a2f14',3],['#a04719',3],['#c56424',3],['#e08a3e',4],['#f0b46c',4]],
+  fire:[['#26130f',1],['#321810',2],['#4a2412',2],['#653415',2],['#824818',3],['#a05f1f',3],['#bd7829',3],['#d69238',3],['#e8ac4e',4],['#f3c46c',4],['#f9d791',4],['#fde7b8',4],['#fff3dc',4],['#fffcf6',4]]}
+// ---------------------------------------------------------------- time: forward, rest, back along the same path
+const LOOP=24
+const glide=u=>{const r=.32;u=cl(u);const v=1/(1-r),f=x=>v*(x/2-r/(2*PI)*S(PI*x/r));return u<r?f(u):u>1-r?1-f(1-u):v*(u-r/2)}
+const clock=t=>{t=((t%LOOP)+LOOP)%LOOP;return t<.6?0:t<12?glide((t-.6)/11.4):t<13.4?1:t<23.4?1-glide((t-13.4)/10):0}
+// ---------------------------------------------------------------- the camera and the field; the mass of the hole is 1
+// the size and place of the hole are chosen so that the ring of light meets the grid squarely at its four ends
+const P={D:70,el:5*PI/180,roll:-6*PI/180,cx:100,cy:51,M:5.12,rin:6,rout:32,dop:1.7,ring:1,cool:.80}
+const CZ=S(P.el),CX=C(P.el)
+// one ray, by its impact parameter: u=1/r as a function of the angle swept around the hole, u''=3u^2-u
+const hitC=[],hitR=[],hitP=[],hitW=[],hitB=[],skyV=new Float32Array(N*3),skyN=new Float32Array(N),veil=new Float32Array(N),ringH=new Float32Array(N),body=new Float32Array(N),disc=new Uint8Array(N),gsum=new Float32Array(N),gwt=new Float32Array(N)
+const flux=r=>1.06*Math.pow(6/r,.86)*sm(P.rin*.985,P.rin*1.10,r)*sm(P.rout,P.rout*.52,r)
+// every cell is sampled 3 by 3; cells on the thin ring of light around the shadow, 9 by 9
+const NA=180,RW=new Float32Array(NA),RG=new Float32Array(NA)
+const TW=1024,TR=512,L0=Math.log(5),L1=Math.log(48),RQ=new Float32Array(81)
+const trace=()=>{const cr=C(P.roll),sr=S(P.roll),u0=1/P.D,h=.06,RC=P.D*Math.tan(Math.asin(Math.sqrt(27*(1-2/P.D))/P.D))
+ for(let j=0;j<N;j++){const y=j/W|0,x=j%W,ds=Math.hypot(x+.5-P.cx,y+.5-P.cy)/P.M-RC,ss=Math.abs(ds)<.35?9:SS,n=ss*ss
+ const h0=hitR.length,Lr=RQ.fill(0);for(let q=0;q<n;q++){const X0=(x+(q%ss+.5)/ss-P.cx)/P.M,Y0=-(y+((q/ss|0)+.5)/ss-P.cy)/P.M,X=X0*cr+Y0*sr,Y=-X0*sr+Y0*cr
+  const rho=Math.hypot(X,Y)+1e-6,al=Math.atan(rho/P.D),b=P.D*S(al)/Math.sqrt(1-2/P.D)
+  const ex=X/rho,ey=Y/rho,ez=ey*CX,exx=-ey*CZ,eyy=ex // the direction across the line of sight; the camera looks from (CX,0,CZ)
+  let u=u0,ord=0,v=Math.sqrt(Math.max(0,1/(b*b)-u*u*(1-2*u))),f=0,T=1,fc=Math.atan2(-CZ,ez);if(fc<=0)fc+=PI
+  const lz=b*CX*eyy // the turning of the light about the axis of the disk
+  let end=0
+  for(let k=0;k<420;k++){const a1=3*u*u-u,u2=u+h/2*v,v2=v+h/2*a1,a2=3*u2*u2-u2,u3=u+h/2*v2,v3=v+h/2*a2,a3=3*u3*u3-u3,u4=u+h*v3,v4=v+h*a3,a4=3*u4*u4-u4
+   const nu=u+h/6*(v+2*v2+2*v3+v4),nv=v+h/6*(a1+2*a2+2*a3+a4),e=nu<=0?h*u/(u-nu):h
+   if(fc<=f+e){const r=1/(u+(nu-u)*(fc-f)/h);if(r>P.rin*.98&&r<P.rout){const om=Math.pow(r,-1.5),g=Math.sqrt(1-3/r)/(1+om*lz),px=r*(CX*C(fc)+exx*S(fc)),py=r*eyy*S(fc)
+      const w=flux(r)*Math.pow(g,P.dop)*T/n,op=.93*sm(P.rout,P.rout*.6,r)*sm(P.rin*.98,P.rin*1.08,r)
+      if(fc>4.3){const a=((Math.atan2(Y0,X0)/TAU+1)*NA|0)%NA;RW[a]+=w;RG[a]+=w*g}else{if(!ord)Lr[q]=r;hitC.push(j);hitR.push(r);hitB.push(ord?-1:q);hitP.push(Math.atan2(py,px));hitW.push(w);T*=1-op}
+      gsum[j]+=w*g;gwt[j]+=w}
+     fc+=PI;ord++}
+   f+=e;if(nu<=0){end=1;break}if(nu>.5)break;u=nu;v=nv}
+  if(!end)body[j]+=T/n
+  else{skyV[j*3]+=CX*C(f)+exx*S(f);skyV[j*3+1]+=eyy*S(f);skyV[j*3+2]+=CZ*C(f)+ez*S(f);skyN[j]+=1/n;veil[j]+=T/n}}
+ for(let k=h0;k<hitB.length;k++){const q=hitB[k];if(q<0){hitB[k]=0;continue}const o=q+ss<n?q+ss:q-ss,b=Lr[o]?Math.abs(Math.log(Lr[o]/hitR[k]))*TR/(L1-L0)/2:0;hitB[k]=b<3?0:b<6?1:b<12?2:3}}
+ for(let j=0;j<N;j++){const l=Math.hypot(skyV[j*3],skyV[j*3+1],skyV[j*3+2])||1;skyV[j*3]/=l;skyV[j*3+1]/=l;skyV[j*3+2]/=l;}
+ mkRing(RC*P.M)
+ blur(gsum,1);blur(gwt,1);for(let j=0;j<N;j++)gsum[j]=gwt[j]>1e-4?gsum[j]/gwt[j]:1}
+// the ring of light: brightness by angle from the traced rays, drawn as one even circle whose light is shared between neighbouring cells
+const mkRing=RR=>{const TT=body.map((v,j)=>v+veil[j]);blur(TT,2)
+ for(const A of[RW,RG])for(let k=0;k<3;k++){const B=A.slice(),r=4;for(let i=0;i<NA;i++){let s=0;for(let d=-r;d<=r;d++)s+=B[(i+d+NA)%NA];A[i]=s/(2*r+1)}}
+ let top=0;for(let i=0;i<NA;i++)top=Math.max(top,RW[i])
+ for(let j=0;j<N;j++){const x=j%W+.5-P.cx,y=P.cy-(j/W|0)-.5,D=Math.hypot(x,y)-RR-.25,d=Math.abs(D);disc[j]=D<.3?1:0;if(d>1.3)continue
+  const a=(Math.atan2(y,x)/TAU+1)*NA-.5,i=Math.floor(a),f=a-i,q=A=>A[i%NA]*(1-f)+A[(i+1)%NA]*f,w=q(RW),g=q(RG)/(w||1),c=cl(1.16-d);if(c<.25)continue
+  const e=P.ring*1.15*Math.pow(g,1.3)*Math.max(LIGHT?.45:0,sm(.05,.42,w/top))*Math.pow(c,1.25)*Math.max(LIGHT&&y<-6?.55:0,sm(.25,.85,body[j]+veil[j])*sm(.30,.92,TT[j]));ringH[j]=e;gsum[j]+=e*g;gwt[j]+=e}}
+// ---------------------------------------------------------------- the disk: streaks drawn out along the orbits
+// four copies, each softer across the orbits: where the disk is seen nearly edge on, one dot covers many streaks and must show their average
+const TEX=new Float32Array(TW*TR*4)
+const mkTex=()=>{for(let i=0;i<TR;i++)for(let k=0;k<TW;k++){const a=k/TW,r=i/TR
+  const f=.18*noise(a*2,r*30,2)+.28*noise(a*4,r*74+40,4)+.30*noise(a*8,r*132+90,8)+.24*noise(a*18,r*210+200,18),big=noise(a*3,r*8+7,3),fil=1-Math.abs(noise(a*3,r*96+400,3)*2-1),fi2=1-Math.abs(noise(a*2,r*60+600,2)*2-1)
+  TEX[i*TW+k]=(.20+1.15*sm(.33,.70,f)+1.1*Math.pow(fil,10)*sm(.3,.7,big))*(1-.72*Math.pow(fi2,7))*(.55+.85*sm(.2,.8,big))*(.52+.96*sm(.22,.78,.6*noise(a*26,r*44+700,26)+.4*noise(a*52,r*90+800,52)))}
+ for(let m=1;m<4;m++){const R=[0,4,9,16][m],o=m*TW*TR;for(let k=0;k<TW;k++){let s=0;const at=i=>TEX[Math.max(0,Math.min(TR-1,i))*TW+k];for(let i=-R;i<=R;i++)s+=at(i);for(let i=0;i<TR;i++){TEX[o+i*TW+k]=s/(2*R+1);s+=at(i+R+1)-at(i-R)}}}}
+const tex=(lr,ph,m)=>{let y=(lr-L0)/(L1-L0)*TR;y=y<0?0:y>TR-2?TR-2:y;let x=ph/TAU*TW;x-=Math.floor(x/TW)*TW;const i=y|0,k=x|0,f=y-i,g=x-k,k1=(k+1)&(TW-1),a=(m*TR+i)*TW,b=a+TW
+ return(TEX[a+(k&(TW-1))]*(1-g)+TEX[a+k1]*g)*(1-f)+(TEX[b+(k&(TW-1))]*(1-g)+TEX[b+k1]*g)*f}
+// ---------------------------------------------------------------- picture
+const BAY=[0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5].map(v=>(v+.5)/16-.5)
+const heat=new Float32Array(N),glow=new Float32Array(N),tmp=new Float32Array(N),star=new Float32Array(N),dust=new Float32Array(N)
+let HB,HC,HR,HP,HW,HL
+const blur=(a,r)=>{for(let k=0;k<2;k++){for(let y=0;y<H;y++){let s=0;for(let d=-r;d<=r;d++)s+=a[y*W+Math.max(0,Math.min(W-1,d))];for(let x=0;x<W;x++){tmp[y*W+x]=s/(2*r+1);s+=a[y*W+Math.min(W-1,x+r+1)]-a[y*W+Math.max(0,x-r)]}}
+ for(let x=0;x<W;x++){let s=0;for(let d=-r;d<=r;d++)s+=tmp[Math.max(0,Math.min(H-1,d))*W+x];for(let y=0;y<H;y++){a[y*W+x]=s/(2*r+1);s+=tmp[Math.min(H-1,y+r+1)*W+x]-tmp[Math.max(0,y-r)*W+x]}}}}
+// sky: a band of far starlight and dust, seen through the lens
+const SKW=512,SKH=256,SKY=new Float32Array(SKW*SKH)
+const mkSky=()=>{for(let y=0;y<SKH;y++)for(let x=0;x<SKW;x++){const a=x/SKW,lat=(y/SKH-.5)*PI,w=lat+.16*(noise(a*8,3,8)-.5);const f=.55*noise(a*14,y*.055,14)+.30*noise(a*34,y*.12+50,34)+.15*noise(a*80,y*.28+90,80)
+  const band=Math.exp(-((w/.30)**2)),rift=sm(.10,.0,Math.abs(w+.05*(noise(a*30,9,30)-.5)))*sm(.35,.65,noise(a*20,y*.14+20,20));SKY[y*SKW+x]=band*(.35+.75*sm(.25,.8,f))*(1-.6*rift)+.12*f}}
+const yaw=p=>.10-.24*p
+// stars: for each, the table gives the impact parameter whose ray, bent by the hole, ends on the star
+const NB=1600,bA=new Float32Array(NB),bX=new Float32Array(NB) // swept angle -> place on the screen, in units of M
+const mkLens=()=>{let m=0;const R=[];for(let i=0;i<NB;i+=2){const rho=5.05+Math.pow(i/(NB-1),2.2)*24,al=Math.atan(rho/P.D),b=P.D*S(al)/Math.sqrt(1-2/P.D);let u=1/P.D,q=1/(b*b)-u*u*(1-2*u),v=Math.sqrt(q),f=0,h=.02,ok=0
+  for(let k=0;k<900;k++){const a1=3*u*u-u,u2=u+h/2*v,v2=v+h/2*a1,a2=3*u2*u2-u2,u3=u+h/2*v2,v3=v+h/2*a2,a3=3*u3*u3-u3,u4=u+h*v3,v4=v+h*a3,a4=3*u4*u4-u4,nu=u+h/6*(v+2*v2+2*v3+v4);if(nu<=0){f+=h*u/(u-nu);ok=1;break}if(nu>.5)break;v+=h/6*(a1+2*a2+2*a3+a4);u=nu;f+=h}
+  if(ok)R.push([f,rho])}return R}
+// one table, even in the angle: place on the screen for a star at that angle from the point behind the eye
+const LN=1400,LT=new Float32Array(LN+2);let F0=0,FK=1
+const mkTable=()=>{const L=mkLens(),m=L.length;F0=L[m-1][0];FK=LN/(L[0][0]-F0);let b=m-1;for(let i=0;i<=LN;i++){const f=F0+i/FK;while(b>1&&L[b-1][0]<f)b--;const A=L[b-1],B=L[b];LT[i]=A[1]+(B[1]-A[1])*cl((f-A[0])/((B[0]-A[0])||1))}LT[LN+1]=LT[LN]}
+const onScreen=f=>{const q=(f-F0)*FK;if(q<0||q>=LN)return -1;const i=q|0;return LT[i]+(LT[i+1]-LT[i])*(q-i)}
+let STARS=[]
+const spot=(st,cw,sw,k)=>{const x=st[0]*cw-st[1]*sw,y=st[0]*sw+st[1]*cw,z=st[2],co=x*CX+z*CZ,ey=-x*CZ+z*CX,si=Math.hypot(y,ey)+1e-9,th=Math.atan2(si,co),f=k?TAU-th:th,sg=k?-1:1,rho=onScreen(f);if(rho<0)return 0
+ const a=onScreen(f-.006),b=onScreen(f+.006);if(a<0||b<0)return 0;const s=Math.max(.004,Math.abs(S(f))),F=st[3]*Math.pow(Math.min(3,rho/P.D*Math.abs(a-b)/P.D/.012/s),.55);if(F<.36)return 0
+ return[sg*y/si,sg*ey/si,rho,F,Math.min(3,rho/P.D/Math.max(.02,s)*.62)]}
+const mkStars=()=>{for(let i=0;i<30000;i++){const z=hash(i,11)*2-1,a=hash(i,23)*TAU,s=Math.sqrt(1-z*z),st=[s*C(a),s*S(a),z,Math.pow(hash(i,37)+.003,-.55),0];let use=0;for(let k=0;k<2;k++)for(let q=0;q<7&&!use;q++){const w=yaw(q/6),o=spot(st,C(w),S(w),k);if(o&&Math.abs(o[0]*o[2]*P.M)<112&&Math.abs(o[1]*o[2]*P.M)<75)use=1}if(use)STARS.push(st)}}
+const drawStars=p=>{star.fill(0);const cr=C(P.roll),sr=S(P.roll),w=yaw(p),cw=C(w),sw=S(w)
+ for(const st of STARS)for(let k=0;k<2;k++){const o=spot(st,cw,sw,k);if(!o)continue;const[ux,uy,rho,F,len]=o,n=len>1.8?3:1,A0=Math.min(1.5,Math.pow(F-.36,1.25)*.62+.10)/(n>1?1.25:1)
+  for(let q=0;q<n;q++){const m=q-(n-1)/2,A=m?A0*.42:A0,d=m*.9/P.M,X=ux*rho-uy*d,Y=uy*rho+ux*d,sx=(X*cr-Y*sr)*P.M+P.cx-.5,sy=-(X*sr+Y*cr)*P.M+P.cy-.5,i=Math.floor(sx),j=Math.floor(sy);if(i<0||j<0||i>W-2||j>H-2)continue
+   const u=sm(.30,.70,sx-i),v=sm(.30,.70,sy-j),c=j*W+i;star[c]+=A*(1-u)*(1-v);star[c+1]+=A*u*(1-v);star[c+W]+=A*(1-u)*v;star[c+W+1]+=A*u*v}}}
+const TURN=62,FALL=.0032 // how far time runs; how fast the gas falls in
+const render=t=>{const p=clock(t),tau=TURN*p
+ heat.set(ringH);const kk=(1-Math.exp(-1.5*FALL*tau))/(1.5*FALL)+95,dl=FALL*tau
+ for(let i=0;i<HC.length;i++)heat[HC[i]]+=HW[i]*tex(HL[i]+dl,HP[i]-HR[i]*kk,HB[i])
+ for(let j=0;j<3*W;j++)heat[j]*=[.30,.55,.85][j/W|0] // the arch never touches the frame
+ for(let j=0;j<N;j++)glow[j]=Math.min(1.6,heat[j]);blur(glow,4)
+ drawStars(p)
+ const w=yaw(p)
+ for(let j=0;j<N;j++){if(skyN[j]<.01){dust[j]=0;continue}const x=skyV[j*3],y=skyV[j*3+1],z=skyV[j*3+2],a=Math.atan2(y,x)-w
+  const X=C(a)*Math.sqrt(1-z*z),Y=S(a)*Math.sqrt(1-z*z),z2=z*.80+Y*.60,y2=-z*.60+Y*.80 // the band lies aslant
+  let u=(Math.atan2(y2,X)/TAU+1)*SKW,v=(Math.asin(Math.max(-1,Math.min(1,z2)))/PI+.5)*(SKH-1);const i=u|0,k=v|0,f=u-i,g=v-k,q=(a,b)=>SKY[Math.min(SKH-1,b)*SKW+a%SKW]
+  dust[j]=mix(mix(q(i,k),q(i+1,k),f),mix(q(i,k+1),q(i+1,k+1),f),g)}}
+const cv=document.getElementById('c'),g=cv.getContext('2d')
+const R5=[0,.17,.27,.37,.485]
+let LOGO=[],LW=0
+// the letters are spaced by eye; each is nudged by less than a dot until its stems sit cleanly on the grid
+const LS=5 // how much weight is added to the thin letters, in px
+const mkLogo=()=>{const o=document.createElement('canvas');o.width=400;o.height=300;const q=o.getContext('2d',{willReadFrequently:true}),K=4,P=2.6,F='"Julius Sans One"',CAP=22;q.font='200px '+F;const sz=200*(CAP*P-.4-LS)*K/q.measureText('E').actualBoundingBoxAscent;q.font=sz+'px '+F;q.fillStyle=q.strokeStyle='#fff';q.lineWidth=LS*K;q.lineJoin='miter'
+ const gap=[0,5,5,5,6,6];let X0=0;[...'REWIND'].forEach((c,i)=>{const m=q.measureText(c),w=(m.actualBoundingBoxLeft+m.actualBoundingBoxRight)/K,n=Math.ceil(w/P)+2;let best=null,bs=-1
+  for(let o=0;o<9;o++){q.clearRect(0,0,400,300);const gx=20+m.actualBoundingBoxLeft+o/9*P*K;q.fillText(c,gx,262-LS/2*K);q.strokeText(c,gx,262-LS/2*K);const D=q.getImageData(0,0,400,300).data,A=[];let sc=0
+   for(let y=-CAP-1;y<1;y++)for(let x=0;x<n;x++){let s=0;for(let v=0;v<5;v++)for(let u=0;u<5;u++){const X=Math.round(20+(x*P+u*P/5+.26)*K),Y=Math.round(262+(y*P+v*P/5+.26)*K);if(X<400&&Y>=0&&Y<300)s+=D[(Y*400+X)*4+3]/255}s/=25;sc+=(s-.5)**2;if(s>.27&&y<0&&y>=-CAP)A.push(x,y,s)}
+   if(sc>bs){bs=sc;best=A}}
+  let l=99,r=0;for(let k=0;k<best.length;k+=3){l=Math.min(l,best[k]);r=Math.max(r,best[k])}X0+=gap[i];
+  for(let k=0;k<best.length;k+=3)LOGO.push((X0+best[k]-l+.5)*P,(best[k+1]+.5)*P,Math.min(1.3,Math.max(1.1,1.5*Math.sqrt(best[k+2]))));X0+=r-l+1});LW=X0*P}
+const RGB={},rgb=h=>RGB[h]||(RGB[h]=[1,3,5].map(i=>parseInt(h.slice(i,i+2),16)))
+let IMG=null
+const draw=t=>{const VW=innerWidth,VH=innerHeight,DPR=Math.max(1,devicePixelRatio||1),K=Math.min(VW/1536,VH/864);if(cv.width!=Math.round(VW*DPR)||cv.height!=Math.round(VH*DPR)){cv.width=Math.round(VW*DPR);cv.height=Math.round(VH*DPR)}
+ g.setTransform(DPR,0,0,DPR,0,0);g.fillStyle=TH.page;g.fillRect(0,0,VW,VH);g.translate((VW-1536*K)/2,(VH-864*K)/2);g.scale(K,K)
+ const PX=268,PY=140,P=5,PW=1000,PH=500
+ g.globalAlpha=1;g.fillStyle=TH.logo;{const ox=768-LW/2;for(let i=0;i<LOGO.length;i+=3){const a=cl((t-.55*LOGO[i]/LW)/.4);if(a<=0)continue;g.globalAlpha=a;g.beginPath();g.arc(ox+LOGO[i],112+LOGO[i+1],LOGO[i+2],0,6.2832);g.fill()}g.globalAlpha=1}
+ render(t)
+ const Z=K*DPR,bx=Math.round(((VW-1536*K)/2+PX*K)*DPR),by=Math.round(((VH-864*K)/2+PY*K)*DPR),bw=Math.round(PW*Z),bh=Math.round(PH*Z),cw=bw/W,ch=bh/H
+ if(!IMG||IMG.width!=bw||IMG.height!=bh)IMG=g.createImageData(bw,bh)
+ const px=new Uint32Array(IMG.data.buffer),D=IMG.data,GR=rgb(TH.ground);px.fill(255<<24|GR[2]<<16|GR[1]<<8|GR[0]);const used=new Set()
+ // one round dot, its edge softened by how much of each pixel it covers
+ const put=(c,x,y,r)=>{const q=rgb(c);used.add(c);const X=(x+.5)*cw,Y=(y+.5)*ch;r*=cw;const x0=Math.max(0,Math.floor(X-r-.5)),x1=Math.min(bw-1,Math.floor(X+r+.5)),y0=Math.max(0,Math.floor(Y-r-.5)),y1=Math.min(bh-1,Math.floor(Y+r+.5))
+  for(let j=y0;j<=y1;j++)for(let i=x0;i<=x1;i++){const u=i+.5-X,v=j+.5-Y,a=r+.5-Math.sqrt(u*u+v*v);if(a<=0)continue;const k=(j*bw+i)*4;if(a>=1){D[k]=q[0];D[k+1]=q[1];D[k+2]=q[2]}else{D[k]+=(q[0]-D[k])*a;D[k+1]+=(q[1]-D[k+1])*a;D[k+2]+=(q[2]-D[k+2])*a}}}
+ for(let y=0;y<H;y++)for(let x=0;x<W;x++){const j=y*W+x,b=BAY[(y&3)*4+(x&3)];let R,l
+  const h=heat[j]+.16*glow[j]*skyN[j],f=1-Math.exp(-1.75*h)
+  if(f>.055+.03*b){R=gsum[j]+.13*BAY[((y+2)&3)*4+((x+1)&3)]<P.cool?TH.ember:TH.fire;l=(f-.05)*1.08}
+  else if(veil[j]>.4){const s=star[j]*veil[j];if(s>.16){R=TH.star;l=Math.min(1,(s-.16)*.86);const e=R[Math.max(0,Math.min(R.length-1,Math.round(l*(R.length-1))))];put(e[0],x,y,R5[e[1]]);continue}R=TH.sky;l=dust[j]*.75*veil[j]}
+  else{if(TH.body&&disc[j])put(TH.body,x,y,R5[4]);continue}
+  const n=R.length,q=Math.max(0,Math.min(n-1,Math.round(l*(n-1)+b*.75))),e=R[q];if(TH.body&&disc[j]&&(R==TH.sky||q<3||l*(n-1)<2.6))put(TH.body,x,y,R5[4]);else put(e[0],x,y,R5[e[1]])}
+ g.putImageData(IMG,bx,by);window.tones=used.size
+ const F=(w,c,a='left')=>{g.font=w+' 15px "JetBrains Mono",monospace';g.fillStyle=c;g.textAlign=a;g.textBaseline='alphabetic'},R=PX+PW,BY=658
+ g.fillStyle=TH.box;g.fillRect(PX,BY,PW,88);if(t%1.1<.6){g.fillStyle=TH.dot;g.fillRect(PX+20,BY+20,9,19)}
+ F(400,TH.dim);g.fillText('What should we change?',PX+38,BY+35);F(700,TH.acc);g.fillText('Build',PX+20,BY+67);F(400,TH.ink);g.fillText('claude-opus-5-6',PX+83,BY+67);F(400,TH.dim,'right');g.fillText('tab modes   / commands   @ files',R-20,BY+67)
+ F(400,TH.dim);g.fillText('~/Projects/cart',PX,776);F(400,TH.dim,'right');g.fillText('0.1.0',R,776)}
+Promise.all(['60px "Julius Sans One"','400 15px "JetBrains Mono"','700 15px "JetBrains Mono"'].map(f=>document.fonts.load(f,'REWIND'))).catch(()=>0).then(()=>{const a0=performance.now();mkLogo();trace();mkTex();mkSky();mkTable();mkStars()
+ HC=Int32Array.from(hitC);HB=Uint8Array.from(hitB);HP=Float32Array.from(hitP);HW=Float32Array.from(hitW);HL=Float32Array.from(hitR,Math.log);HR=Float32Array.from(hitR,r=>Math.pow(r,-1.5));window.boot=performance.now()-a0;
+ window.ms=()=>{const a=performance.now();for(let i=0;i<20;i++)draw(i*1.2);return(performance.now()-a)/20}
+ window.shot=draw;if(Q.get('t')!==null){draw(+Q.get('t'));return}const t0=performance.now(),loop=()=>{draw((performance.now()-t0)/1000);setTimeout(()=>requestAnimationFrame(loop),20)};loop()})
+</script><style>@import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&display=swap');
+body>canvas:not(#stage),#c,#logo{opacity:0!important;pointer-events:none}body{margin:0;overflow:hidden}#stage{position:fixed;left:0;top:0;width:1536px;height:864px}</style>
+<canvas id="stage" width="2304" height="1296"></canvas>
+<script>{
+const K='blackhole',LK={"page": "#050507", "ink": "#f2e8d5", "dim": "#857c70", "box": "#100f12", "accent": "#f0b45a"},DARK=true,$=i=>document.getElementById(i),src=document.querySelector('body>canvas:not(#stage)')||$('c'),lg=$('logo'),st=$('stage'),g=st.getContext('2d')
+const rgb=h=>h.match(/\w\w/g).map(v=>parseInt(v,16)),mix=(a,b,k)=>a+(b-a)*k,cl=v=>v<0?0:v>1?1:v,sm=(a,b,x)=>{x=cl((x-a)/(b-a));return x*x*(3-2*x)},S=Math.sin
+// one kind of glass per theme: corner radius, width of the curved edge, bending, frost, veil of colour, light on the rim, and how its outline lives
+const GL={
+ koi:{r:46,edge:30,bend:30,frost:3.6,tint:0.6,rim:.95,wob:(x,y,t,a)=>S(a*3+t*1.1)*1.7+S(a*5-t*.8)*1.1,font:'"JetBrains Mono"',fs:16,w:500},
+ starry:{r:26,edge:26,bend:22,frost:3.4,tint:0.62,rim:.75,wob:(x,y,t,a)=>S(x*.021+t*.35)*1.8,swirl:7,font:'"JetBrains Mono"',fs:16,w:500},
+ wave:{r:20,edge:24,bend:26,frost:3,tint:0.62,rim:.9,wob:(x,y,t,a,n)=>cl(-n)*(1-Math.pow(Math.abs(x)/390,6))*(S(x*.022+t*1.15)*4.2+S(x*.047-t*.8)*2.2),font:'"JetBrains Mono"',fs:16,w:500},
+ fuji:{r:4,edge:9,bend:9,frost:6.5,tint:0.7,rim:.45,fibre:1,font:'"JetBrains Mono"',fs:16,w:500},
+ almond:{r:44,edge:22,bend:18,frost:4.6,tint:0.64,rim:.8,blush:1,font:'"JetBrains Mono"',fs:16,w:500},
+ monet:{r:44,edge:46,bend:12,frost:7.5,tint:0.6,rim:.25,mist:1,font:'"JetBrains Mono"',fs:16,w:500},
+ glass:{r:55,edge:34,bend:38,frost:3.2,tint:0.58,rim:1.1,film:1,wob:(x,y,t,a)=>S(a*2+t*.9)*2.1,font:'"JetBrains Mono"',fs:16,w:500},
+ crane:{r:2,edge:7,bend:10,frost:4,tint:0.6,rim:.9,font:'"JetBrains Mono"',fs:16,w:500},
+ blackhole:{r:52,edge:40,bend:44,frost:3.4,tint:.62,rim:.7,warm:1,font:'"JetBrains Mono"',fs:16,w:500},
+ collision:{r:52,edge:30,bend:24,frost:4,tint:.60,rim:.7,swirl:5,wob:(x,y,t,a)=>S(a*2+t*.4)*1.6,font:'"JetBrains Mono"',fs:16,w:500},
+ nebula:{r:34,edge:36,bend:18,frost:6.5,tint:.60,rim:.6,mist:1,font:'"JetBrains Mono"',fs:16,w:500},
+ neurons:{r:8,edge:14,bend:16,frost:4,tint:.66,rim:.75,font:'"JetBrains Mono"',fs:16,w:500},
+ leonardo:{r:5,edge:10,bend:8,frost:6,tint:.70,rim:.4,fibre:1,font:'"JetBrains Mono"',fs:16,w:500}}[K]
+let edgeC=null,tmpC=null,mode=0,from=0,to=0,ts=0,logoC=null,logoDone=false;const LEN={koi:24,starry:24,wave:22,fuji:27,almond:24,monet:28,glass:26,crane:28}[K]||24,START={koi:0,starry:3,wave:3,fuji:4,almond:3,monet:5,glass:3,crane:0}[K]??3;let T=LEN*6+START,vel=1,drag=null,last=performance.now(),LX=300,LY=-200,LK_=0,wake=null;const born=performance.now()
+window.layout=m=>{from=mode;to=m=='gallery'?1:0;ts=performance.now()}
+const page=rgb(LK.page),ink=LK.ink,Q=1.5,small=document.createElement('canvas'),qs=small.getContext('2d')
+const grab=()=>{const c=lg||src,k=c.width/(lg?(c.clientWidth||c.width):innerWidth),b=lg?lg.getBoundingClientRect():{left:0,top:0},w=Math.round(500*k),h=Math.round(92*k),t=document.createElement('canvas');t.width=w;t.height=h;const q=t.getContext('2d',{willReadFrequently:true});q.drawImage(c,(518-b.left)*k,(37-b.top)*k,w,h,0,0,w,h);const D=q.getImageData(0,0,w,h),d=D.data;let mx=60;const A=new Float32Array(w*h);for(let i=0;i<w*h;i++){const o=i*4;A[i]=d[o+3]/255*Math.max(Math.abs(d[o]-page[0]),Math.abs(d[o+1]-page[1]),Math.abs(d[o+2]-page[2]));if(A[i]>mx)mx=A[i]}for(let i=0;i<w*h;i++){const a=cl(A[i]/mx*1.5-.06),o=i*4;if(a>.02&&a<1)for(let j=0;j<3;j++)d[o+j]=Math.max(0,Math.min(255,page[j]+(d[o+j]-page[j])/a));d[o+3]=a*255}q.putImageData(D,0,0);if(DARK)logoC=t;else{const o=document.createElement('canvas');o.width=w;o.height=h;const z=o.getContext('2d');for(const[u,v]of[[0,0],[1,0],[-1,0],[0,1],[0,-1]])z.drawImage(t,u*k*.9,v*k*.9);logoC=o}}
+const mA=document.createElement('canvas'),mB=document.createElement('canvas'),out=document.createElement('canvas'),qa=mA.getContext('2d',{willReadFrequently:true}),qb=mB.getContext('2d',{willReadFrequently:true}),qo=out.getContext('2d')
+const glass=(art,bx,by,bw,bh,t)=>{const m=14,W=Math.round((bw+2*m)*Q),H=Math.round((bh+2*m)*Q);if(mA.width!=W||mA.height!=H)for(const c of[mA,mB,out]){c.width=W;c.height=H}
+ qa.fillStyle=LK.page;qa.fillRect(0,0,W,H);qa.drawImage(art,0,0,art.width,art.height,(AX-bx+m)*Q,(AY-by+m)*Q,AW*Q,AH*Q)
+ {const z=GL.frost*1.5,sw=Math.ceil(W/z),sh=Math.ceil(H/z);small.width=sw;small.height=sh;qs.imageSmoothingQuality='medium';qs.drawImage(mA,0,0,sw,sh);qb.imageSmoothingQuality='high';qb.drawImage(small,0,0,W,H)}
+ const a=qa.getImageData(0,0,W,H).data,b=qb.getImageData(0,0,W,H).data,O=qo.createImageData(W,H),o=O.data,hx=bw/2,hy=bh/2,r=Math.min(GL.r,hy),e=GL.edge,lm=Math.hypot(LX-bx-hx,LY-by-hy)||1,Lx=mix(-.5,(LX-bx-hx)/lm,LK_),Ly=mix(-.86,(LY-by-hy)/lm,LK_)
+ const box=rgb(LK.box),lite=DARK?0:1
+ for(let y=0;y<H;y++)for(let x=0;x<W;x++){const X=x/Q-m-hx,Y=y/Q-m-hy,qx=Math.abs(X)-hx+r,qy=Math.abs(Y)-hy+r;let nx,ny,sd;if(qx>0&&qy>0){const l=Math.hypot(qx,qy)||1;sd=l-r;nx=qx/l;ny=qy/l}else if(qx>qy){sd=qx-r;nx=1;ny=0}else{sd=qy-r;nx=0;ny=1}
+  if(X<0)nx=-nx;if(Y<0)ny=-ny;if(sd>7)continue;if(GL.wob)sd+=GL.wob(X,Y,t,Math.atan2(Y/hy,X/hx),ny);if(sd>.8)continue
+  const d=cl(-sd/e),c=Math.pow(1-d,2.1),al=cl(.5-sd);let ox=-nx*c*GL.bend,oy=-ny*c*GL.bend
+  if(GL.swirl){ox+=S(Y*.05+X*.013+t*.5)*GL.swirl*d;oy+=S(X*.034-Y*.03-t*.4)*GL.swirl*d}
+  if(GL.film||K=='koi'){ox-=X*.055*d;oy-=Y*.16*d}
+  let sx=Math.round(x+ox*Q),sy=Math.round(y+oy*Q);sx=sx<0?0:sx>=W?W-1:sx;sy=sy<0?0:sy>=H?H-1:sy
+  const i=(sy*W+sx)*4,f=cl(d*2.2)*.94,tn=GL.tint*(.35+.65*cl(d*1.6)),j=(y*W+x)*4;let R=mix(a[i],b[i],f),G=mix(a[i+1],b[i+1],f),B=mix(a[i+2],b[i+2],f)
+  let tr=lite?mix(box[0],255,.55):box[0]*.9,tg=lite?mix(box[1],255,.55):box[1]*.9,tb=lite?mix(box[2],255,.5):box[2]*.95;if(GL.blush){const u=(X/hx+1)/2;tr+=8*S(u*3+t*.3);tb-=6*u}
+  let k2=Math.min(.93,tn*(lite?1.22:1.24));if(GL.mist)k2*=.9+.18*(.5+.5*S(X*.012+t*.35+S(Y*.05+t*.2)*1.2));if(GL.fibre){const h=S(X*.9+Y*13.7)*S(Y*2.3-X*.07);k2*=1+(h>.93?.10:0)}
+  R=mix(R,tr,k2);G=mix(G,tg,k2);B=mix(B,tb,k2)
+  const lr=nx*Lx+ny*Ly,band=Math.exp(-Math.pow((-sd-1.3)/1.35,2)),band2=Math.exp(-Math.pow((-sd-e*.32)/(e*.22),2)),sp=GL.rim*(band*(.22+.95*Math.pow(cl(lr),1.6)+.55*Math.pow(cl(-lr),2.4))+band2*.17*cl(lr));let hr=255,hg=255,hb=255
+  if(GL.film){const ph=(X*.012+Y*.05+c*5+t*.45);hr=200+55*S(ph);hg=200+55*S(ph+2.1);hb=215+40*S(ph+4.2);const q3=.20*c;R=mix(R,hr,q3);G=mix(G,hg,q3);B=mix(B,hb,q3)}if(K=='starry'||GL.warm){hr=255;hg=226;hb=165}if(K=='monet'){hr=255;hg=214;hb=190}
+  R=mix(R,hr,cl(sp));G=mix(G,hg,cl(sp));B=mix(B,hb,cl(sp));const sh=band*.0
+  o[j]=R;o[j+1]=G;o[j+2]=B;o[j+3]=al*255}
+ qo.putImageData(O,0,0);g.drawImage(out,bx-m,by-m,bw+2*m,bh+2*m)}
+let AX=0,AY=0,AW=0,AH=0;
+// touch: cells are moved, never blurred, so the dots stay dots
+const TOUCH={koi:'ripple',starry:'swirl',wave:'ripple',fuji:'push',almond:'push',monet:'ripple',glass:'ripple',crane:'push',blackhole:'swirl',collision:'swirl',nebula:'push',neurons:'none',leonardo:'none'}[K],rip=[],bits=[];let cur={x:-99,y:-99,p:0}
+const cell=(X,Y)=>[(X-AX)/AW*200,(Y-AY)/AH*100],R1=(a,b)=>a+Math.random()*(b-a)
+const poke=(X,Y)=>{const[x,y]=cell(X,Y);if(x<0||y<0||x>200||y>100)return;const n=performance.now()/1000;rip.push({x,y,t:n,p:1});if(rip.length>9)rip.shift()
+ const add=(k,o)=>{for(let i=0;i<k;i++)bits.push({x,y,t:n,...o(i)})}
+ if(K=='neurons'||K=='leonardo'){rip.pop();fire(x,y)}
+ if(K=='blackhole')add(30,i=>({fall:1,ph:i/30*6.283,ox:R1(9,15),life:R1(2.2,3.6),c:DARK?['#fff3d6','#ffc977','#ff9a4a'][i%3]:'#5a3a1c',s:R1(.26,.46),vx:0,vy:0}))
+ if(K=='collision')add(34,i=>{const a=i/34*6.283*2,q=1+i*.26;return{spin:1,ph:a+(i%2)*3.14,ox:q,life:R1(4,6.5),c:i<9?'#ffe0a6':DARK?['#a9c8ff','#e8f0ff','#ff9dbb'][i%3]:['#2b4a8c','#6a4a8a','#b04a68'][i%3],s:.5-i*.006,vx:0,vy:0}})
+ if(K=='nebula')add(25,i=>{const a=i%4,q=(i/4|0)+1,w=i==24;return{ox:w?0:[q,-q,0,0][a],oy:w?0:[0,0,q,-q][a],star:1,life:6,c:DARK?(q<3||w?'#ffffff':'#ffd9b0'):(q<3||w?'#5b2410':'#a8512a'),s:w?.62:.54-q*.055,vx:0,vy:0}})
+ if(K=='koi')add(7,i=>({vx:R1(-3,3),vy:R1(-2,2),life:R1(4,7),c:'#e0a050',s:.42,drag:2.5}))
+ if(K=='starry')add(26,i=>{const a=i/26*6.283,q=i%2?3.2:6;return{ox:Math.cos(a)*q,oy:Math.sin(a)*q,star:1,life:6,c:i%2?'#ffe27a':'#e9efb0',s:.5,vx:0,vy:0}}),add(5,i=>({ox:i%3-1,oy:(i/3|0)-.5,star:1,life:6,c:'#fff6c4',s:.55,vx:0,vy:0}))
+ if(K=='wave')add(34,i=>({vx:R1(-13,13),vy:R1(-26,-8),g:34,life:R1(1,1.9),c:i%4?'#fdf6e4':'#c4d9cc',s:R1(.28,.5)}))
+ if(K=='fuji')add(9,i=>({vx:9+R1(-.3,.3),vy:-1.6,bird:1,ox:-Math.abs(i-4)*3.2,oy:(i-4)*2.1,ph:R1(0,6),life:9,c:DARK?'#f1e6cd':'#17264f',s:.42}))
+ if(K=='almond')add(16,i=>({vx:R1(-5,8),vy:R1(-7,3),g:2.2,sway:R1(1,3),ph:R1(0,6),life:R1(3,6),c:['#fffaf3','#f6dcd8','#f9ede7'][i%3],s:R1(.35,.55)}))
+ if(K=='monet')add(20,i=>({ox:R1(-9,9),oy:R1(-2.4,2.4),glint:1,ph:R1(0,6),life:R1(1.5,3.2),c:i%3?'#ff8a55':'#ffd0a8',s:.45,vx:0,vy:0}))
+ if(K=='glass')add(13,i=>({vx:R1(-1.5,1.5),vy:R1(-13,-6),sway:R1(.6,1.6),ph:R1(0,6),life:R1(4,7),c:DARK?'#d8fff6':'#ffffff',s:R1(.24,.6),ring:1}))
+ if(K=='crane')add(1,i=>({vx:0,vy:0,life:12,c:'#e8452c',s:.6,mark:1})),add(12,i=>({vx:R1(-4,4),vy:R1(-5,0),g:1.4,sway:R1(1,2.4),ph:R1(0,6),life:R1(2.5,5),c:DARK?'#e9e5db':'#2a2724',s:R1(.2,.42)}))}
+window.poke=poke;
+// a signal: light runs along the drawn lines themselves, cell by cell, from the place that was touched
+const sig=[];const fire=(x,y)=>{const m=document.createElement('canvas');m.width=200;m.height=100;const q=m.getContext('2d',{willReadFrequently:true});q.imageSmoothingQuality='high';q.drawImage(art,0,0,200,100);const d=q.getImageData(0,0,200,100).data,B=[0,0,0],on=new Uint8Array(20000),h=[[],[],[]]
+ for(let i=0;i<20000;i+=7)for(let j=0;j<3;j++)h[j].push(d[i*4+j]);for(let j=0;j<3;j++)B[j]=h[j].sort((a,b)=>a-b)[h[j].length>>1]
+ const co=new Float32Array(20000);for(let i=0;i<20000;i++){const u=(d[i*4]+d[i*4+1]*2+d[i*4+2]-B[0]-B[1]*2-B[2])/4;co[i]=DARK?u:-u}const top=[...co].sort((a,b)=>a-b)[19700],lim=top*(K=='leonardo'?.62:.30);for(let i=0;i<20000;i++)on[i]=co[i]>lim?1:0
+ let s0=-1,bd=1e9;for(let i=0;i<20000;i++)if(on[i]){const e=Math.hypot(i%200-x,(i/200|0)-y);if(e<bd){bd=e;s0=i}}if(s0<0||bd>30)return
+ const D=new Int16Array(20000).fill(-1),Z=[s0];D[s0]=0;for(let a=0;a<Z.length;a++){const i=Z[a],u=i%200,v=i/200|0;for(let b=-2;b<=2;b++)for(let c=-2;c<=2;c++){const U=u+c,V=v+b,k=V*200+U;if(U<0||V<0||U>199||V>99||D[k]>=0||!on[k])continue;D[k]=D[i]+Math.max(Math.abs(b),Math.abs(c));Z.push(k)}}
+ const by=[];for(const i of Z)(by[D[i]]||=[]).push(i);sig.push({by,t:performance.now()/1000});if(sig.length>4)sig.shift()}
+const signal=()=>{const n=performance.now()/1000;for(let i=sig.length-1;i>=0;i--){const q=sig[i],R=(n-q.t)*(K=='neurons'?46:34);if(R>q.by.length+16){sig.splice(i,1);continue}for(let d=Math.max(0,Math.floor(R-14));d<=R;d++){const c=q.by[d];if(!c)continue;const f=1-(R-d)/14;ac.globalAlpha=f*(K=='neurons'?.95:.8);ac.fillStyle=f>.8?(DARK?'#ffffff':'#d8401f'):(DARK?(K=='neurons'?'#ffc56a':'#ffe2a0'):'#c2512c');for(const k of c){ac.beginPath();ac.arc((k%200+.5)*10,((k/200|0)+.5)*10,2.6+2.2*f,0,7);ac.fill()}}}ac.globalAlpha=1}
+addEventListener('message',e=>{if(e.data=='gallery'||e.data=='center')window.layout(e.data)})
+const touch=()=>{const n=performance.now()/1000;while(rip.length&&n-rip[0].t>3.4)rip.shift()
+ const P=10,done=new Set(),mv=(x,y,dx,dy,l)=>{dx=Math.round(dx);dy=Math.round(dy);const k=y*200+x;if(x<0||y<0||x>199||y>99||done.has(k)||(!dx&&!dy&&!l))return;done.add(k);const X=Math.max(0,Math.min(199,x+dx)),Y=Math.max(0,Math.min(99,y+dy));ac.drawImage(raw,X*P,Y*P,P,P,x*P,y*P,P,P);if(l>0){ac.globalAlpha=Math.min(.55,l);ac.fillStyle=DARK||K=='wave'||K=='monet'?'#eafff8':'#ffffff';ac.beginPath();ac.arc((x+.5)*P,(y+.5)*P,P*.42,0,7);ac.fill();ac.globalAlpha=1}}
+ for(const q of rip){const a=n-q.t,R=a*(TOUCH=='push'?26:17),f=q.p*Math.max(0,1-a/3.4),w=TOUCH=='push'?9:7;if(TOUCH=='swirl'){const rr=17*Math.min(1,a*2.2);for(let y=-rr|0;y<=rr;y++)for(let x=-rr|0;x<=rr;x++){const d=Math.hypot(x,y);if(d>rr||d<1)continue;const an=f*2.6*Math.pow(1-d/rr,1.4)*S(Math.min(1.57,a*1.3)),c=Math.cos(an),s2=S(an);mv(q.x+x|0,q.y+y|0,x*c-y*s2-x,x*s2+y*c-y,0)}continue}
+  const r0=Math.max(0,R-w),r1=R+3;for(let y=-r1|0;y<=r1;y++)for(let x=-r1|0;x<=r1;x++){const d=Math.hypot(x,y);if(d<r0||d>r1||d<.5)continue;const h=S((d-R)*.95)*Math.exp(-Math.pow((d-R+2)/3.6,2)),k=h*f*(TOUCH=='push'?1.6:2.5);mv(q.x+x|0,q.y+y|0,x/d*k,y/d*k,TOUCH=='ripple'&&h>.55?h*f*.42:0)}}
+ for(let i=bits.length-1;i>=0;i--){const b=bits[i],a=n-b.t;if(a>b.life){bits.splice(i,1);continue}const dg=b.drag?(1-Math.exp(-a*b.drag))/b.drag:a;let x=b.x+(b.ox||0)+b.vx*dg,y=b.y+(b.oy||0)+b.vy*dg+(b.g||0)*a*a/2,s=b.s,al=Math.min(1,(b.life-a)*1.4);if(b.sway)x+=S(a*2.2+b.ph)*b.sway;if(b.fall){const u=Math.min(1,a/b.life),q=b.ox*Math.pow(1-u,.6),h=b.ph+9*u/(.35+(1-u));x=b.x+Math.cos(h)*q;y=b.y+S(h)*q*.55}if(b.spin){const h=b.ph+a*2.6/(.6+b.ox*.16),q=b.ox*Math.min(1,a*1.8);x=b.x+Math.cos(h)*q;y=b.y+S(h)*q*.62}if(b.star){const g2=Math.min(1,a*2.5),pu=.86+.14*S(a*3);x=b.x+b.ox*g2*pu;y=b.y+b.oy*g2*pu}if(b.glint)al*=.5+.5*S(a*7+b.ph);if(b.g&&K=='wave'&&y>96){continue}
+  const cx=Math.round(x),cy=Math.round(y);if(cx<0||cy<0||cx>199||cy>99)continue;ac.globalAlpha=Math.max(0,al);ac.fillStyle=ac.strokeStyle=b.c;if(b.bird){const fl=S(a*9+b.ph)>0?-1:0;for(const[u,v]of[[0,0],[-1,fl],[1,fl]]){ac.beginPath();ac.arc((cx+u+.5)*P,(cy+v+.5)*P,P*.4,0,7);ac.fill()}}else{ac.beginPath();ac.arc((cx+.5)*P,(cy+.5)*P,P*s,0,7);if(b.ring&&s>.42){ac.lineWidth=2;ac.stroke()}else ac.fill()}ac.globalAlpha=1}}
+const art=document.createElement('canvas');art.width=2000;art.height=1000;const ac=art.getContext('2d'),raw=document.createElement('canvas');raw.width=2000;raw.height=1000;const rc=raw.getContext('2d')
+const paint=(t,e)=>{const k=src.width/innerWidth;{const live=rip.length||bits.length;ac.drawImage(src,268*k,140*k,1000*k,500*k,0,0,2000,1000);if(live&&rip.length)rc.drawImage(art,0,0)}if(!logoDone){edgeC=null;grab();if(performance.now()-born>3500)logoDone=true}
+ AX=mix(-96,188,e);AY=mix(0,128,e);AW=mix(1728,1160,e);AH=mix(864,580,e);touch();if(sig.length)signal();g.setTransform(1.5,0,0,1.5,0,0);g.fillStyle=LK.page;g.fillRect(0,0,1536,864);g.imageSmoothingQuality='high';g.drawImage(art,AX,AY,AW,AH)
+ const s0=K=='blackhole'?1.14:1.7,sc=mix(s0,1.02,e),lw=500*sc,lh=92*sc,ly=mix(262+(1.7-s0)*46,22,e);if(logoC){const w=1100,h=202;if(!edgeC){edgeC=document.createElement('canvas');edgeC.width=w;edgeC.height=h;const e2=edgeC.getContext('2d');for(const rr of DARK?[2.6,5]:[3,6.5])for(let u=0;u<24;u++)e2.drawImage(logoC,Math.cos(u/24*6.283)*rr,S(u/24*6.283)*rr,w,h);e2.drawImage(edgeC,0,0);tmpC=document.createElement('canvas');tmpC.width=w;tmpC.height=h}
+  const q=tmpC.getContext('2d');q.globalCompositeOperation='source-over';{small.width=138;small.height=26;qs.drawImage(art,(768-lw/2-AX)/AW*2000,(ly-AY)/AH*1000,lw/AW*2000,lh/AH*1000,0,0,138,26);qs.fillStyle=DARK?'rgba(0,4,10,.52)':'rgba(255,253,246,.74)';qs.fillRect(0,0,138,26);q.imageSmoothingQuality='high';q.drawImage(small,0,0,w,h)}if(e>.5){q.fillStyle=LK.page;q.globalAlpha=1;q.fillRect(0,0,w,h)}q.globalCompositeOperation='destination-in';q.drawImage(edgeC,0,0);g.drawImage(tmpC,768-lw/2,ly,lw,lh);g.drawImage(logoC,768-lw/2,ly,lw,lh);g.drawImage(logoC,768-lw/2,ly,lw,lh)}
+ const bw=mix(820,1160,e),bh=mix(104,88,e),bx=768-bw/2,by=mix(462,726,e);glass(art,bx,by,bw,bh,t)
+ g.textBaseline='middle';const f=(w,s)=>`${w} ${s}px ${GL.font},serif`,dimc=DARK?'rgba(255,255,255,.86)':'rgba(8,16,28,.82)',pad=mix(34,26,e),y1=by+bh*.33,y2=by+bh*.70;g.font=f(GL.w,GL.fs);g.fillStyle=dimc
+ const b0=t%1.1<.62;if(b0){g.fillStyle=LK.accent;g.fillRect(bx+pad,y1-10,2.5,20)}g.fillStyle=dimc;g.fillText('What should we change?',bx+pad+11,y1);g.font=f(700,GL.fs*.94);g.fillStyle=LK.accent;g.fillText('Build',bx+pad,y2);const w1=g.measureText('Build').width;g.font=f(GL.w,GL.fs*.94);g.fillStyle=ink;g.fillText('claude-opus-5-6',bx+pad+w1+12,y2);g.textAlign='right';g.fillStyle=dimc;g.fillText('tab modes    / commands    @ files',bx+bw-pad,y2)
+ if(e>.02){g.globalAlpha=e;g.fillStyle=LK.dim;g.font=f(400,14);g.fillText('0.1.0',1348,838);g.textAlign='left';g.fillText('~/Projects/cart',188,838);g.globalAlpha=1}g.textAlign='left'}
+window.frameAt=(t,e)=>{window.shot(t);paint(t,e)}
+const go=()=>{const n=performance.now(),dt=Math.min(.1,(n-last)/1000);last=n;if(!drag)vel+=(1-vel)*Math.min(1,dt*1.6);else vel*=Math.pow(.02,dt);T+=drag?0:vel*dt;while(T<LEN*3)T+=LEN*3;if(window.hold!=null)T=window.hold;LK_+=((cur.p?.75:0)-LK_)*Math.min(1,dt*4)
+ const u=cl((n-ts)/750),z=u<.5?4*u*u*u:1-Math.pow(-2*u+2,3)/2;mode=mix(from,to,z);window.shot(T);paint((n-born)/1000,mode);window.__f=(window.__f||0)+1;requestAnimationFrame(go)}
+st.style.cursor='pointer';st.onpointerdown=e=>{drag={x:e.clientX,y:e.clientY,x0:e.clientX,m:0,n:performance.now()};st.setPointerCapture(e.pointerId)}
+st.onpointermove=e=>{LX=e.clientX;LY=e.clientY;cur.p=1;if(drag){const dx=e.clientX-drag.x,n=performance.now();drag.m+=Math.abs(dx);if(drag.m>6){T+=dx/110;vel=dx/110/Math.max(.008,(n-drag.n)/1000);vel=Math.max(-9,Math.min(9,vel));st.style.cursor='ew-resize'}drag.x=e.clientX;drag.n=n}else if(TOUCH=='ripple'&&(!wake||Math.hypot(e.clientX-wake[0],e.clientY-wake[1])>120)){wake=[e.clientX,e.clientY];const[x,y]=cell(...wake);if(x>0&&y>0&&x<200&&y<100){rip.push({x,y,t:performance.now()/1000,p:.38});if(rip.length>9)rip.shift()}}}
+st.onpointerup=e=>{if(drag&&drag.m<=6)poke(e.clientX,e.clientY);drag=null;st.style.cursor='pointer'};st.onpointerleave=()=>cur.p=0;st.onwheel=e=>{T+=(e.deltaY+e.deltaX)/400}
+const start=()=>window.shot?setTimeout(()=>{last=performance.now();requestAnimationFrame(go)},60):setTimeout(start,40);start()
+}</script>
+</body></html>

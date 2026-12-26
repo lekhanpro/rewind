@@ -19,6 +19,7 @@ from report import Report
 from term import BIN, CELL, RENDER, SIZE, environment
 
 PARTS = ("home", "themes", "work", "commands", "hub")
+EXTRA = ("film",)  # only when asked for
 
 
 def leftovers(report):
@@ -67,7 +68,7 @@ def main():
     p.add_argument("--themes")
     a = p.parse_args()
     parts = a.only.split(",")
-    if wrong := set(parts) - set(PARTS):
+    if wrong := set(parts) - set(PARTS + EXTRA):
         sys.exit(f"There is no part {', '.join(wrong)}. The parts are {', '.join(PARTS)}.")
     version = subprocess.run([BIN, "--version"], capture_output=True, text=True, env=environment("/home/sam")).stdout.strip()
     data = Path(BIN).read_bytes()
@@ -78,9 +79,9 @@ def main():
         "Terminal": f"{SIZE[0]} by {SIZE[1]} cells of {CELL[0]} by {CELL[1]} pixels, {RENDER.family}, unless a check says otherwise",
         "Computer": f"{os.cpu_count()} processors, Linux {os.uname().release}, load at the start {os.getloadavg()[0]:.1f}",
     })
-    import commands, home, hub, themes, work
+    import commands, film, home, hub, themes, work
     fake.serve()
-    for name in PARTS:
+    for name in PARTS + EXTRA:
         if name not in parts:
             continue
         # Every part begins as a new user, with a new copy of the project.
@@ -89,7 +90,8 @@ def main():
         shop = project.make("shop", extras=name == "commands")
         try:
             {"home": lambda: home.run(report, shop), "themes": lambda: themes.run(report, shop, a.themes and a.themes.split(",")),
-             "work": lambda: work.run(report, shop), "commands": lambda: commands.run(report, shop), "hub": lambda: hub.run(report, shop)}[name]()
+             "work": lambda: work.run(report, shop), "commands": lambda: commands.run(report, shop), "hub": lambda: hub.run(report, shop),
+             "film": lambda: film.run(report, shop)}[name]()
         except Exception as e:
             traceback.print_exc()
             with report.check(name, "the rest of this part") as c:

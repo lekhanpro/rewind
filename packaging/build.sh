@@ -25,6 +25,9 @@ esac
 
 export CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
 export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct 2>/dev/null || date +%s)}"
+# Messages of a crash name source files. They need not tell whose computer this was built on.
+export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=$HOME=/home --remap-path-prefix=$root=/rewind"
+export CFLAGS="${CFLAGS:-} -ffile-prefix-map=$HOME=/home"
 cargo build --release --locked -p "$name" --target "$target"
 program=${CARGO_TARGET_DIR:-target}/$target/release/$name
 

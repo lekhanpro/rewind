@@ -1345,7 +1345,8 @@ fn live_tool(app: &App, tool: &LiveTool, waits: bool, w: usize) -> Vec<Row> {
         return vec![row];
     }
     if let Some((how, act)) = helper(app, &tool.call).filter(|_| tool.call.name == "task") {
-        let verb = if tool.ended.is_some() { did } else { doing };
+        let over = tool.ended.is_some() || matches!(act, Act::Go(At::Step(_)));
+        let verb = if over { did } else { doing };
         return vec![line(verb, &what, false, how, w, t).act(act)];
     }
     let (text, code) = without_code(&tool.out);

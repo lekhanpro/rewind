@@ -1126,6 +1126,12 @@ pub fn popup(app: &mut App, buf: &mut Buffer, band: Rect, all: Rect, beside: u16
             t.faint(),
         );
     }
+    if credit > 0 && p.list.len() > rows {
+        let text = format!("{} more", p.list.len() - rows);
+        let edge = 2 + 2 * glass as u16;
+        let line = rect(area.x, area.bottom(), w.saturating_sub(edge), 1);
+        put_right(buf, line, line.y, &text, t.faint());
+    }
     if credit > 0 {
         let about = p.list.get(p.at).map_or("", |i| &i.args);
         let line = rect(

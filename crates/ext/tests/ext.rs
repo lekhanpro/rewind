@@ -749,6 +749,310 @@ async fn other_moments() {
 }
 
 #[tokio::test]
+async fn moments_of_a_session() {
+    let start = || Moment::Start { source: "resume" };
+    let end = || Moment::End {
+        reason: "prompt_input_exit",
+    };
+    let compact = |auto, wish: Option<&str>| Moment::Compact {
+        auto,
+        wish: wish.map(Into::into),
+    };
+    let notify = || Moment::Notify {
+        kind: "permission_prompt",
+        text: "May I?".into(),
+    };
+    let helper = |kind: &str, again| Moment::AgentFinish {
+        id: "7".into(),
+        kind: kind.into(),
+        text: "Report.".into(),
+        again,
+    };
+    // Each gets the fields that Claude Code sends.
+    for (event, ours, moment, want) in [
+        (
+            "SessionStart",
+            "session_start",
+            start(),
+            json!({"source": "resume"}),
+        ),
+        (
+            "SessionEnd",
+            "session_end",
+            end(),
+            json!({"reason": "prompt_input_exit"}),
+        ),
+        (
+            "PreCompact",
+            "before_compact",
+            compact(false, Some("names")),
+            json!({"trigger": "manual", "custom_instructions": "names"}),
+        ),
+        (
+            "PreCompact",
+            "before_compact",
+            compact(true, None),
+            json!({"trigger": "auto", "custom_instructions": null}),
+        ),
+        (
+            "Notification",
+            "notification",
+            notify(),
+            json!({"message": "May I?", "notification_type": "permission_prompt", "title": "Rewind"}),
+        ),
+        (
+            "SubagentStop",
+            "agent_finish",
+            helper("explorer", true),
+            json!({"agent_id": "7", "agent_type": "Explore", "last_assistant_message": "Report.", "stop_hook_active": true,
+                "agent_transcript_path": null, "background_tasks": [], "session_crons": []}),
+        ),
+    ] {
+        for name in [event, ours] {
+            let (v, r) = own(one(name, "cat > got.json"), moment.clone()).await;
+            assert_eq!(v, Verdict::default(), "{name}");
+            let got = fs::read_to_string(r.places().project.join("got.json")).unwrap();
+            let got: Value = serde_json::from_str(&got).unwrap();
+            assert_eq!(
+                (&got["hook_event_name"], &got["session_id"]),
+                (&json!(event), &json!("s1"))
+            );
+            for (key, value) in want.as_object().unwrap() {
+                assert!(got.get(key) == Some(value), "{name}: {key} in {got}");
+            }
+        }
+    }
+    // What a refusal means depends on what there is to refuse.
+    let no = |event: &str| one(event, "echo no >&2; exit 2");
+    let said = |v: Verdict| (v.block, v.go_on, v.notices, v.context);
+    let one_no = || vec!["no".to_string()];
+    let some_no = || Some("no".to_string());
+    assert_eq!(
+        said(own(no("SessionStart"), start()).await.0),
+        (None, None, one_no(), vec![])
+    );
+    assert_eq!(
+        said(own(no("PreCompact"), compact(true, None)).await.0),
+        (some_no(), None, vec![], vec![])
+    );
+    assert_eq!(
+        said(own(no("Notification"), notify()).await.0),
+        (None, None, vec![], vec![])
+    );
+    assert_eq!(
+        said(own(no("SubagentStop"), helper("x", false)).await.0),
+        (None, some_no(), vec![], vec![])
+    );
+    // Plain words go to the model where Claude Code sends them there.
+    for (event, moment, want) in [
+        ("SessionStart", start(), vec!["hi".to_string()]),
+        ("PreCompact", compact(true, None), vec!["hi".to_string()]),
+        ("SubagentStop", helper("x", false), vec![]),
+        ("SessionEnd", end(), vec![]),
+    ] {
+        let (v, _) = own(one(event, "echo hi"), moment).await;
+        assert_eq!(v.context, want, "{event}");
+    }
+    let more = json!({"systemMessage": "m", "continue": false, "hookSpecificOutput": {"additionalContext": "more"}});
+    let more = |event: &str| one(event, &format!("echo '{more}'"));
+    let (v, _) = own(more("SubagentStop"), helper("x", false)).await;
+    assert_eq!((v.go_on.as_deref(), v.stop.is_some()), (Some("more"), true));
+    let (v, _) = own(more("SessionStart"), start()).await;
+    assert_eq!((v.context.len(), v.notices.len()), (1, 1));
+    let (v, _) = own(more("PreCompact"), compact(true, None)).await;
+    assert_eq!((v.context.len(), v.notices.len(), v.stop), (1, 0, None));
+    let (v, _) = own(more("Notification"), notify()).await;
+    assert_eq!(v, Verdict::default());
+    // Nobody waits long when they leave.
+    let begun = Instant::now();
+    let (v, _) = own(one("SessionEnd", "sleep 30"), end()).await;
+    assert!(
+        begun.elapsed() < Duration::from_secs(5) && v.notices[0].contains("longer than 1.5 s"),
+        "{v:?}"
+    );
+}
+
+#[test]
+fn moments_match_by_what_they_are_about() {
+    let helper = |kind: &str| Moment::AgentFinish {
+        id: "1".into(),
+        kind: kind.into(),
+        text: String::new(),
+        again: false,
+    };
+    let notify = |kind| Moment::Notify {
+        kind,
+        text: String::new(),
+    };
+    for (event, matcher, moment, want) in [
+        (
+            "SessionStart",
+            "startup|clear",
+            Moment::Start { source: "startup" },
+            true,
+        ),
+        (
+            "SessionStart",
+            "resume",
+            Moment::Start { source: "startup" },
+            false,
+        ),
+        ("SessionEnd", "other", Moment::End { reason: "other" }, true),
+        (
+            "PreCompact",
+            "manual",
+            Moment::Compact {
+                auto: true,
+                wish: None,
+            },
+            false,
+        ),
+        ("Notification", "idle_prompt", notify("idle_prompt"), true),
+        (
+            "Notification",
+            "idle_prompt",
+            notify("permission_prompt"),
+            false,
+        ),
+        ("SubagentStop", "Explore", helper("explorer"), true),
+        ("SubagentStop", "worker", helper("worker"), true),
+        (
+            "SubagentStop",
+            "^audit:reader$",
+            helper("audit:reader"),
+            true,
+        ),
+        ("SubagentStop", "Explore", helper("critic"), false),
+        ("SubagentStop", "", helper("critic"), true),
+        // These have none, so it is not looked at.
+        (
+            "Stop",
+            "x",
+            Moment::Finish {
+                text: String::new(),
+                again: false,
+            },
+            true,
+        ),
+    ] {
+        let r = Rig::new();
+        let entry = json!({"matcher": matcher, "hooks": [{"command": "x"}]});
+        r.home(".config/rewind/hooks.json", hooks(event, entry));
+        let ext = r.load();
+        assert_eq!(ext.warnings, [""; 0]);
+        assert_eq!(
+            ext.hooks.any(&moment, &ext.places),
+            want,
+            "{event} {matcher}"
+        );
+        assert!(!ext.hooks.list()[0].sandbox, "{event}");
+    }
+    // A project's are asked about like all others.
+    let r = Rig::new();
+    let entry = json!({"matcher": "startup", "hooks": [{"command": "x"}]});
+    r.app(".claude/settings.json", hooks("SessionStart", entry));
+    let (ext, moment) = (r.load(), Moment::Start { source: "startup" });
+    let trust = Trust::open(&ext.places);
+    assert!(ext.hooks.waits(&moment, &ext.places, &trust));
+    let asked = ext.hooks.pending(&ext.places, &trust);
+    assert_eq!(asked[0].title, "Run a hook when a session starts (startup)");
+    trust.record(&asked[0], false).unwrap();
+    assert!(!ext.hooks.waits(&moment, &ext.places, &trust));
+}
+
+#[test]
+fn lines_for_the_shell_wait_for_a_yes() {
+    let r = Rig::new();
+    let text = "---\ndescription: d\nallowed-tools: Read Bash(git add *) WebFetch(domain:docs.rs), mcp__gh\n---\n\
+                On !`sh scripts/branch.sh $1`:\n```!\ngit status\n```\n";
+    r.app(".rewind/commands/look.md", text);
+    let script = r.app("scripts/branch.sh", "echo main");
+    r.app(".claude/skills/plain/SKILL.md", skill("d", "No lines, $1"));
+    r.home(".config/rewind/commands/mine.md", text);
+    r.home(".claude/commands/claude.md", text);
+    let (ext, trust) = (r.load(), Trust::open(&r.places()));
+    let get = |name: &str| ext.prompt(name).unwrap();
+    let look = get("look");
+    assert_eq!(look.tools, ["WebFetch(domain:docs.rs)", "mcp__gh"]);
+    assert_eq!(
+        look.lines("now").unwrap(),
+        ["sh scripts/branch.sh now", "git status"]
+    );
+    // Without a yes it is a text that asks the model to run them.
+    assert!(
+        look.expand("now")
+            .unwrap()
+            .starts_with("On (run `sh scripts/branch.sh now` and use its output):")
+    );
+    let text = look
+        .expand_with("now", vec!["main".into(), "clean".into()])
+        .unwrap();
+    assert_eq!(text, "On main:\nclean");
+
+    let a = look.approval(&ext.places).unwrap().unwrap();
+    assert!(
+        a.title
+            .starts_with("Let the command `look` run these lines"),
+        "{a:?}"
+    );
+    assert_eq!(
+        a.what,
+        "$ sh scripts/branch.sh $1\n$ git status\nallowed: WebFetch(domain:docs.rs)\nallowed: mcp__gh"
+    );
+    assert_eq!(
+        (a.from.as_str(), a.files.as_slice()),
+        (
+            ".rewind/commands/look.md",
+            &["scripts/branch.sh".to_string()][..]
+        )
+    );
+    trust.record(&a, true).unwrap();
+    let again = || {
+        r.load()
+            .prompt("look")
+            .unwrap()
+            .approval(&r.places())
+            .unwrap()
+            .unwrap()
+    };
+    assert_eq!(trust.answer(&again().fingerprint), Some(true));
+    // Any change of what runs is another question, and one of the text around it is not.
+    r.app(
+        ".rewind/commands/look.md",
+        fs::read_to_string(&look.path).unwrap() + "More.\n",
+    );
+    assert_eq!(trust.answer(&again().fingerprint), Some(true));
+    fs::write(script, "echo gone").unwrap();
+    assert_eq!(trust.answer(&again().fingerprint), None);
+
+    // The user's own Rewind files are trusted, those for other agents are asked about.
+    assert_eq!(get("mine").approval(&ext.places).unwrap(), None);
+    assert!(get("claude").approval(&ext.places).unwrap().is_some());
+    assert_eq!(get("plain").approval(&ext.places).unwrap(), None);
+}
+
+#[test]
+fn allowed_tools_cover_what_they_name() {
+    for (rule, tool, host, want) in [
+        ("WebSearch", "web_search", None, true),
+        ("WebFetch", "fetch", Some("a.b"), true),
+        ("WebFetch(domain:a.b)", "fetch", Some("a.b"), true),
+        ("WebFetch(domain:a.b)", "fetch", Some("x.a.b"), false),
+        ("WebFetch(domain:*.a.b)", "fetch", Some("x.a.b"), true),
+        ("WebFetch(domain:*.a.b)", "fetch", Some("xa.b"), false),
+        ("mcp__gh", "mcp__gh__issues", None, true),
+        ("mcp__gh", "mcp__ghost__issues", None, false),
+        ("mcp__gh__*", "mcp__gh__issues", None, true),
+        ("mcp__gh__issues", "mcp__gh__issues", None, true),
+        ("mcp__gh__issues", "mcp__gh__delete", None, false),
+        ("mcp__*", "mcp__gh__delete", None, false),
+        ("Bash(curl *)", "bash", None, false),
+    ] {
+        assert_eq!(allows(rule, tool, host), want, "{rule} {tool} {host:?}");
+    }
+}
+
+#[tokio::test]
 async fn slow_and_loud_hooks_are_held() {
     let timed = |command: &str, secs: f64| {
         hooks(
@@ -899,7 +1203,7 @@ fn bad_hooks_do_not_take_good_ones_along() {
             {"matcher": "(", "hooks": [good]}, 7, {"hooks": "x"}, {"hooks": [7]},
             {"hooks": [{"type": "http", "url": "x"}, {"command": ""}, {"command": "x", "args": [1]}, good, good]},
         ],
-        "SessionStart": [{"hooks": [good]}], "Stop": 5,
+        "CwdChanged": [{"hooks": [good]}], "Stop": 5,
     }}).to_string());
     r.home(".codex/hooks.json", "{not json");
     r.app(".claude/settings.json", "[".repeat(100_000));

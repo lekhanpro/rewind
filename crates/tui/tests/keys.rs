@@ -341,6 +341,48 @@ fn a_goal_is_in_view_while_it_is_on() {
 }
 
 #[test]
+fn a_loop_says_when_it_goes_on_and_esc_ends_it() {
+    let mut ui = Ui::new(worked());
+    ui.send(Event::Actions {
+        list: vec![Action {
+            name: "loop".into(),
+            about: "Send a prompt again and again".into(),
+            args: "[<interval> <prompt>|off]".into(),
+            source: "built in".into(),
+        }],
+    });
+    let action = |c: &[Command], want: &str| matches!(c, [Command::Action { name, args, .. }] if name == "loop" && args == want);
+    assert!(action(&ui.say("/loop 10m check it"), "10m check it"));
+    let info = |round, next| Event::Loop {
+        info: Some(LoopInfo {
+            text: "check it".into(),
+            every: 600,
+            round,
+            rounds: 24,
+            next,
+        }),
+    };
+    ui.send(info(1, None));
+    ui.start(7, 2, None, 0);
+    ui.state(7, RunState::Thinking);
+    ui.sees("loop, round 1 of 24");
+    // The first esc stops the round, for which the engine ends the loop as well.
+    assert!(matches!(
+        &ui.key(KeyCode::Esc)[..],
+        [Command::Cancel { run: 7 }]
+    ));
+    ui.state(7, RunState::Done { passed: None });
+    ui.send(info(1, Some(now_ms() + 600_000)));
+    ui.sees("Round 2 of 24 at ");
+    ui.sees("check it  esc ends the loop");
+    assert!(action(&ui.say("/loop"), ""));
+    assert!(action(&ui.key(KeyCode::Esc), "off"));
+    ui.send(Event::Loop { info: None });
+    ui.lacks("ends the loop");
+    assert!(ui.key(KeyCode::Esc).is_empty());
+}
+
+#[test]
 fn undo_goes_back_to_what_the_user_said_and_not_to_a_round() {
     let mut tree = worked();
     let text = "[Rewind: goal, round 2 of 10]\nIt fails.".to_string();

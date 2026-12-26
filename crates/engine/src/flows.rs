@@ -270,7 +270,11 @@ impl Engine {
                      start it.\n\n{args}"
                 );
                 let made_from = Some((one_line(&format!("/workflow {args}"), 60), args.into()));
-                let prompt = Prompt { text, made_from };
+                let prompt = Prompt {
+                    text,
+                    made_from,
+                    typed: None,
+                };
                 self.begin(jobs, at, prompt, None, VecDeque::new()).await;
             }
             name => match self.library().and_then(|l| l.find(name)) {
@@ -414,6 +418,7 @@ impl Engine {
         }
         let id = self.next_run.fetch_add(1, Ordering::Relaxed);
         let mut run = self.launch(id, at, None, 0, &self.stop);
+        lock(&self.open).insert(id);
         jobs.spawn(async move {
             let end = AssertUnwindSafe(run.play(wish)).catch_unwind().await;
             let end = end.unwrap_or_else(|_| Err(anyhow!("internal error: the run crashed")));

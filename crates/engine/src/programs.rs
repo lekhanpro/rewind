@@ -5,21 +5,26 @@
 //! next prompt takes it along. A prompt from before a program was started leaves it behind, which ends it. While a run is
 //! still busy with a group, another run from the same place gets copies.
 //!
+//! The agent hears at its next turn when one has ended or printed a line that it asked about. If it asked to be woken and
+//! nothing is at work then, that turn begins by itself, once.
+//!
 //! What such a program writes is its own and thrown away in the end. Applying changes the project below it, which the
 //! kernel does not allow, so the layers end it before that and it is started again after.
 
 use crate::run::Run;
 use crate::text::{cut_middle, last_lines, one_line, plain, tail};
 use crate::tools::{self, CANCELLED};
-use crate::{Engine, lock};
+use crate::{Engine, Later, Prompt, lock};
 use anyhow::{Context, bail, ensure};
 use async_trait::async_trait;
+use regex::Regex;
 use rw_core::*;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 pub const TOOL: &str = "job";
@@ -34,6 +39,16 @@ const QUIET: Duration = Duration::from_secs(2);
 const LOOK: Duration = Duration::from_millis(200);
 /// Output shown to the model at once.
 const MAX_OUTPUT: usize = 16_000;
+/// Begins a message that wakes the agent.
+pub const MARK: &str = "[Rewind: a program ";
+/// How often its output is looked through for lines the agent wants to hear of, and how many of them it is told at once.
+const WATCH: Duration = Duration::from_millis(300);
+const MAX_HITS: usize = 10;
+const MAX_HIT: usize = 300;
+/// Of a line that has no end yet.
+const MAX_REST: usize = 64_000;
+/// What comes at the same time wakes it once, and what the user sends meanwhile goes first.
+const GRACE: Duration = Duration::from_secs(1);
 
 /// Makes places for programs that keep running.
 #[async_trait]
@@ -137,6 +152,15 @@ struct Now {
     told: bool,
     /// It could not be shown the newest files and has to be started again.
     stale: bool,
+    /// Lines that the agent wants to hear of.
+    tell: Option<Regex>,
+    /// It wants to be woken for them, or when this ends.
+    wake: bool,
+    /// Such lines that it has not heard of yet, the newest last, and how many more there were before them.
+    hits: VecDeque<String>,
+    missed: usize,
+    /// Somebody looks through the output.
+    watched: bool,
 }
 
 impl Job {
@@ -166,6 +190,9 @@ impl Job {
         let (text, total) = now.program.output(now.seen);
         now.seen = total;
         now.told |= now.ended.is_some();
+        // It reads them right here.
+        now.hits.clear();
+        now.missed = 0;
         let text = plain(&text);
         let lines = text.lines().map(|l| l.rsplit('\r').next().unwrap_or(l));
         let text = lines.map(str::trim_end).collect::<Vec<_>>().join("\n");
@@ -176,6 +203,47 @@ impl Job {
     async fn last(&self) -> String {
         tokio::time::sleep(LOOK / 2).await;
         self.news()
+    }
+
+    /// There is something that the agent wants to be woken for.
+    fn calls(&self) -> bool {
+        let now = lock(&self.now);
+        now.wake && (!now.hits.is_empty() || now.ended.is_some() && !now.told)
+    }
+
+    /// The lines it asked about, for the agent. They count as told.
+    fn hits(&self) -> Option<String> {
+        let mut now = lock(&self.now);
+        if now.hits.is_empty() {
+            return None;
+        }
+        let hits: Vec<_> = now.hits.drain(..).collect();
+        let more = match std::mem::take(&mut now.missed) {
+            0 => String::new(),
+            n => format!(" {n} more came before these."),
+        };
+        Some(format!(
+            "[The program `{}` printed what you asked about.{more}\n{}]",
+            self.name,
+            hits.join("\n")
+        ))
+    }
+
+    /// What has become of it since the agent heard of it last.
+    async fn told(&self) -> Option<String> {
+        let ended = {
+            let now = lock(&self.now);
+            now.ended.clone().filter(|_| !now.told)
+        };
+        let hits = self.hits();
+        let Some(why) = ended else { return hits };
+        let last = tail(&self.last().await, 2_000).to_string();
+        let end = format!(
+            "[The program `{}` has ended: {why}. Its last output:\n{last}]",
+            self.name
+        );
+        // Those before may be long out of sight.
+        Some(hits.map_or(end.clone(), |h| format!("{h}\n{end}")))
     }
 
     /// In a few words.
@@ -243,6 +311,10 @@ struct Args {
     command: Option<String>,
     #[serde(default, alias = "open")]
     show: bool,
+    #[serde(alias = "notify")]
+    tell: Option<String>,
+    #[serde(default)]
+    wake: bool,
 }
 
 #[derive(Clone, Copy, Deserialize, PartialEq)]
@@ -254,31 +326,49 @@ enum Action {
     Output,
     #[serde(alias = "kill")]
     Stop,
+    Watch,
     List,
 }
 
-fn spec() -> ToolSpec {
-    ToolSpec {
+/// `wakes` when a run may begin by itself.
+fn spec(wakes: bool) -> ToolSpec {
+    let mut spec = ToolSpec {
         name: TOOL.into(),
         description: "Keep a program running while you work: a development server, a watcher, a database. `start` runs \
                       `command` and answers once it listens or is quiet. Your later commands reach it at localhost, unless \
                       they set `network`. It sees every change you make to files, but what it writes itself stays with it, \
-                      and it has no internet. `output` gives what it printed since you last looked. Stop what you no longer \
-                      need."
+                      and it has no internet. `output` gives what it printed since you last looked. You hear at your next turn \
+                      when it has ended by itself, and of lines that match `tell`; `watch` sets that for one that runs already. \
+                      Stop what you no longer need."
             .into(),
         schema: json!({
             "type": "object",
             "properties": {
-                "action": {"type": "string", "enum": ["start", "output", "stop", "list"]},
+                "action": {"type": "string", "enum": ["start", "output", "watch", "stop", "list"]},
                 "name": {"type": "string", "description": "A short name, such as web. A start under the same name replaces it."},
                 "command": {"type": "string", "description": "For start. In the foreground, without &."},
                 "show": {"type": "boolean", "description": "For start: offer its port to the user's browser. They are asked. \
                                                            Only when they want to look at it."},
+                "tell": {"type": "string", "description": "For start and watch: a regular expression for lines you want to be \
+                                                          told of, such as error|Finished."},
             },
             "required": ["action"],
             "additionalProperties": false,
         }),
+    };
+    if wakes {
+        spec.schema["properties"]["wake"] = json!({"type": "boolean", "description": "For start and watch: if you are done by \
+            then, wake you for such a line or when it ends. Once, so ask again if you need it. Use it to wait for something \
+            long, and end your reply instead of looking again and again."});
     }
+    spec
+}
+
+fn pattern(args: &Args) -> anyhow::Result<Option<Regex>> {
+    let text = args.tell.as_deref().filter(|t| !t.is_empty());
+    let made = text.map(|t| regex::RegexBuilder::new(t).size_limit(1 << 20).build());
+    made.transpose()
+        .map_err(|e| anyhow::anyhow!("`tell` is no regular expression: {e}"))
 }
 
 fn age(ms: u64) -> String {
@@ -416,6 +506,11 @@ impl Engine {
                 ended: None,
                 told: false,
                 stale: false,
+                tell: None,
+                wake: false,
+                hits: VecDeque::new(),
+                missed: 0,
+                watched: false,
             }),
         });
         self.attend(job.clone(), program);
@@ -443,9 +538,121 @@ impl Engine {
                 now.ports.clear();
             }
             if let Some(engine) = engine.upgrade() {
+                if job.calls() {
+                    let _ = engine.later.send(Later::News);
+                }
                 engine.send_programs().await;
             }
         });
+    }
+
+    /// Looks through what it prints from now on for lines that the agent wants to hear of, for as long as it does.
+    fn watch(self: &Arc<Self>, job: &Arc<Job>) {
+        {
+            let mut now = lock(&job.now);
+            if now.tell.is_none() || std::mem::replace(&mut now.watched, true) {
+                return;
+            }
+        }
+        let (engine, job) = (Arc::downgrade(self), job.clone());
+        tokio::spawn(async move {
+            let (mut program, mut from) = {
+                let now = lock(&job.now);
+                (now.program.clone(), now.seen)
+            };
+            let mut rest = String::new();
+            loop {
+                tokio::time::sleep(WATCH).await;
+                let Some(engine) = engine.upgrade() else {
+                    return;
+                };
+                {
+                    let mut now = lock(&job.now);
+                    if !Arc::ptr_eq(&now.program, &program) {
+                        // It was started again, and so was its output.
+                        (program, from) = (now.program.clone(), 0);
+                        rest.clear();
+                    }
+                    let over = now.ended.is_some();
+                    let (text, total) = program.output(from);
+                    rest.push_str(&text);
+                    let end = match over {
+                        true => rest.len(),
+                        false => rest.rfind('\n').map_or(0, |i| i + 1),
+                    };
+                    let whole: String = rest.drain(..end).collect();
+                    if rest.len() > MAX_REST {
+                        rest.clear();
+                    }
+                    // The agent has read all of this itself.
+                    let known = total <= now.seen;
+                    from = total;
+                    let Some(tell) = now.tell.clone() else {
+                        now.watched = false;
+                        return;
+                    };
+                    for line in plain(&whole).lines().filter(|_| !known) {
+                        let line = line.trim_end().rsplit('\r').next().unwrap_or("");
+                        if tell.is_match(line) {
+                            now.hits.push_back(one_line(line, MAX_HIT));
+                            if now.hits.len() > MAX_HITS {
+                                now.hits.pop_front();
+                                now.missed += 1;
+                            }
+                        }
+                    }
+                    if over {
+                        now.watched = false;
+                    }
+                }
+                if job.calls() {
+                    let _ = engine.later.send(Later::News);
+                }
+                if !job.runs() {
+                    return;
+                }
+            }
+        });
+    }
+
+    /// When the agent has to be woken, if nothing else is at work by then.
+    pub fn wake_at(&self) -> Option<Instant> {
+        let mut jobs = self.groups().into_iter().flat_map(|g| g.jobs());
+        let wanted = self.opts.by_itself && jobs.any(|j| j.calls());
+        wanted.then(|| Instant::now() + GRACE)
+    }
+
+    /// Begins a turn where the agent stopped that started the program, with what is new.
+    pub async fn wake(self: &Arc<Self>, jobs: &mut JoinSet<()>) {
+        for group in self.groups() {
+            let (at, idle) = {
+                let state = lock(&group.state);
+                (state.at, state.owner.is_none())
+            };
+            let calling: Vec<_> = group.jobs().into_iter().filter(|j| j.calls()).collect();
+            if !idle || calling.is_empty() {
+                continue;
+            }
+            let mut news = vec![];
+            for job in &calling {
+                lock(&job.now).wake = false;
+                news.extend(job.told().await);
+            }
+            let names = names(&calling);
+            let text = format!(
+                "{MARK}that you keep running has news. The user has said nothing.]\n{}\n\nGo on with what this means for your \
+                 work. If there is nothing to do, say what happened in one sentence.",
+                news.join("\n")
+            );
+            let prompt = Prompt {
+                made_from: Some((format!("News of {}", names.replace('`', "")), String::new())),
+                text,
+                typed: None,
+            };
+            self.begin(jobs, at, prompt, None, VecDeque::new()).await;
+            // The others come when this is over.
+            return;
+        }
     }
 
     /// The same program on the files at the committed layer `at`. The caller holds the gate.
@@ -730,7 +937,14 @@ impl Engine {
 impl Run {
     pub fn offer_programs(&mut self) {
         if self.programs.is_some() && !self.plan {
-            self.tools.push(spec());
+            self.tools.push(spec(self.engine.opts.by_itself));
+        }
+    }
+
+    /// The user has stopped the agent, so it does not begin again by itself.
+    pub fn stay_asleep(&self) {
+        for job in self.programs.iter().flat_map(|g| g.jobs()) {
+            lock(&job.now).wake = false;
         }
     }
 
@@ -818,17 +1032,7 @@ impl Run {
         let Some(group) = &self.programs else { return };
         let mut notes = std::mem::take(&mut lock(&group.state).notes);
         for job in group.jobs() {
-            let untold = {
-                let now = lock(&job.now);
-                now.ended.clone().filter(|_| !now.told)
-            };
-            if let Some(why) = untold {
-                let last = tail(&job.last().await, 2_000).to_string();
-                notes.push(format!(
-                    "[The program `{}` has ended: {why}. Its last output:\n{last}]",
-                    job.name
-                ));
-            }
+            notes.extend(job.told().await);
         }
         let mut lost = lock(&self.engine.lost);
         lost.extend(notes.into_iter().map(|n| (self.tip, n)));
@@ -907,7 +1111,7 @@ impl Run {
         touched: bool,
     ) -> anyhow::Result<String> {
         let args: Args = serde_json::from_value(args).map_err(|e| {
-            let schema = spec().schema;
+            let schema = spec(self.engine.opts.by_itself).schema;
             anyhow::anyhow!(
                 "Wrong arguments for `{TOOL}`: {e}. Expected: {}.",
                 schema["properties"]
@@ -943,6 +1147,13 @@ impl Run {
                 self.engine.send_programs().await;
                 Ok(format!("`{}` is stopped.", job.name))
             }
+            Action::Watch => {
+                let job = pick(&group, args.name.as_deref())?;
+                ensure!(job.runs(), "`{}` {}.", job.name, job.state());
+                let tell = pattern(&args)?;
+                self.set_watch(&job, tell, args.wake);
+                Ok(format!("{} It {}.", self.watched(&job), job.state()))
+            }
             Action::List => {
                 let jobs = group.jobs();
                 for job in &jobs {
@@ -972,6 +1183,7 @@ impl Run {
         let command = args.command.clone().unwrap_or_default().trim().to_string();
         ensure!(!command.is_empty(), "`command` is missing.");
         ensure!(!command.contains('\0'), "`command` contains a NUL byte.");
+        let tell = pattern(&args)?;
         let name = name_of(&args);
         ensure!(
             name.len() <= 40
@@ -1032,10 +1244,37 @@ impl Run {
             ),
         };
         let mut out = format!("{}\n[{how}]", job.news()).trim_start().to_string();
+        if tell.is_some() || args.wake {
+            self.set_watch(&job, tell, args.wake);
+            out.push_str(&format!("\n[{}]", self.watched(&job)));
+        }
         if args.show {
             out.push_str(&format!("\n[{}]", self.show_job(&job, &ports).await?));
         }
         Ok(out)
+    }
+
+    fn set_watch(&self, job: &Arc<Job>, tell: Option<Regex>, wake: bool) {
+        {
+            let mut now = lock(&job.now);
+            now.tell = tell;
+            now.wake = wake && self.engine.opts.by_itself;
+        }
+        self.engine.watch(job);
+    }
+
+    /// What the model can count on, in one or two sentences.
+    fn watched(&self, job: &Job) -> String {
+        let now = lock(&job.now);
+        let lines = match &now.tell {
+            Some(tell) => format!("when it prints a line that matches `{tell}` or "),
+            None => String::new(),
+        };
+        let wakes = match now.wake {
+            true => " If you are done by then, you are woken for it, once.",
+            false => "",
+        };
+        format!("You are told at your next turn {lines}when it ends by itself.{wakes}")
     }
 
     /// Asks the user, once for all programs of this session, and says what the model should know.

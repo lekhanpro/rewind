@@ -453,6 +453,9 @@ impl Run {
     /// The turns of a run in which a guest does the work.
     pub async fn visit(&mut self) -> anyhow::Result<End> {
         self.begin_own().await?;
+        if self.cancel.is_cancelled() {
+            return Ok(End::Cancelled);
+        }
         let engine = self.engine.clone();
         let seat = self.guest.clone().context("internal error: no guest")?;
         let set = engine.opts.guests.clone();

@@ -464,6 +464,8 @@ impl Job {
         }));
         opts.places = self.places.clone();
         opts.interactive = interactive;
+        // An editor only shows what belongs to a prompt.
+        opts.by_itself = interactive && editor.is_none();
         opts.check_timeout_secs = s.user.check_timeout_secs.unwrap_or(opts.check_timeout_secs);
         opts.compaction = s.user.compaction.clone();
         opts.limits = s.user.tools.clone();
@@ -473,10 +475,13 @@ impl Job {
             opts.web_search = search::ready(&s.user.search);
         }
         // The demo is the same on every machine.
-        if s.user.diagnostics.enabled && self.places.is_some() {
-            let tools = diagnose::Tools::new(files.clone(), &s.user.diagnostics);
-            opts.diagnose = Some(Arc::new(tools) as Arc<dyn Diagnose>);
-            opts.diagnose_for = Duration::from_secs(s.user.diagnostics.wait_secs);
+        if self.places.is_some() {
+            let tools = Arc::new(diagnose::Tools::new(files.clone(), &s.user.diagnostics));
+            if s.user.diagnostics.enabled {
+                opts.diagnose = Some(tools.clone() as Arc<dyn Diagnose>);
+                opts.diagnose_for = Duration::from_secs(s.user.diagnostics.wait_secs);
+            }
+            opts.code = Some(tools);
         }
         if let Some(places) = &self.places {
             opts.guests = Some(teams::guests(&s.user, &files, &self.session)?);

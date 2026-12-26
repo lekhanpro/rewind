@@ -56,15 +56,16 @@ const ENV: [&str; 24] = [
 /// What all hooks for one moment said together. All text is cleaned.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Verdict {
-    /// Do not run the tool, or do not send the prompt. The model gets the reason for a tool, the user for a prompt.
+    /// Do not run the tool, send the prompt or make the summary. The model gets the reason for a tool, else the user.
     pub block: Option<String>,
     /// Ask the user before the tool runs.
     pub ask: Option<String>,
     /// Arguments to use in place of those of the call. Check them as if the model had sent them.
     pub args: Option<Value>,
-    /// Add to what the model sees: next to the tool's result, or after the prompt.
+    /// Add to what the model sees: next to the tool's result, or after the prompt. Before a summary it says what the
+    /// summary has to cover.
     pub context: Vec<String>,
-    /// After `Finish`: send this to the model and go on. Set a limit on how often.
+    /// After `Finish` and `AgentFinish`: send this to the model and go on. Set a limit on how often.
     pub go_on: Option<String>,
     /// End the run after this, with the reason.
     pub stop: Option<String>,
@@ -328,7 +329,7 @@ impl Verdict {
         cancelled: bool,
     ) {
         let name = line(&hook.line(), 80);
-        let guards = matches!(hook.when, When::BeforeTool | When::Prompt);
+        let guards = matches!(hook.when, When::BeforeTool | When::Prompt | When::Compact);
         let end = match end {
             Ok(end) => end,
             Err(why) => {
@@ -378,8 +379,11 @@ impl Verdict {
     /// Exit code 2, or `"decision": "block"`.
     fn refuse(&mut self, when: When, why: String) {
         let first = match when {
-            When::BeforeTool | When::Prompt => &mut self.block,
-            When::Finish => &mut self.go_on,
+            When::BeforeTool | When::Prompt | When::Compact => &mut self.block,
+            When::Finish | When::AgentFinish => &mut self.go_on,
+            // There is nothing to stop, so it is only said.
+            When::Start | When::End => return self.notices.push(why),
+            When::Notify => return,
             // Too late to stop it, so the model is told.
             When::AfterTool | When::AfterFailure | When::AfterStep => {
                 return self.context.push(why);
@@ -399,19 +403,28 @@ impl Verdict {
         let json = json.and_then(|t| serde_json::from_str::<Value>(t).ok());
         let Some(json) = json else {
             // Plain output is for a log, except where the hook has only the model to talk to.
-            if hook.when == When::Prompt {
+            if matches!(hook.when, When::Prompt | When::Start | When::Compact) {
                 self.context.extend(said(out));
             }
             return;
         };
+        // Whatever these say comes too late, or has nobody to go to.
+        if matches!(hook.when, When::End | When::Notify) {
+            return;
+        }
         let text = |v: &Value| v.as_str().and_then(said);
-        self.notices.extend(text(&json["systemMessage"]));
-        if json["continue"] == false {
+        if hook.when != When::Compact {
+            self.notices.extend(text(&json["systemMessage"]));
+        }
+        if json["continue"] == false && hook.when != When::Compact {
             let why = text(&json["stopReason"]).unwrap_or_else(|| "A hook ended the run.".into());
             self.stop.get_or_insert(why);
         }
         let own = &json["hookSpecificOutput"];
-        self.context.extend(text(&own["additionalContext"]));
+        match (hook.when, text(&own["additionalContext"])) {
+            (When::AgentFinish, Some(more)) => self.refuse(hook.when, more),
+            (_, more) => self.context.extend(more),
+        }
         let decision = own["permissionDecision"]
             .as_str()
             .or(json["decision"].as_str());

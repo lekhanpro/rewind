@@ -14,8 +14,8 @@ use std::{
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader},
     process::{ChildStderr, ChildStdin, ChildStdout},
-    sync::{Notify, mpsc},
-    time::{Instant, sleep_until},
+    sync::{Notify, mpsc, oneshot},
+    time::{Instant, sleep, sleep_until, timeout_at},
 };
 
 /// A server that answers nothing for so long after its start will not do so later.
@@ -58,6 +58,10 @@ struct State {
     pulled: BTreeMap<PathBuf, Vec<Diagnostic>>,
     /// Questions about files under way.
     pulls: HashMap<i64, PathBuf>,
+    /// Other questions, with who waits for the answer.
+    asked: HashMap<i64, oneshot::Sender<Result<Value, i64>>>,
+    /// What it says it can do.
+    can: Value,
     can_pull: bool,
     work: BTreeSet<String>,
     ready: bool,
@@ -106,6 +110,8 @@ impl Client {
             pushed: BTreeMap::new(),
             pulled: BTreeMap::new(),
             pulls: HashMap::new(),
+            asked: HashMap::new(),
+            can: Value::Null,
             can_pull: false,
             work: BTreeSet::new(),
             ready: !traits.tells,
@@ -159,9 +165,14 @@ impl Client {
                     "synchronization": {"didSave": true},
                     "publishDiagnostics": {"versionSupport": true, "codeDescriptionSupport": false},
                     "diagnostic": {"dynamicRegistration": false, "relatedDocumentSupport": false},
+                    "definition": {"linkSupport": false},
+                    "references": {},
+                    "hover": {"contentFormat": ["plaintext", "markdown"]},
+                    "documentSymbol": {"hierarchicalDocumentSymbolSupport": true},
                 },
                 "window": {"workDoneProgress": true},
                 "workspace": {
+                    "symbol": {},
                     "configuration": true,
                     "workspaceFolders": true,
                     "didChangeConfiguration": {"dynamicRegistration": false},
@@ -191,6 +202,7 @@ impl Client {
         {
             let mut state = self.shared.state();
             state.can_pull = provider.is_object();
+            state.can = answer["capabilities"].clone();
             state.last = Instant::now();
         }
         self.shared.notify("initialized", json!({}));
@@ -335,6 +347,71 @@ impl Client {
                 _ = sleep_until(next.min(until)) => {}
             }
         }
+    }
+
+    /// Wait until it knows the project well enough to be asked about it. False when `until` came first.
+    pub async fn ready(&self, until: Instant) -> bool {
+        loop {
+            let news = self.shared.news.notified();
+            {
+                let state = self.shared.state();
+                if state.dead.is_some() {
+                    return false;
+                }
+                if state.ready && state.work.is_empty() {
+                    return true;
+                }
+            }
+            if timeout_at(until, news).await.is_err() {
+                return false;
+            }
+        }
+    }
+
+    /// Whether it says that it can do this, such as `hoverProvider`.
+    pub fn can(&self, what: &str) -> bool {
+        let state = self.shared.state();
+        !matches!(state.can[what], Value::Null | Value::Bool(false))
+    }
+
+    /// The column of byte `at` in `line`, as this server counts.
+    pub fn column(&self, line: &str, at: usize) -> u32 {
+        let before = &line[..at];
+        let units = match self.shared.state().can["positionEncoding"].as_str() {
+            Some("utf-8") => before.len(),
+            Some("utf-32") => before.chars().count(),
+            _ => before.encode_utf16().count(),
+        };
+        units as u32
+    }
+
+    /// Ask it something, and again if files changed under it.
+    pub async fn ask(&self, method: &str, params: Value, until: Instant) -> Result<Value> {
+        for _ in 0..5 {
+            let (tell, answer) = oneshot::channel();
+            let id = {
+                let mut state = self.shared.state();
+                let id = state.next;
+                state.next += 1;
+                state.asked.insert(id, tell);
+                id
+            };
+            self.shared
+                .send(json!({"id": id, "method": method, "params": params}));
+            match timeout_at(until, answer).await {
+                Ok(Ok(Ok(answer))) => return Ok(answer),
+                // The content was modified, or it changed its mind.
+                Ok(Ok(Err(-32801 | -32802))) => sleep(QUIET).await,
+                Ok(Ok(Err(code))) => bail!("it refused, with error {code}"),
+                Ok(Err(_)) => bail!("it ended"),
+                Err(_) => {
+                    self.shared.state().asked.remove(&id);
+                    self.shared.notify("$/cancelRequest", json!({"id": id}));
+                    bail!("it took too long");
+                }
+            }
+        }
+        bail!("the files keep changing")
     }
 
     /// Whether it is still at work, for the user.
@@ -523,7 +600,11 @@ impl Shared {
                     }
                     doc.pushed = true;
                 }
-                let found = self.list(&path, &params["diagnostics"]);
+                let mut found = self.list(&path, &params["diagnostics"]);
+                if !self.traits.whole && !state.docs.contains_key(&path) {
+                    // It was closed while this was on its way.
+                    found.clear();
+                }
                 if found.is_empty() {
                     state.pushed.remove(&path);
                 } else {
@@ -549,6 +630,13 @@ impl Shared {
             state.started = Some(match error.is_null() {
                 true => Ok(message["result"].clone()),
                 false => Err(error["message"].as_str().unwrap_or("it refused").into()),
+            });
+            return;
+        }
+        if let Some(tell) = id.as_i64().and_then(|id| state.asked.remove(&id)) {
+            let _ = tell.send(match message["error"].is_null() {
+                true => Ok(message["result"].clone()),
+                false => Err(message["error"]["code"].as_i64().unwrap_or(0)),
             });
             return;
         }
@@ -620,7 +708,10 @@ impl Shared {
     }
 
     fn die(&self, why: &str) {
-        self.state().dead.get_or_insert(why.into());
+        let mut state = self.state();
+        state.dead.get_or_insert(why.into());
+        state.asked.clear();
+        drop(state);
         self.news.notify_waiters();
     }
 }

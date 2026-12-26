@@ -26,6 +26,11 @@ pub enum When {
     AfterFailure,
     AfterStep,
     Finish,
+    Start,
+    End,
+    Compact,
+    Notify,
+    AgentFinish,
 }
 
 impl When {
@@ -39,6 +44,11 @@ impl When {
             "PostToolUseFailure" => &[When::AfterFailure],
             "after_step" => &[When::AfterStep],
             "finish" | "Stop" => &[When::Finish],
+            "session_start" | "SessionStart" => &[When::Start],
+            "session_end" | "SessionEnd" => &[When::End],
+            "before_compact" | "PreCompact" => &[When::Compact],
+            "notification" | "Notification" => &[When::Notify],
+            "agent_finish" | "SubagentStop" => &[When::AgentFinish],
             _ => &[],
         }
     }
@@ -52,6 +62,11 @@ impl When {
             When::AfterFailure => "PostToolUseFailure",
             When::AfterStep => "AfterStep",
             When::Finish => "Stop",
+            When::Start => "SessionStart",
+            When::End => "SessionEnd",
+            When::Compact => "PreCompact",
+            When::Notify => "Notification",
+            When::AgentFinish => "SubagentStop",
         }
     }
 
@@ -63,6 +78,11 @@ impl When {
             When::AfterFailure => "after a tool fails",
             When::AfterStep => "after every step",
             When::Finish => "when a run finishes",
+            When::Start => "when a session starts",
+            When::End => "when a session ends",
+            When::Compact => "before older steps are summarised",
+            When::Notify => "when you are needed",
+            When::AgentFinish => "when a helper finishes",
         }
     }
 
@@ -71,6 +91,16 @@ impl When {
             self,
             When::BeforeTool | When::AfterTool | When::AfterFailure
         )
+    }
+
+    /// Whether `matcher` means something here. Other tools ignore it then, too.
+    fn has_matcher(self) -> bool {
+        !matches!(self, When::Prompt | When::AfterStep | When::Finish)
+    }
+
+    /// Those about tools and steps work on files that are not in the real folder yet, so that is where they belong.
+    fn is_inside(self) -> bool {
+        self.has_tool() || self == When::AfterStep
     }
 }
 
@@ -99,6 +129,31 @@ pub enum Moment {
         text: String,
         again: bool,
     },
+    /// `source` as Claude Code names it: `startup` or `resume`.
+    Start {
+        source: &'static str,
+    },
+    /// `reason`: `prompt_input_exit` when the user left, else `other`.
+    End {
+        reason: &'static str,
+    },
+    /// `wish` is what the user wants kept. None when it happens by itself.
+    Compact {
+        auto: bool,
+        wish: Option<String>,
+    },
+    /// `kind`: `permission_prompt` or `idle_prompt`.
+    Notify {
+        kind: &'static str,
+        text: String,
+    },
+    /// Like `Finish`, for the helper `id`. `kind` is the name of the agent.
+    AgentFinish {
+        id: String,
+        kind: String,
+        text: String,
+        again: bool,
+    },
 }
 
 impl Moment {
@@ -110,6 +165,32 @@ impl Moment {
             Moment::AfterTool { ok: false, .. } => When::AfterFailure,
             Moment::AfterStep { .. } => When::AfterStep,
             Moment::Finish { .. } => When::Finish,
+            Moment::Start { .. } => When::Start,
+            Moment::End { .. } => When::End,
+            Moment::Compact { .. } => When::Compact,
+            Moment::Notify { .. } => When::Notify,
+            Moment::AgentFinish { .. } => When::AgentFinish,
+        }
+    }
+
+    /// What the matcher is compared with. The first is the name that hooks are told.
+    fn about(&self) -> Vec<&str> {
+        match self {
+            Moment::BeforeTool { call } | Moment::AfterTool { call, .. } => {
+                let own = std::iter::once(call.name.as_str());
+                own.chain(names(&call.name).iter().copied()).collect()
+            }
+            Moment::Start { source } => vec![source],
+            Moment::End { reason } => vec![reason],
+            Moment::Compact { auto: true, .. } => vec!["auto"],
+            Moment::Compact { auto: false, .. } => vec!["manual"],
+            Moment::Notify { kind, .. } => vec![kind],
+            Moment::AgentFinish { kind, .. } => match kind.as_str() {
+                "explorer" => vec!["Explore", "explorer"],
+                "worker" => vec!["general-purpose", "worker"],
+                own => vec![own],
+            },
+            Moment::Prompt { .. } | Moment::AfterStep { .. } | Moment::Finish { .. } => vec![],
         }
     }
 
@@ -282,6 +363,16 @@ impl Hooks {
         self.list.iter().filter(move |h| h.fits(moment, places))
     }
 
+    /// Whether the user has to be asked before all of them can run.
+    pub fn waits(&self, moment: &Moment, places: &Places, trust: &Trust) -> bool {
+        let asked = self
+            .matching(moment, places)
+            .filter_map(|h| h.approval(places));
+        asked
+            .into_iter()
+            .any(|a| trust.answer(&a.fingerprint).is_none())
+    }
+
     /// Whether anything would run, so that the caller can skip the work.
     pub fn any(&self, moment: &Moment, places: &Places) -> bool {
         self.matching(moment, places).next().is_some()
@@ -329,7 +420,7 @@ fn hook(
     {
         return Err("only bash is supported".into());
     }
-    let matcher_text = if when.has_tool() {
+    let matcher_text = if when.has_matcher() {
         group["matcher"].as_str().unwrap_or("")
     } else {
         ""
@@ -340,19 +431,18 @@ fn hook(
         Some(rule) => Some(only(rule).ok_or("its `if` is not understood")?),
         None => None,
     };
-    let usual = if when == When::Prompt { 30.0 } else { 600.0 };
-    let secs = entry["timeout"]
-        .as_f64()
-        .unwrap_or(usual)
-        .clamp(0.1, 3600.0);
+    // Nobody wants to wait when they leave.
+    let (usual, most) = match when {
+        When::Prompt => (30.0, 3600.0),
+        When::End => (1.5, 60.0),
+        _ => (600.0, 3600.0),
+    };
+    let secs = entry["timeout"].as_f64().unwrap_or(usual).clamp(0.1, most);
     Ok(Hook {
         when,
         origin,
         file: file.into(),
-        // Tools work on files that are not in the real folder yet, so that is where their hooks belong.
-        sandbox: entry["sandbox"]
-            .as_bool()
-            .unwrap_or(!matches!(when, When::Prompt | When::Finish)),
+        sandbox: entry["sandbox"].as_bool().unwrap_or(when.is_inside()),
         timeout: Duration::from_secs_f64(secs),
         wait: entry["async"] != true,
         strict: entry["onFailure"] == "block",
@@ -420,20 +510,18 @@ impl Hook {
         if self.when != moment.when() {
             return false;
         }
-        let Some(call) = moment.call() else {
-            return true;
-        };
-        let all = || std::iter::once(call.name.as_str()).chain(names(&call.name).iter().copied());
+        let all = moment.about();
+        let mut all = all.iter();
         let named = match &self.matcher {
             Matcher::All => true,
-            Matcher::Names(names) => all().any(|n| names.iter().any(|m| m == n)),
-            Matcher::Pattern(regex) => all().any(|n| regex.is_match(n)),
+            Matcher::Names(names) => all.any(|n| names.iter().any(|m| m == n)),
+            Matcher::Pattern(regex) => all.any(|n| regex.is_match(n)),
         };
-        named
-            && self
-                .only
-                .as_ref()
-                .is_none_or(|o| all().any(|n| wild(&o.tool, n)) && o.fits(call, places))
+        let only = |o: &Only| match moment.call() {
+            Some(call) => moment.about().iter().any(|n| wild(&o.tool, n)) && o.fits(call, places),
+            None => true,
+        };
+        named && self.only.as_ref().is_none_or(only)
     }
 
     /// The command as it would be written in a shell.
@@ -497,69 +585,74 @@ impl Hook {
         })
     }
 
-    /// Files of the project that the command names, or that its runner reads.
     fn files(&self, places: &Places) -> Vec<PathBuf> {
-        let text = match &self.program {
-            Program::Shell(s) => s.clone(),
-            Program::Direct(d) => d.join("\n"),
-        };
-        let mut text = text;
-        for name in PROJECT_VARS {
-            text = text
-                .replace(&format!("${{{name}}}"), "")
-                .replace(&format!("${name}"), "");
-        }
-        let root = places.project.to_string_lossy();
-        let text = text.replace(&*root, "");
-        let ends = |c: char| c.is_whitespace() || "\"'`;|&<>()=$,".contains(c);
-        let mut words: Vec<&str> = text
-            .split(ends)
-            .map(|w| w.trim_start_matches(['/', '\\']))
-            .collect();
-        for (runner, file) in [
-            ("npm", "package.json"),
-            ("npx", "package.json"),
-            ("pnpm", "package.json"),
-            ("yarn", "package.json"),
-            ("bun", "package.json"),
-            ("make", "Makefile"),
-            ("just", "justfile"),
-        ] {
-            if words.contains(&runner) {
-                words.push(file);
-            }
-        }
-        // `cd scripts && ./run.sh`
-        let mut dirs = vec![places.project.clone()];
-        let mut out: Vec<PathBuf> = vec![];
-        for word in words
-            .into_iter()
-            .filter(|w| !w.is_empty() && w.len() < 1_000)
-            .take(200)
-        {
-            for n in 0..dirs.len() {
-                // Built from its parts, so that `./x` and `x` are the same file.
-                let path: PathBuf = dirs[n].join(word).components().collect();
-                match path.metadata() {
-                    Ok(m) if m.is_file() && !out.contains(&path) => out.push(path),
-                    Ok(m) if m.is_dir() && dirs.len() < 8 && !matches!(word, "." | "..") => {
-                        dirs.push(path)
-                    }
-                    _ => {}
-                }
-            }
-        }
-        out.sort();
-        out.truncate(50);
-        out
+        named_files(
+            places,
+            match &self.program {
+                Program::Shell(s) => s.clone(),
+                Program::Direct(d) => d.join("\n"),
+            },
+        )
     }
+}
+
+/// Files of the project that a command names, or that its runner reads.
+pub(crate) fn named_files(places: &Places, mut text: String) -> Vec<PathBuf> {
+    for name in PROJECT_VARS {
+        text = text
+            .replace(&format!("${{{name}}}"), "")
+            .replace(&format!("${name}"), "");
+    }
+    let root = places.project.to_string_lossy();
+    let text = text.replace(&*root, "");
+    let ends = |c: char| c.is_whitespace() || "\"'`;|&<>()=$,".contains(c);
+    let mut words: Vec<&str> = text
+        .split(ends)
+        .map(|w| w.trim_start_matches(['/', '\\']))
+        .collect();
+    for (runner, file) in [
+        ("npm", "package.json"),
+        ("npx", "package.json"),
+        ("pnpm", "package.json"),
+        ("yarn", "package.json"),
+        ("bun", "package.json"),
+        ("make", "Makefile"),
+        ("just", "justfile"),
+    ] {
+        if words.contains(&runner) {
+            words.push(file);
+        }
+    }
+    // `cd scripts && ./run.sh`
+    let mut dirs = vec![places.project.clone()];
+    let mut out: Vec<PathBuf> = vec![];
+    for word in words
+        .into_iter()
+        .filter(|w| !w.is_empty() && w.len() < 1_000)
+        .take(200)
+    {
+        for n in 0..dirs.len() {
+            // Built from its parts, so that `./x` and `x` are the same file.
+            let path: PathBuf = dirs[n].join(word).components().collect();
+            match path.metadata() {
+                Ok(m) if m.is_file() && !out.contains(&path) => out.push(path),
+                Ok(m) if m.is_dir() && dirs.len() < 8 && !matches!(word, "." | "..") => {
+                    dirs.push(path)
+                }
+                _ => {}
+            }
+        }
+    }
+    out.sort();
+    out.truncate(50);
+    out
 }
 
 /// Set for every hook to the project folder.
 pub(crate) const PROJECT_VARS: [&str; 2] = ["CLAUDE_PROJECT_DIR", "REWIND_PROJECT_DIR"];
 
 /// Stands for the content of a file. For a very large or unreadable one, anything that changes with it.
-fn content(path: &Path) -> Vec<u8> {
+pub(crate) fn content(path: &Path) -> Vec<u8> {
     let Ok(Some(file)) = read::open(path, None) else {
         return b"unreadable".into();
     };
@@ -584,7 +677,7 @@ fn content(path: &Path) -> Vec<u8> {
 }
 
 /// Shows what would otherwise hide: control characters, and letters from outside ASCII that reorder or vanish.
-fn visible(text: &str, max: usize) -> String {
+pub(crate) fn visible(text: &str, max: usize) -> String {
     let mut out = String::new();
     for c in text.chars() {
         let mut same = [0; 4];
@@ -730,6 +823,28 @@ pub(crate) fn input(moment: &Moment, session: &Session, places: &Places) -> Valu
         Moment::Finish { text, again } => {
             out["last_assistant_message"] = json!(text);
             out["stop_hook_active"] = json!(again);
+        }
+        Moment::Start { source } => out["source"] = json!(source),
+        Moment::End { reason } => out["reason"] = json!(reason),
+        Moment::Compact { auto, wish } => {
+            out["trigger"] = json!(if *auto { "auto" } else { "manual" });
+            out["custom_instructions"] = json!(wish);
+        }
+        Moment::Notify { kind, text } => {
+            out["message"] = json!(text);
+            out["title"] = json!("Rewind");
+            out["notification_type"] = json!(kind);
+        }
+        Moment::AgentFinish {
+            id, text, again, ..
+        } => {
+            out["agent_id"] = json!(id);
+            out["agent_type"] = json!(moment.about().first());
+            out["agent_transcript_path"] = Value::Null;
+            out["last_assistant_message"] = json!(text);
+            out["stop_hook_active"] = json!(again);
+            out["background_tasks"] = json!([]);
+            out["session_crons"] = json!([]);
         }
     }
     out

@@ -43,6 +43,9 @@ fn words(text: &str) -> Vec<(usize, String)> {
     out
 }
 
+/// Gets a line for the shell, and gives what goes in its place. None leaves it to the model to run it.
+pub(crate) type Shell<'a> = &'a mut dyn FnMut(&str) -> Option<String>;
+
 struct Fill<'a> {
     raw: &'a str,
     words: Vec<(usize, String)>,
@@ -51,6 +54,31 @@ struct Fill<'a> {
     style: Style,
     highest: usize,
     used: bool,
+    shell: Shell<'a>,
+    /// Nothing is put in.
+    bare: bool,
+}
+
+/// The lines for the shell, as written.
+pub(crate) fn shell_lines(body: &str) -> Vec<String> {
+    let mut out = vec![];
+    let mut keep = |line: &str| {
+        out.push(line.to_string());
+        None
+    };
+    let mut f = Fill {
+        raw: "",
+        words: vec![],
+        names: &[],
+        vars: &[],
+        style: Style::Claude,
+        highest: 0,
+        used: false,
+        shell: &mut keep,
+        bare: true,
+    };
+    f.run(body, &mut String::new(), true);
+    out
 }
 
 pub(crate) fn fill(
@@ -59,6 +87,7 @@ pub(crate) fn fill(
     names: &[String],
     vars: &[(&str, String)],
     style: Style,
+    shell: Shell,
 ) -> String {
     let raw = raw.trim();
     let mut f = Fill {
@@ -69,6 +98,8 @@ pub(crate) fn fill(
         style,
         highest: 0,
         used: false,
+        shell,
+        bare: false,
     };
     if style == Style::Plain {
         let marks = body.match_indices('$');
@@ -131,18 +162,36 @@ impl Fill<'_> {
                     }
                 }
             } else if let Some(after) = rest.strip_prefix("```!").filter(|_| commands) {
-                out.push_str("Run this and use its output:\n```sh");
-                rest = after;
+                // The block without its end, if it has one.
+                let block = after.split_once("\n```");
+                let ran = block.filter(|(b, _)| !b.trim().is_empty());
+                let ran = ran.and_then(|(block, left)| {
+                    let mut lines = String::new();
+                    self.run(block, &mut lines, false);
+                    Some(((self.shell)(lines.trim())?, left))
+                });
+                match ran {
+                    Some((output, left)) => {
+                        out.push_str(&output);
+                        rest = left;
+                    }
+                    None => {
+                        out.push_str("Run this and use its output:\n```sh");
+                        rest = after;
+                    }
+                }
             } else if let Some((line, after)) = rest
                 .strip_prefix("!`")
                 .filter(|_| commands && before.is_none_or(char::is_whitespace))
                 .and_then(|r| r.split_once('`'))
                 .filter(|(l, _)| !l.is_empty() && !l.contains('\n'))
             {
-                // Other tools run this themselves, before anyone is asked. Here the model does, in the sandbox.
-                out.push_str("(run `");
-                self.run(line, out, false);
-                out.push_str("` and use its output)");
+                let mut filled = String::new();
+                self.run(line, &mut filled, false);
+                match (self.shell)(&filled) {
+                    Some(output) => out.push_str(&output),
+                    None => out.push_str(&format!("(run `{filled}` and use its output)")),
+                }
                 rest = after;
             } else {
                 out.push_str(&rest[..1]);
@@ -154,6 +203,9 @@ impl Fill<'_> {
 
     /// What starts here, if it is one of ours: its length and what goes there.
     fn mark(&self, text: &str) -> Option<(usize, String)> {
+        if self.bare {
+            return None;
+        }
         let after = &text[1..];
         if let Some(inner) = after.strip_prefix('{') {
             let name = &inner[..inner.find('}')?];
@@ -207,10 +259,11 @@ mod tests {
 
     fn claude(body: &str, raw: &str) -> String {
         let names = ["from".to_string(), "fromage".to_string()];
-        fill(body, raw, &names, &[("DIR", "/d".into())], Style::Claude)
+        let vars = [("DIR", "/d".into())];
+        fill(body, raw, &names, &vars, Style::Claude, &mut |_| None)
     }
     fn plain(body: &str, raw: &str) -> String {
-        fill(body, raw, &[], &[], Style::Plain)
+        fill(body, raw, &[], &[], Style::Plain, &mut |_| None)
     }
 
     #[test]
@@ -252,6 +305,25 @@ mod tests {
             claude("```!\nls\n```", ""),
             "Run this and use its output:\n```sh\nls\n```"
         );
+    }
+
+    #[test]
+    fn outputs_take_the_place_of_commands() {
+        let body = "On !`git log $0`:\n```!\nls $0\npwd\n```\nK=!`no` !`skip`";
+        assert_eq!(shell_lines(body), ["git log $0", "ls $0\npwd", "skip"]);
+        let mut seen = vec![];
+        let mut shell = |line: &str| {
+            seen.push(line.to_string());
+            (line != "skip").then(|| "$0 !`x`".into())
+        };
+        let out = fill(body, "a", &[], &[], Style::Claude, &mut shell);
+        // What a command prints is not read again.
+        assert_eq!(
+            out,
+            "On $0 !`x`:\n$0 !`x`\nK=!`no` (run `skip` and use its output)"
+        );
+        assert_eq!(seen, ["git log a", "ls a\npwd", "skip"]);
+        assert_eq!(shell_lines("```!\nls"), [""; 0]);
     }
 
     #[test]

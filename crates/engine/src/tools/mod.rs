@@ -270,7 +270,10 @@ pub fn specs_with(limits: &Limits) -> Vec<ToolSpec> {
 
 /// Whether it leaves everything as it is, so that plan mode and explorers have it.
 pub fn only_looks(name: &str) -> bool {
-    matches!(name, "read" | "ls" | "grep" | "glob" | "fetch" | web::TOOL)
+    matches!(
+        name,
+        "read" | "ls" | "grep" | "glob" | "fetch" | web::TOOL | crate::code::TOOL
+    )
 }
 
 /// The arguments as an object, also when they came as text.

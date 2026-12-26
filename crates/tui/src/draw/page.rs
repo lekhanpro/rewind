@@ -490,7 +490,7 @@ const GROUPS: &[(&str, &[&str])] = &[
     ),
     (
         "Time and attempts",
-        &["undo", "rewind", "race", "bisect", "goal"],
+        &["undo", "rewind", "race", "bisect", "goal", "loop"],
     ),
     (
         "Model",

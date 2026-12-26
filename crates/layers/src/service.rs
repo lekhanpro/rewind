@@ -407,7 +407,7 @@ impl Inner {
         Ok(out)
     }
 
-    fn view_at(&self, at: Option<LayerId>) -> Result<View> {
+    pub(crate) fn view_at(&self, at: Option<LayerId>) -> Result<View> {
         at.map_or_else(|| Ok(self.base()), |id| self.view(id))
     }
 
@@ -572,7 +572,7 @@ impl Inner {
 }
 
 /// Folders that nobody reads the sources of, or that every program keeps for itself.
-fn is_cache(name: &OsStr, dirs: &[PathBuf]) -> bool {
+pub(crate) fn is_cache(name: &OsStr, dirs: &[PathBuf]) -> bool {
     name == ".git"
         || name == "__pycache__"
         || matches!(lookup(dirs, OsStr::new("CACHEDIR.TAG")), Ok(Node::Leaf(_)))

@@ -725,6 +725,9 @@ fn status_line(app: &App, buf: &mut Buffer, area: Rect) -> Option<Rect> {
         if let Some(g) = app.goal.as_ref().filter(|g| g.run == id) {
             crowd += &format!("  goal, round {} of {}", g.round, g.rounds);
         }
+        if let Some(l) = app.looping.as_ref().filter(|l| l.next.is_none()) {
+            crowd += &format!("  loop, round {} of {}", l.round, l.rounds);
+        }
         (phrase, r.seconds(app.now), tokens)
     } else if app.sent.is_some() {
         ("Sending".into(), 0, 0)
@@ -732,9 +735,18 @@ fn status_line(app: &App, buf: &mut Buffer, area: Rect) -> Option<Rect> {
         let phrase = format!("Checking step {step} with {}", one_line(line));
         (phrase, app.now.saturating_sub(*since).as_secs(), 0)
     } else {
-        if app.talk.away() {
-            put(buf, area, area.x, area.y, "esc goes to the end", t.faint());
-        }
+        let text = match app.looping.as_ref().and_then(|l| Some((l, l.next?))) {
+            _ if app.talk.away() => "esc goes to the end".into(),
+            Some((l, next)) => format!(
+                "Round {} of {} at {}: {}  esc ends the loop",
+                l.round + 1,
+                l.rounds,
+                talk::time_of(next),
+                fit(&one_line(&l.text), 40)
+            ),
+            None => return None,
+        };
+        put(buf, area, area.x, area.y, &text, t.faint());
         return None;
     };
     let waiting = matches!(app.at, At::Live(id) if race.is_none() && app.runs.get(&id).is_some_and(|r| r.wait.is_some()));

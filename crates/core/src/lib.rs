@@ -668,6 +668,10 @@ pub enum Event {
     Goal {
         goal: Option<GoalInfo>,
     },
+    /// What `/loop` repeats, sent when it is set, and at the start and end of each round. None when it is over.
+    Loop {
+        info: Option<LoopInfo>,
+    },
     /// All programs that keep running, complete each time. Sent when one starts, ends or is opened, and after `ListJobs`.
     Jobs {
         list: Vec<JobInfo>,
@@ -865,6 +869,31 @@ pub struct Diagnostic {
     pub source: String,
 }
 
+/// A question about the code of the project.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CodeAsk {
+    pub want: CodeWant,
+    /// The name of a function, type and so on.
+    pub symbol: Option<String>,
+    /// A file, or a folder for a map. Relative to the project.
+    pub path: Option<PathBuf>,
+    /// Of `path`, 1-based.
+    pub line: Option<u32>,
+    /// About how long a map may be.
+    pub tokens: Option<usize>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CodeWant {
+    /// Files with their definitions. The only one that needs no language server.
+    #[default]
+    Map,
+    Definition,
+    Uses,
+    Hover,
+    Symbols,
+}
+
 /// What a run is sent back to work for, as set with `/goal`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GoalInfo {
@@ -876,6 +905,20 @@ pub struct GoalInfo {
     /// From 1.
     pub round: u32,
     pub rounds: u32,
+}
+
+/// A prompt that is sent again and again, as set with `/loop`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoopInfo {
+    pub text: String,
+    /// Seconds between the starts of two rounds.
+    pub every: u64,
+    /// The last one that began. 0 before the first.
+    pub round: u32,
+    pub rounds: u32,
+    /// When the next one begins, in milliseconds since the epoch, or later when something is still at work then. None while
+    /// a round is.
+    pub next: Option<u64>,
 }
 
 /// A program that keeps running while work goes on, such as a development server.

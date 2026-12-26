@@ -2,7 +2,7 @@
 //! files, and repairs.
 
 use async_trait::async_trait;
-use rw_core::{CancellationToken, Diagnostic, LayerId, Provider, ToolSpec};
+use rw_core::{CancellationToken, CodeAsk, Diagnostic, LayerId, Provider, ToolSpec};
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -123,6 +123,17 @@ pub struct Findings {
     pub note: String,
 }
 
+/// Knows where things are in the code.
+#[async_trait]
+pub trait Code: Send + Sync {
+    /// The languages of the project that can be asked about. Empty when there is only a map, and None when there is no
+    /// code. Asked once per run.
+    async fn languages(&self, layer: LayerId) -> Option<Vec<String>>;
+
+    /// Answers on the files as seen from `layer`. The model reads the error as well.
+    async fn ask(&self, layer: LayerId, ask: CodeAsk) -> anyhow::Result<String>;
+}
+
 /// For applies that a crash cut off.
 #[async_trait]
 pub trait Repair: Send + Sync {
@@ -140,4 +151,4 @@ macro_rules! debug_by_name {
         }
     )*};
 }
-debug_by_name!(ExtraTools Models Diagnose Repair);
+debug_by_name!(ExtraTools Models Diagnose Code Repair);

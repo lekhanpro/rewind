@@ -34,6 +34,7 @@ impl Engine {
         }
         let id = self.next_run.fetch_add(1, Ordering::Relaxed);
         let mut run = self.launch(id, at, None, 0, &self.stop);
+        lock(&self.open).insert(id);
         if matches!(work, Work::Shell(_)) {
             run.programs = self.take_programs(at, id);
         }
@@ -120,6 +121,12 @@ impl Run {
             before >= 500,
             "The conversation is still short, so there is nothing to gain from a summary."
         );
+        if let Some(own) = &self.engine.own {
+            // It has no turns, in which this would be done.
+            self.ext = Some(self.engine.reload().await.unwrap_or_else(|| own.ext()));
+            self.ask_about_hooks().await?;
+            self.may_summarise(Some(keep.into())).await?;
+        }
         let Some(note) = self
             .summarise(&parts, 0, parts.len() - 1, Some(keep))
             .await?

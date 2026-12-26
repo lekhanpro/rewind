@@ -20,8 +20,10 @@
 //! # }
 //! ```
 
+mod ask;
 mod checker;
 mod client;
+mod map;
 mod news;
 mod table;
 #[cfg(test)]
@@ -53,7 +55,7 @@ const MAX_SHOWN: usize = 20;
 pub struct Options {
     /// More tools. They are preferred to the built-in ones of the same language.
     pub tools: Vec<Tool>,
-    /// Names of tools or languages to leave alone, in any case.
+    /// Names of tools or languages to leave alone, in any case. `*` is all of them.
     pub off: Vec<String>,
     /// Bytes of memory one server may use, with the compilers it starts. 0 means a third of what the machine has.
     pub memory: u64,
@@ -92,7 +94,7 @@ impl Options {
         let named = |o: &&String| {
             o.eq_ignore_ascii_case(&tool.name) || o.eq_ignore_ascii_case(&tool.language)
         };
-        self.off.iter().any(|o| named(&o))
+        self.off.iter().any(|o| o == "*" || named(&o))
     }
 }
 
@@ -167,6 +169,9 @@ struct Shared {
     missing: Mutex<BTreeMap<String, String>>,
     closed: AtomicBool,
     ticking: AtomicBool,
+    scanner: map::Scanner,
+    /// The languages of the project that have a server, each with one of its files. None when there is no code at all.
+    spoken: tokio::sync::Mutex<Option<Vec<(String, PathBuf)>>>,
 }
 
 impl Diagnostics {
@@ -183,6 +188,8 @@ impl Diagnostics {
                 missing: Mutex::default(),
                 closed: AtomicBool::new(false),
                 ticking: AtomicBool::new(false),
+                scanner: map::Scanner::default(),
+                spoken: Default::default(),
             }),
         }
     }

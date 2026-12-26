@@ -4,11 +4,13 @@
 use crate::agents::Brief;
 use crate::answers::{self, Said};
 use crate::check::Checked;
+use crate::code;
 use crate::compact::{self, Note, Part};
 use crate::goal;
 use crate::guests::Seat;
 use crate::kept;
 use crate::media::{self, Shown};
+use crate::moments::Typed;
 use crate::notes::Key;
 use crate::ondemand;
 use crate::own::from_hook;
@@ -55,7 +57,7 @@ pub struct Run {
     pub cancel: CancellationToken,
     pub tip: StepId,
     /// The step it began on.
-    from: StepId,
+    pub from: StepId,
     /// Stays the same for the whole run.
     pub model: Arc<dyn Provider>,
     /// What the model can look at.
@@ -68,6 +70,14 @@ pub struct Run {
     sent: usize,
     /// What the user has just said, for the hooks on it.
     pub prompt: Option<String>,
+    /// To be put into the conversation once it has begun.
+    pub typed: Option<Typed>,
+    /// Rules of `allowed-tools` of the skills used in it.
+    pub granted: Vec<String>,
+    /// What hooks want in the next summary.
+    pub cover: String,
+    /// A hook does not want its older steps summarised.
+    keeps_all: bool,
     /// What was found in files when this run began.
     pub ext: Option<Arc<Ext>>,
     /// Instructions the model has been told about on the way.
@@ -205,6 +215,10 @@ impl Run {
             tight: None,
             sent: 0,
             prompt: None,
+            typed: None,
+            granted: vec![],
+            cover: String::new(),
+            keeps_all: false,
             follows: false,
             wish,
             ext: None,
@@ -287,6 +301,7 @@ impl Run {
             } if note.is_empty() => self.facts(),
             _ => note,
         };
+        let note = self.engine.round_over(self.id, state, note);
         self.close(state, note.clone()).await;
         Lane {
             tip: self.tip,
@@ -382,9 +397,15 @@ impl Run {
         let engine = self.engine.clone();
         *lock(&engine.owed) += std::mem::take(&mut self.spent);
         lock(&engine.ended).insert(self.id, self.tip);
+        if state == RunState::Cancelled {
+            self.stay_asleep();
+        }
         self.leave_programs();
         engine.end_goal(self.id, state);
         let live = lock(&engine.runs).remove(&self.id);
+        if self.agent.is_none() && !self.shared {
+            *lock(&engine.last) = self.tip;
+        }
         self.state(state, note);
         if let Some(live) = live {
             let mut texts = std::collections::VecDeque::from(live.steers);
@@ -401,6 +422,10 @@ impl Run {
                 let run = Some(self.id);
                 let _ = engine.later.send(Later::Prompts { run, at, texts });
             }
+        }
+        if self.agent.is_none() {
+            // Behind what waited, which goes first.
+            let _ = engine.later.send(Later::Over { run: self.id });
         }
         let file = lock(&engine.session).handle();
         if let Some(file) = file {
@@ -674,7 +699,11 @@ impl Run {
                 let messages: Vec<_> = messages.collect();
                 let said = messages.iter().filter_map(|m| match m {
                     // Those of the user, but not what sent it back to work.
-                    Message::User { text } if !text.starts_with(goal::MARK) => Some(text.clone()),
+                    Message::User { text }
+                        if !text.starts_with(goal::MARK) && !text.starts_with(programs::MARK) =>
+                    {
+                        Some(text.clone())
+                    }
                     _ => None,
                 });
                 let said = said.chain(answers::answered(&messages));
@@ -892,6 +921,7 @@ impl Run {
         if opts.web_search.is_some() {
             self.tools.push(web::spec());
         }
+        self.offer_code(layer).await;
         self.offer_ask();
         self.offer_goal();
         self.plan = self.agent.is_none() && {
@@ -1218,7 +1248,13 @@ impl Run {
             let from = compact::after(parts, self.note.as_ref());
             let last = parts.len().saturating_sub(1);
             let known = self.known(parts.get(from..last).unwrap_or_default(), false);
-            let note = match (known, compact::cut(parts, from, budget, limit)) {
+            let mut cut = compact::cut(parts, from, budget, limit);
+            if known.is_none() && cut.is_some() {
+                self.keeps_all |=
+                    before.is_none() && !self.keeps_all && !self.may_summarise(None).await?;
+                cut = cut.filter(|_| !self.keeps_all);
+            }
+            let note = match (known, cut) {
                 (Some(note), _) => note,
                 (None, Some(cut)) => {
                     before.get_or_insert(fixed + context::size(&messages));
@@ -1235,6 +1271,14 @@ impl Run {
                     };
                     self.state(RunState::Thinking, "");
                     old
+                }
+                (None, None)
+                    if self.keeps_all && self.tight.is_none() && {
+                        let size = fixed + context::size(&messages);
+                        (size as f64 * scale) as usize <= self.context_tokens
+                    } =>
+                {
+                    break messages;
                 }
                 (None, None) => {
                     context::squeeze(&mut messages, fixed, limit);
@@ -1328,7 +1372,7 @@ impl Run {
             engine.notes.forget(key);
         }
         let cell = engine.notes.cell(key);
-        let system = compact::system(&[&engine.opts.compaction.keep, wish]);
+        let system = compact::system(&[&engine.opts.compaction.keep, wish, &self.cover]);
         let mut spent = Usage::default();
         let write = cell.get_or_try_init(async || {
             let (mut model, mut limit) = self.writer();
@@ -1505,6 +1549,7 @@ impl Run {
         match call.name.as_str() {
             "skill" => return self.skill(tools::args(call, truncated)?).await,
             "remember" => return self.remember(&tools::args(call, truncated)?).await,
+            code::TOOL => return self.code(layer, tools::args(call, truncated)?).await,
             goal::TOOL => return self.say_goal(call, truncated),
             answers::TOOL => return self.ask_user(call, truncated).await,
             programs::TOOL => {
@@ -1637,6 +1682,7 @@ impl Run {
             || name == web::TOOL && self.engine.opts.web_search.is_some()
             || name == answers::TOOL && self.may_ask()
             || name == goal::TOOL && self.judges
+            || name == code::TOOL && self.engine.opts.code.is_some()
             || tools::specs().iter().any(|t| t.name == name);
         if self.tools.iter().any(|t| t.name == name) {
             let extra = self.engine.opts.extra_tools.clone();
@@ -1665,7 +1711,10 @@ impl Run {
             args.is_object(),
             "The arguments of `{name}` must be a JSON object."
         );
-        if let Some(approval) = extra.approval(name) {
+        if let Some(approval) = extra
+            .approval(name)
+            .filter(|_| !self.is_granted(name, None))
+        {
             let detail = format!("{name} {}", cut_middle(args.to_string(), 2000));
             self.approve(approval.key, approval.question, detail)
                 .await?;
@@ -1716,7 +1765,11 @@ impl Run {
         for _ in 0..8 {
             let host = fetch::host(&url);
             // Commands with network access are kept from such places by nothing, but nobody expects it of a page.
-            if !self.engine.opts.auto_network || fetch::is_near(&url) {
+            let near = fetch::is_near(&url);
+            // A place that only this machine reaches has to be named.
+            let granted = self.is_granted("fetch", Some(&host))
+                && (!near || self.granted.iter().any(|r| r.contains(&host)));
+            if (!self.engine.opts.auto_network || near) && !granted {
                 let question = format!("Read web pages from {host} in this session?");
                 self.approve(format!("host {host}"), question, url.to_string())
                     .await?;
@@ -1744,7 +1797,7 @@ impl Run {
         let web = web.ok_or(anyhow!("No web search is set up."))?;
         let query = args["query"].as_str().unwrap_or_default().trim();
         anyhow::ensure!(!query.is_empty(), "`query` is missing.");
-        if !engine.opts.auto_network {
+        if !engine.opts.auto_network && !self.is_granted(web::TOOL, None) {
             let (name, host) = (web.service.name, web.host());
             let question = format!("Search the web with {name} ({host}) in this session?");
             self.approve(format!("search {host}"), question, query.into())

@@ -60,13 +60,21 @@ fn turn(r: &Request) -> (String, usize) {
 }
 
 fn bench(model: impl Fn(&Request) -> Act + Send + Sync + 'static) -> (Bench, Arc<FakeModel>) {
+    bench_with(model, true)
+}
+
+/// `by_itself`: runs may begin without a prompt.
+fn bench_with(
+    model: impl Fn(&Request) -> Act + Send + Sync + 'static,
+    by_itself: bool,
+) -> (Bench, Arc<FakeModel>) {
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("project");
     std::fs::create_dir(&project).unwrap();
     std::fs::write(project.join("page"), "real").unwrap();
     let layers = Layers::open(&project, &dir.path().join("data"), Default::default()).unwrap();
     let mut opts = rw_engine::Options::new(&project, dir.path().join("s/session.jsonl"));
-    opts.interactive = true;
+    (opts.interactive, opts.by_itself) = (true, by_itself);
     opts.programs = Some(Arc::new(programs::Kept {
         layers: layers.clone(),
         browser: |address| {
@@ -377,4 +385,222 @@ async fn there_is_a_limit_and_the_end_of_the_session_ends_them() {
     b.send(Command::Quit).await;
     while b.from.recv().await.is_some() {}
     assert_eq!(page(&address).await, "");
+}
+
+/// A program that says that it is up, and then these lines, one each time the file `go` grows by one.
+fn teller(lines: &str, more: Value) -> (&'static str, Value) {
+    let command = format!(
+        "echo up; n=0; for l in {lines}; do n=$((n+1)); until [ $(wc -l < go) -ge $n ]; do sleep 0.1; done; echo \"$l\"; done"
+    );
+    let mut args = json!({"action": "start", "name": "build", "command": command});
+    args.as_object_mut()
+        .unwrap()
+        .extend(more.as_object().unwrap().clone());
+    ("job", args)
+}
+
+/// All that the model got with its last request but the instructions.
+fn heard(r: &Request) -> String {
+    serde_json::to_string(&r.messages).unwrap()
+}
+
+/// Until a run that nobody asked for has begun and ended, or None when that does not happen in time.
+async fn by_itself(b: &mut Bench, wait: u64) -> Option<Vec<Step>> {
+    let first = b.tree.steps.len();
+    let over_ =
+        |e: &Event, _: &[JobInfo]| matches!(e, Event::RunChanged { state, .. } if over(state));
+    let end = b.until(over_);
+    tokio::time::timeout(Duration::from_millis(wait), end)
+        .await
+        .ok()?;
+    Some(b.tree.steps[first..].to_vec())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_agent_hears_of_lines_and_ends_at_its_next_turn() {
+    // It sees the file once the command is over.
+    let grow = |text| Act::Call(vec![bash(text), bash("sleep 2")]);
+    let (mut b, _) = bench(move |r| {
+        let said = heard(r);
+        match results(r).len() {
+            0 => Act::Call(vec![
+                bash("printf '' > go"),
+                teller("noise ERROR-1 noise ERROR-2", json!({"tell": "^ERROR"})),
+            ]),
+            2 => grow("echo >> go"),
+            4 => {
+                assert!(!said.contains("printed what you asked about"), "{said}");
+                grow("echo >> go")
+            }
+            // Told once, as part of the last result.
+            6 => {
+                assert!(
+                    said.ends_with("printed what you asked about.\\nERROR-1]\",\"ok\":true}]"),
+                    "{said}"
+                );
+                grow("echo >> go; echo >> go")
+            }
+            _ => {
+                assert_eq!(said.matches("asked about.\\nERROR-1]").count(), 1, "{said}");
+                assert!(said.contains("asked about.\\nERROR-2]"), "{said}");
+                assert!(
+                    said.contains("`build` has ended: it ended with exit code 0"),
+                    "{said}"
+                );
+                Act::Say("Done.")
+            }
+        }
+    });
+    let got = b.say(ROOT, "go").await;
+    assert_eq!(got.len(), 8, "{got:?}");
+    assert!(
+        got[1].1.contains("You are told at your next turn when it prints a line that matches `^ERROR` or when it ends by itself.]"),
+        "{got:?}"
+    );
+    assert!(
+        by_itself(&mut b, 2500).await.is_none(),
+        "it did not ask to be woken"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_idle_agent_is_woken_once() {
+    let (mut b, model) = bench(|r| match (last_user(r), results(r).len()) {
+        ("go", 0) => Act::Call(vec![
+            bash("printf '' > go"),
+            teller("READY READY", json!({"tell": "READY", "wake": true})),
+        ]),
+        (t, 0) if t.starts_with("again") => {
+            Act::Call(vec![("job", json!({"action": "watch", "wake": true}))])
+        }
+        (t, 0) if t.contains("[Rewind: a program ") => Act::Call(vec![bash("echo >> go")]),
+        _ => Act::Say("Done."),
+    });
+    let got = b.say(ROOT, "go").await;
+    assert!(
+        got[1]
+            .1
+            .contains("If you are done by then, you are woken for it, once.]"),
+        "{got:?}"
+    );
+    let tip = b.tip();
+    assert!(
+        by_itself(&mut b, 2000).await.is_none(),
+        "nothing has happened yet"
+    );
+    // The user's own command sets it off, and the agent goes on where that ended.
+    b.send(Command::Shell {
+        at: tip,
+        line: "echo >> go".into(),
+    })
+    .await;
+    b.until(|e, _| matches!(e, Event::RunChanged { state, .. } if over(state)))
+        .await;
+    let own = b.tip();
+    let woken = by_itself(&mut b, 20_000).await.expect("it is woken");
+    assert_eq!(
+        (woken[0].parent, woken[0].title.as_str()),
+        (Some(own), "News of build")
+    );
+    let Message::User { text } = &woken[0].messages[0] else {
+        panic!()
+    };
+    assert!(
+        text.starts_with("[Rewind: a program that you keep running has news. The user has said nothing.]\n[The program `build` printed \
+                          what you asked about.\nREADY]\n"),
+        "{text}"
+    );
+    // Its answer sets off the second line and the end of the program, and for those it has not asked again.
+    assert!(by_itself(&mut b, 6000).await.is_none());
+    // It hears of them all the same.
+    let at = b.tip();
+    let got = b.say(at, "again").await;
+    assert!(
+        !got[0].0 && got[0].1.contains("`build` has ended"),
+        "{got:?}"
+    );
+    let seen = model.seen.lock().unwrap();
+    let said = serde_json::to_string(&seen[seen.len() - 2].1).unwrap();
+    assert!(
+        said.contains("asked about.\\nREADY]\\n[The program `build` has ended"),
+        "{said}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn it_sleeps_on_when_the_user_stops_it_and_where_nobody_watches() {
+    let ends = |more: Value| {
+        let mut args = json!({"action": "start", "name": "quick", "command": "echo up; sleep 7"});
+        args.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        ("job", args)
+    };
+    let (mut b, _) = bench(move |r| match (last_user(r), results(r).len()) {
+        ("go", 0) => Act::Call(vec![
+            ends(json!({"wake": true})),
+            ("job", json!({"action": "watch", "tell": "("})),
+        ]),
+        ("go", _) => Act::Wait("Done."),
+        ("wake", 0) => Act::Call(vec![ends(json!({"wake": true}))]),
+        _ => Act::Say("Done."),
+    });
+    // Woken for the end alone.
+    b.say(ROOT, "wake").await;
+    let woken = by_itself(&mut b, 30_000).await.expect("it is woken");
+    let text = serde_json::to_string(&woken[0].messages).unwrap();
+    assert!(
+        text.contains("`quick` has ended: it ended with exit code 0. Its last output:"),
+        "{text}"
+    );
+    let at = b.tip();
+    b.send(Command::Prompt {
+        at,
+        text: "go".into(),
+    })
+    .await;
+    let mut run = 0;
+    b.until(|e, _| match e {
+        Event::Waiting { run: id, .. } => {
+            run = *id;
+            true
+        }
+        _ => false,
+    })
+    .await;
+    let bad = b.tree.steps.iter().flat_map(outputs).last().unwrap();
+    assert!(
+        !bad.0 && bad.1.contains("`tell` is no regular expression"),
+        "{bad:?}"
+    );
+    b.send(Command::Cancel { run }).await;
+    b.until(|e, _| {
+        matches!(
+            e,
+            Event::RunChanged {
+                state: RunState::Cancelled,
+                ..
+            }
+        )
+    })
+    .await;
+    assert!(by_itself(&mut b, 9_000).await.is_none());
+
+    let (mut b, _) = bench_with(
+        move |r| {
+            let job = r.tools.iter().find(|t| t.name == "job").unwrap();
+            assert!(
+                job.schema["properties"]["wake"].is_null()
+                    && job.schema["properties"]["tell"].is_object()
+            );
+            match results(r).len() {
+                0 => Act::Call(vec![ends(json!({"wake": true}))]),
+                _ => Act::Say("Done."),
+            }
+        },
+        false,
+    );
+    let got = b.say(ROOT, "go").await;
+    assert!(!got[0].1.contains("woken"), "{got:?}");
+    assert!(by_itself(&mut b, 9_000).await.is_none());
 }

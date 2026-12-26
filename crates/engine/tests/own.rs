@@ -5,42 +5,10 @@ mod common;
 
 use common::*;
 use rw_core::*;
-use rw_engine::{Options, Places};
 use serde_json::json;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 const DONE: RunState = RunState::Done { passed: None };
-
-struct Home {
-    dir: tempfile::TempDir,
-    project: PathBuf,
-}
-
-impl Home {
-    fn new(files: &[(&str, &str)]) -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        let project = dir.path().join("project");
-        std::fs::create_dir(&project).unwrap();
-        let me = Self { project, dir };
-        files.iter().for_each(|(p, t)| me.write(p, t));
-        me
-    }
-    fn write(&self, path: &str, text: &str) {
-        let path = self.dir.path().join(path);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, text).unwrap();
-    }
-    fn opts(&self) -> Options {
-        let at = |p: &str| self.dir.path().join(p);
-        let places = Places::new(&self.project, at("home"), at("config"), at("data")).unwrap();
-        Options {
-            places: Some(places),
-            interactive: true,
-            ..Options::new(self.project.canonicalize().unwrap(), at("s/session.jsonl"))
-        }
-    }
-}
 
 type Seen = Arc<Mutex<Vec<(String, Vec<String>)>>>;
 
@@ -165,16 +133,6 @@ async fn files_reach_the_model() {
     ui.prompt(ROOT, "hi").await;
     let e = ui.until(|e| matches!(e, Event::Actions { .. })).await;
     assert!(matches!(e, Event::Actions { list } if list.iter().any(|a| a.name == "fresh")));
-}
-
-fn hooks(list: &[(&str, &str, &str)]) -> String {
-    let mut all = json!({});
-    for (when, matcher, command) in list {
-        let hook = json!({"matcher": matcher, "hooks": [{"command": command, "sandbox": false}]});
-        let list = all[when].as_array().cloned().unwrap_or_default();
-        all[when] = json!([list, vec![hook]].concat());
-    }
-    json!({"hooks": all}).to_string()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

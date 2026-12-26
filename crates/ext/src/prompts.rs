@@ -1,9 +1,12 @@
-//! Skills and custom commands: markdown files that become text for the model, and nothing more.
+//! Skills and custom commands: markdown files that become text for the model. Lines in them that are for the shell are
+//! run by the engine in the sandbox, once the user has agreed; see [`Prompt::approval`].
 
-use crate::args::{Style, fill};
+use crate::args::{Shell, Style, fill, shell_lines};
 use crate::front::{self, Front, Value};
+use crate::hooks::{content, named_files, visible};
 use crate::places::{Origin, Places};
 use crate::read::{self, head, line, list, show, walk};
+use crate::trust::Approval;
 use anyhow::{Result, anyhow, bail, ensure};
 use rw_core::{Action, ToolSpec};
 use serde_json::{Value as Json, json};
@@ -17,6 +20,8 @@ const MAX_FILE: usize = 128 * 1024;
 const MAX_PER_FOLDER: usize = 300;
 const MAX_ABOUT: usize = 1_536;
 const MAX_ARGS: usize = 64 * 1024;
+/// Lines for the shell in one file. More are left to the model.
+const MAX_LINES: usize = 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -44,6 +49,9 @@ pub struct Prompt {
     pub effort: Option<String>,
     /// The subagent that should do it.
     pub agent: Option<String>,
+    /// Rules of `allowed-tools` for tools that the user is asked about, such as `WebFetch(domain:docs.rs)`. The others
+    /// need no leave: everything they do happens in the sandbox.
+    pub tools: Vec<String>,
     names: Vec<String>,
     style: Style,
     fence: Option<PathBuf>,
@@ -75,8 +83,97 @@ impl Prompt {
         })
     }
 
-    /// The text for the model, with `args` put in. Shell commands in it are not run: the text asks the model to.
+    /// The text for the model, with `args` put in. Lines for the shell are not run: the text asks the model to.
     pub fn expand(&self, args: &str) -> Result<String> {
+        self.filled(args, &mut |_| None)
+    }
+
+    /// The lines for the shell in it, with `args` put in.
+    pub fn lines(&self, args: &str) -> Result<Vec<String>> {
+        let mut out = vec![];
+        let mut keep = |line: &str| {
+            if out.len() < MAX_LINES {
+                out.push(line.to_string());
+            }
+            None
+        };
+        self.filled(args, &mut keep)?;
+        Ok(out)
+    }
+
+    /// The text with these outputs in the places of its lines for the shell.
+    pub fn expand_with(&self, args: &str, outputs: Vec<String>) -> Result<String> {
+        let mut outputs = outputs.into_iter();
+        self.filled(args, &mut |_| outputs.next())
+    }
+
+    /// What the user must agree to before its lines run and its tools need no question. None when it wants neither, or
+    /// when it is one of the user's own Rewind files.
+    pub fn approval(&self, places: &Places) -> Result<Option<Approval>> {
+        let mut lines = shell_lines(&self.body()?);
+        lines.truncate(MAX_LINES);
+        if lines.is_empty() && self.tools.is_empty() {
+            return Ok(None);
+        }
+        let real = self.path.canonicalize().unwrap_or(self.path.clone());
+        let own = self.origin == Origin::User
+            && self.path.starts_with(&places.config)
+            && !real.starts_with(places.top());
+        if own {
+            return Ok(None);
+        }
+        let files = named_files(places, lines.join("\n"));
+        let mut hash = blake3::Hasher::new();
+        let mut add = |part: &[u8]| {
+            hash.update(&(part.len() as u64).to_le_bytes());
+            hash.update(part);
+        };
+        add(b"prompt 1");
+        if self.origin == Origin::Project {
+            add(places.project.as_os_str().as_encoded_bytes());
+        }
+        add(self.path.as_os_str().as_encoded_bytes());
+        for part in [&lines, &self.tools] {
+            add(&(part.len() as u64).to_le_bytes());
+            part.iter().for_each(|l| add(l.as_bytes()));
+        }
+        for file in &files {
+            add(file.as_os_str().as_encoded_bytes());
+            add(&content(file));
+        }
+        let kind = match self.kind {
+            Kind::Skill => "skill",
+            Kind::Command => "command",
+        };
+        let wants = match (lines.is_empty(), self.tools.is_empty()) {
+            (false, true) => "run these lines whenever it is used",
+            (true, _) => "use these tools without asking you",
+            (false, false) => {
+                "run these lines whenever it is used, and use these tools without asking you"
+            }
+        };
+        let mut what: Vec<String> = lines.iter().map(|l| format!("$ {l}")).collect();
+        what.extend(self.tools.iter().map(|t| format!("allowed: {t}")));
+        let mut warnings = vec![];
+        if !lines.is_empty() {
+            let text = "The lines run in the sandbox without network, and what they change is thrown away.";
+            warnings.push(text.into());
+        }
+        if !self.tools.is_empty() {
+            let text = "The tools count for the rest of the turn in which it is used. They work outside of the sandbox.";
+            warnings.push(text.into());
+        }
+        Ok(Some(Approval {
+            title: format!("Let the {kind} `{}` {wants}", self.name),
+            what: visible(&what.join("\n"), MAX_BODY),
+            from: places.short(&self.path),
+            files: files.iter().map(|f| places.short(f)).collect(),
+            warnings,
+            fingerprint: hash.finalize().to_hex().to_string(),
+        }))
+    }
+
+    fn filled(&self, args: &str, shell: Shell) -> Result<String> {
         ensure!(args.len() <= MAX_ARGS, "the arguments are too long");
         let dir = self.real_dir().to_string_lossy().into_owned();
         let project = self.project.to_string_lossy().into_owned();
@@ -86,7 +183,7 @@ impl Prompt {
             ("CLAUDE_PROJECT_DIR", project.clone()),
             ("REWIND_PROJECT_DIR", project),
         ];
-        let text = fill(&self.body()?, args, &self.names, &vars, self.style);
+        let text = fill(&self.body()?, args, &self.names, &vars, self.style, shell);
         if self.kind == Kind::Command {
             return Ok(text);
         }
@@ -360,6 +457,7 @@ fn prompt(
         model: wish("model"),
         effort: wish("effort"),
         agent: wish("agent"),
+        tools: rules(front),
         // An odd one keeps its place, so that the others still count right.
         names: names
             .into_iter()
@@ -369,6 +467,62 @@ fn prompt(
         style: folder.style,
         fence: None,
         project: PathBuf::new(),
+    }
+}
+
+/// The rules of `allowed-tools` that make a difference here.
+fn rules(front: &Front) -> Vec<String> {
+    let text = match front.get("allowed-tools") {
+        Some(Value::Text(t)) => t.clone(),
+        Some(Value::List(l)) => l.join(","),
+        _ => return vec![],
+    };
+    // With spaces or commas between them, but not inside of brackets.
+    let (mut out, mut depth) = (vec![String::new()], 0);
+    for c in text.chars() {
+        depth += (c == '(') as i32 - (c == ')') as i32;
+        match c {
+            ' ' | ',' if depth <= 0 => out.push(String::new()),
+            c => out.last_mut().expect("never empty").push(c),
+        }
+    }
+    let asks = |r: &String| {
+        let tool = r.split('(').next().unwrap_or("");
+        matches!(tool, "WebFetch" | "WebSearch") || tool.starts_with("mcp__")
+    };
+    let mut out: Vec<String> = out.into_iter().filter(asks).collect();
+    out.dedup();
+    out.truncate(50);
+    out.iter().map(|r| line(r, 200)).collect()
+}
+
+/// Whether a rule of `allowed-tools` covers this call. `host` is that of a web page.
+pub fn allows(rule: &str, tool: &str, host: Option<&str>) -> bool {
+    let (name, inner) = match rule.split_once('(') {
+        Some((name, inner)) => (name, Some(inner.trim_end_matches(')').trim())),
+        None => (rule, None),
+    };
+    match (name, tool, host) {
+        ("WebSearch", "web_search", _) => true,
+        ("WebFetch", "fetch", Some(host)) => match inner {
+            None | Some("" | "*") => true,
+            Some(inner) => match inner.strip_prefix("domain:").map(str::trim) {
+                Some(domain) => match domain.strip_prefix("*.") {
+                    Some(end) => host.strip_suffix(end).is_some_and(|h| h.ends_with('.')),
+                    None => host == domain,
+                },
+                None => false,
+            },
+        },
+        (name, tool, _) if name.starts_with("mcp__") && inner.is_none() => {
+            // A server, all of its tools, or one of them.
+            let rest = match name.strip_suffix('*') {
+                Some(start) => return tool.starts_with(start) && start.len() > 5,
+                None => tool.strip_prefix(name),
+            };
+            rest.is_some_and(|r| r.is_empty() || r.starts_with("__"))
+        }
+        _ => false,
     }
 }
 
@@ -426,7 +580,17 @@ pub(crate) fn tool() -> ToolSpec {
 
 pub(crate) fn call(prompts: &[Prompt], args: &Json) -> Result<String> {
     let text = |key: &str| args[key].as_str().unwrap_or("");
-    let name = text("name").trim().trim_start_matches('/');
+    let skill = wanted(prompts, args)?;
+    match text("file") {
+        "" => skill.expand(text("args")),
+        file => skill.file(file),
+    }
+}
+
+/// The skill that a call of the tool is about.
+pub(crate) fn wanted<'a>(prompts: &'a [Prompt], args: &Json) -> Result<&'a Prompt> {
+    let name = args["name"].as_str().unwrap_or("");
+    let name = name.trim().trim_start_matches('/');
     let skill = prompts.iter().find(|p| p.by_model && p.name == name);
     let Some(skill) = skill else {
         let names = prompts
@@ -439,8 +603,5 @@ pub(crate) fn call(prompts: &[Prompt], args: &Json) -> Result<String> {
             names.take(100).collect::<Vec<_>>().join(", ")
         );
     };
-    match text("file") {
-        "" => skill.expand(text("args")),
-        file => skill.file(file),
-    }
+    Ok(skill)
 }

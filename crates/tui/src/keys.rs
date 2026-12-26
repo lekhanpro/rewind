@@ -765,7 +765,7 @@ impl App {
             },
             // The next command, note, shell line or file can be typed at once.
             KeyCode::Char('/' | '#' | '!' | '@')
-                if !ctrl && matches!(self.page, Some(Page::Report { .. })) =>
+                if !ctrl && matches!(self.page, Some(Page::Report { .. } | Page::Aside(_))) =>
             {
                 self.close_page();
                 self.key(KeyEvent::new(code, KeyModifiers::NONE));
@@ -1387,6 +1387,13 @@ impl App {
                 let text = self.about_cost();
                 self.report("Cost".into(), text);
             }
+            "btw" if args.is_empty() => {
+                self.say(
+                    "Ask something, such as /btw what does that flag do",
+                    Tone::Plain,
+                );
+            }
+            "btw" => self.ask_aside(args),
             "jobs" if args.is_empty() => self.show_jobs(),
             "sessions" if self.sessions.is_empty() => {
                 self.say("This is the first session here", Tone::Plain);
@@ -1744,6 +1751,7 @@ impl App {
     fn about_cost(&self) -> String {
         let mut used = rw_core::Usage::default();
         self.tree.steps.iter().for_each(|s| used += s.usage);
+        used += self.asides.1;
         let replies = self
             .tree
             .steps
@@ -1758,12 +1766,17 @@ impl App {
             short(used.cached),
             short(used.output),
         );
+        match self.asides.0 {
+            0 => {}
+            1 => out += "\nOne side question is counted in",
+            n => out += &format!("\n{n} side questions are counted in"),
+        }
         if self.spent.0 > 0.0 {
             out += &format!("\nAbout {}", crate::draw::money(self.spent.0));
             if !self.spent.1 {
                 out += ", without the replies whose price is not known";
             }
-        } else if replies > 0 {
+        } else if replies + self.asides.0 > 0 {
             out += "\nThe price of this model is not known";
         }
         out

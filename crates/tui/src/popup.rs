@@ -52,6 +52,11 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
     ("new", "", "Start over; what you have stays on the tape"),
     ("export", "[file]", "Write this conversation to a file"),
     ("copy", "", "Copy the last answer"),
+    (
+        "btw",
+        "<question>",
+        "Ask something on the side, also while it works",
+    ),
     ("cost", "", "Tokens and money so far"),
     ("status", "", "Model, project and what is switched on"),
     ("find", "[word]", "Find something in this conversation"),

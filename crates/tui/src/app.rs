@@ -157,6 +157,8 @@ pub enum Page {
         title: String,
         text: String,
     },
+    /// A side question and its answer. Closing it leaves nothing behind.
+    Aside(Aside),
     Review {
         step: StepId,
         plan: Option<ApplyPlan>,
@@ -167,6 +169,18 @@ pub enum Page {
         /// The files are being chosen, and this one is marked.
         picking: Option<usize>,
     },
+}
+
+#[derive(Default)]
+pub struct Aside {
+    pub id: u32,
+    pub question: String,
+    pub text: String,
+    cleaner: Cleaner,
+    /// Until when its model has to wait, and why.
+    pub wait: Option<(u64, String)>,
+    pub over: bool,
+    pub error: Option<String>,
 }
 
 /// What can be answered to a review.
@@ -363,6 +377,9 @@ pub struct App {
     pub context: Option<(u64, u64)>,
     /// Dollars so far, and whether every reply had a known price.
     pub spent: (f64, bool),
+    /// How many side questions there were, and their tokens. The dollars are in `spent`.
+    pub(crate) asides: (usize, Usage),
+    last_aside: u32,
     pub focused: bool,
     notify: crate::Notify,
     pub effects: Vec<Effect>,
@@ -528,6 +545,8 @@ impl App {
             example: opts.example.as_deref().map(one_line),
             context: None,
             spent: (0.0, true),
+            asides: (0, Usage::default()),
+            last_aside: 0,
             focused: true,
             notify: opts.notify,
             effects: vec![],
@@ -1684,6 +1703,28 @@ impl App {
                     self.changed();
                 }
             }
+            Event::AsideText { id, text } => {
+                if let Some(a) = self.aside(id) {
+                    a.wait = None;
+                    a.cleaner.push(&text, &mut a.text);
+                }
+            }
+            Event::AsideWaiting { id, until, reason } => {
+                if let Some(a) = self.aside(id) {
+                    a.wait = Some((until, one_line(&reason)));
+                }
+            }
+            Event::AsideEnded { id, error } => {
+                if let Some(a) = self.aside(id) {
+                    (a.over, a.wait) = (true, None);
+                    a.error = error.map(|e| clean(&e));
+                }
+            }
+            Event::AsideSpent { model, usage } => {
+                self.asides.0 += 1;
+                self.asides.1 += usage;
+                self.add_price(model, &usage);
+            }
             Event::Jobs { list } => self.jobs_came(list),
             Event::Guests { list } => {
                 self.guests = Some(list);
@@ -1757,8 +1798,12 @@ impl App {
         if *usage == Usage::default() {
             return;
         }
-        let by = self.runs.get(&run).and_then(|r| r.by.as_deref());
-        let model = by.or(self.asked_model.as_deref());
+        let by = self.runs.get(&run).and_then(|r| r.by.clone());
+        self.add_price(by.or(self.asked_model.clone()), usage);
+    }
+
+    fn add_price(&mut self, model: Option<String>, usage: &Usage) {
+        let model = model.as_deref();
         match self.host.as_ref().and_then(|h| h.cost(model, usage)) {
             Some(c) => self.spent.0 += c,
             None => self.spent.1 = false,
@@ -2607,7 +2652,42 @@ impl App {
             .collect()
     }
 
+    /// The side question that is open, if it is this one.
+    fn aside(&mut self, id: u32) -> Option<&mut Aside> {
+        match &mut self.page {
+            Some(Page::Aside(a)) if a.id == id => Some(a),
+            _ => None,
+        }
+    }
+
+    /// `/btw`: asks something on the side, and shows the answer in a page of its own.
+    pub(crate) fn ask_aside(&mut self, question: &str) {
+        self.last_aside += 1;
+        let id = self.last_aside;
+        self.open_page(Page::Aside(Aside {
+            id,
+            question: visible_name(question),
+            ..Aside::default()
+        }));
+        self.outbox.push(Command::Aside {
+            id,
+            at: self.anchor(),
+            text: question.into(),
+        });
+    }
+
+    /// Nobody would see the rest of the answer.
+    fn leave_aside(&mut self) {
+        if let Some(Page::Aside(a)) = &self.page
+            && !a.over
+        {
+            let id = a.id;
+            self.outbox.push(Command::StopAside { id });
+        }
+    }
+
     pub(crate) fn open_page(&mut self, page: Page) {
+        self.leave_aside();
         self.ask_anew();
         self.page = Some(page);
         self.popup = None;
@@ -2618,6 +2698,7 @@ impl App {
     }
 
     pub(crate) fn close_page(&mut self) {
+        self.leave_aside();
         self.page = None;
         self.page_scroll = 0;
         self.selection = None;

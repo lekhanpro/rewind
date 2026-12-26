@@ -250,3 +250,83 @@ fn a_model_for_helpers_is_chosen_and_taken_away() {
     ui.say("/helpers off");
     assert_eq!(ui.world.helper(), None);
 }
+
+#[test]
+fn a_side_question_has_a_page_of_its_own() {
+    let mut ui = Ui::new(said());
+    ui.app.update(Event::RunStarted {
+        run: 7,
+        from: 2,
+        race: None,
+        lane: 0,
+    });
+    assert!(ui.say("/btw").is_empty());
+    let sent = ui.say("which port was it?");
+    assert!(
+        matches!(&sent[..], [Command::Aside { id: 1, at: 2, text }] if text == "which port was it?"),
+        "{sent:?}"
+    );
+    ui.sees("which port was it?");
+    ui.sees("Thinking about it");
+    ui.sees("esc stop and go back");
+    let hear = |ui: &mut Ui, e: Event| {
+        ui.app.update(e);
+        ui.rest();
+    };
+    let text = |id, text: &str| Event::AsideText {
+        id,
+        text: text.into(),
+    };
+    hear(
+        &mut ui,
+        Event::AsideWaiting {
+            id: 1,
+            until: 0,
+            reason: "too many requests".into(),
+        },
+    );
+    ui.sees("Waiting for the server: too many requests");
+    hear(&mut ui, text(1, "It was **81"));
+    // One from before says nothing here.
+    hear(&mut ui, text(9, "wrong"));
+    hear(&mut ui, text(1, "23**.\x1b[2J"));
+    ui.sees("It was 8123.");
+    ui.lacks("wrong");
+    let usage = Usage {
+        input: 2000,
+        output: 3,
+        cached: 0,
+    };
+    hear(&mut ui, Event::AsideSpent { model: None, usage });
+    hear(&mut ui, Event::AsideEnded { id: 1, error: None });
+    ui.sees("stays out of the conversation");
+    assert!(ui.key(KeyCode::Esc).is_empty());
+    ui.lacks("8123");
+    assert_eq!(ui.app.tree.steps.len(), 3);
+    ui.say("/cost");
+    ui.sees("One side question is counted in");
+    ui.sees("2.0k tokens sent");
+    ui.sees("About $3.00");
+    ui.key(KeyCode::Esc);
+
+    // Going away before the end stops it, and the next one can be typed right away.
+    ui.say("/btw first");
+    let sent = ui.key(KeyCode::Char('/'));
+    assert!(
+        matches!(sent[..], [Command::StopAside { id: 2 }]),
+        "{sent:?}"
+    );
+    let sent = ui.say("btw second");
+    assert!(
+        matches!(&sent[..], [Command::Aside { id: 3, .. }]),
+        "{sent:?}"
+    );
+    hear(
+        &mut ui,
+        Event::AsideEnded {
+            id: 3,
+            error: Some("There is no key".into()),
+        },
+    );
+    ui.sees("There is no key");
+}

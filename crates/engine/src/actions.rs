@@ -239,6 +239,7 @@ impl Engine {
     fn about_cost(&self) -> String {
         let session = lock(&self.session);
         let mut all = *lock(&self.owed);
+        all += self.asides.used();
         let mut replies = 0;
         for step in &session.tree.steps {
             all += step.usage;

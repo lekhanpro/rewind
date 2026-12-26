@@ -49,6 +49,8 @@ rewind
 
 `/` lists all commands, `@` finds files, `!` runs a command of yours as a step. `/buddy` lets you choose who keeps you company: a chameleon, a cat, a dog, a penguin, an octopus, an axolotl or a ghost.
 
+`/btw <question>` asks something on the side, also while the agent works. The answer comes from the conversation so far, without any tools, on a page of its own. It does not become part of the conversation, but its tokens count in `/cost`.
+
 `rewind -c` goes on where you stopped, with the same model, and `rewind sessions` lists what there is. Sessions stay with their project when you move or rename its folder.
 
 `/rename` gives a session a name of your own. Sessions keep every file as it was, so they can grow: the lists say how much room each takes. ctrl+x in `/sessions` or `rewind sessions --delete <id>` deletes one for good, and `rewind sessions --clean` shows those that nobody used for 30 days and deletes them after a yes. A session that is open somewhere stays, and so does one whose apply was cut off, until its files are put back.

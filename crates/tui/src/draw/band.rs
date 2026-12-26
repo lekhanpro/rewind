@@ -506,6 +506,7 @@ pub fn page_keys(app: &App, buf: &mut Buffer, area: Rect, below: usize) {
         Some(Page::Review { .. }) if !app.rulings().is_empty() => {
             keys.extend([("↑ ↓", "choose"), ("enter", "answer"), ("esc", "no")]);
         }
+        Some(Page::Aside(ref a)) if !a.over => keys.push(("esc", "stop and go back")),
         _ => keys.push(("esc", "back")),
     }
     hints(&app.theme, buf, area, &keys);

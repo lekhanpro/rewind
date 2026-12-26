@@ -1122,7 +1122,7 @@ impl Run {
     }
 
     /// The newest summary there is for one of these steps.
-    fn known(&self, parts: &[Part], asked: bool) -> Option<Note> {
+    pub fn known(&self, parts: &[Part], asked: bool) -> Option<Note> {
         let notes = &self.engine.notes;
         parts.iter().rev().find_map(|p| {
             Some(Note {

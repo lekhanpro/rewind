@@ -1,0 +1,72 @@
+[
+ {
+  "title": "README's demo: going back to \"Start\" and asking again repeats the wrong attempt, although the README says it gets it right",
+  "file": "README.md",
+  "line": 38,
+  "severity": "serious",
+  "steps": "Run. `rewind demo`, type `Fix the failing tests`, wait for the end, press left until the tape stands on step 0 \"Start\", press Enter, type the same prompt. README step 2 only says \"Go left to a step before the edit\", and Start is such a step; it is also where the film on the page goes. Result: the same wrong fix again, ending with \"Don't apply this attempt ... (In this demo the first attempt goes wrong on purpose.)\" and \"1 other branch\". Cause: crates/llm/src/scripted/demo.rs gives the right answer only if an earlier prompt with the request is still on the branch (`asked_before(earlier)`). At Start there is none, so lane 0 gets `wrong_fix`. Going back to step 3 works as described. The one thing the demo is meant to prove looks broken on a stranger's first try.",
+  "fix": "In demo.rs, let the scripted model remember in the process that it has already given the wrong attempt, and answer with `small_fix` from then on. Smaller alternative: say in README step 2 to stop at the first failed test run, not at Start.",
+  "second_look": "Reproduced with target/release/rewind demo in a pseudo-terminal, with an isolated HOME. I sent `Fix the failing tests`, pressed left until step 0 \"Start\", pressed Enter and sent the same prompt. The second run lowered the thresholds again and ended with \"Don't apply this attempt ... (In this demo the first attempt goes wrong on purpose.)\" and \"1 other branch\". The cause is in crates/llm/src/scripted/demo.rs: lane 0 gets small_fix only if asked_before(earlier), and at Start the earlier messages are empty, so it gets wrong_fix. README step 2 says \"a step before the edit ... so this time it gets it right\", and Start is such a step. Going back to step 4 worked as described. No data is lost, but the flagship demo contradicts its own promise. The model's closing text (\"Go back to the step before the edit\") does lead to the working path.",
+  "second_fix": "Preferred: in demo_at(), keep a flag for this provider or process (such as an AtomicBool) that is set once lane 0 has finished wrong_fix, and use small_fix for a fresh lane-0 request after that. Keep the choice stable within one turn (step > 0), so a running wrong_fix does not switch halfway. Check whether connect() builds a new demo provider each time (crates/cli/src/models.rs calls demo_at); if so, the flag must live outside that instance. Add a test for asking again with an empty history. Smaller: have README step 2 say to go back to the first failed test run."
+ },
+ {
+  "title": "The page that the README links as \"MCP servers\" says nothing uses MCP yet, and gives a patch that no longer applies",
+  "file": "docs/mcp-integration.md",
+  "line": 3,
+  "severity": "serious",
+  "steps": "README line 151 links docs/mcp-integration.md as the page about MCP servers. It opens with \"`crates/mcp` is a finished library that nothing uses yet ... it is not applied here\", then has about 260 lines of patch. Line 446 lists signing in through a browser (OAuth) as not supported. All of that is untrue now: engine, cli, acp and plugins depend on rw-mcp, and `rewind mcp` has add, search, get, import, login, logout and key. I ran the page's own instruction as `git apply --check`: every existing file it patches fails with \"patch does not apply\". A stranger who looks up how to use MCP servers concludes that the feature does not exist.",
+  "fix": "Point the README link to docs/extending.md#mcp-servers, which is current. Remove mcp-integration.md or cut it to the parts that still hold (config fields, behaviour on errors, what is not supported without the OAuth line).",
+  "second_look": "Confirmed. README line 151 links docs/mcp-integration.md as \"MCP servers\". The page opens with \"a finished library that nothing uses yet ... it is not applied here\", and its \"Not supported\" section lists OAuth sign-in. In fact cli, engine, acp and plugins all depend on rw-mcp, `rewind --help` lists `mcp`, and docs/extending.md describes `rewind mcp login`. I extracted the page's diff and ran `git apply --check`: crates/engine/Cargo.toml, src/lib.rs, src/run.rs and src/tools/mod.rs all fail with \"patch does not apply\". README line 74 does say that MCP servers work and names `/mcp`, which softens it, but the page meant for users denies the feature.",
+  "second_fix": "Link docs/extending.md#mcp-servers from README line 151. Delete docs/mcp-integration.md, or cut it to the config fields, the failure table and a corrected \"Not supported\" list."
+ },
+ {
+  "title": "README's demo step 3 after step 2 races on code that is already fixed: all three lanes do nothing",
+  "file": "README.md",
+  "line": 39,
+  "severity": "minor",
+  "steps": "Run. Follow steps 1 and 2 as written, going back to step 3 on the tape so that the second attempt succeeds. Then type `/race 3 python3 -m unittest` and the same prompt. All three lanes finish in 2 s with \"The tests already pass here, so there is nothing left to fix.\" and no changed files. The README promises three attempts of which the check decides who passed. The film avoids this by going back to the start before the race.",
+  "fix": "Begin step 3 with going back to the start (left arrow, Home, Enter), and then `/race 3 ...`.",
+  "second_look": "Reproduced. After the second attempt succeeded from step 4, `/race 3 python3 -m unittest` with the same prompt gave three lanes that each passed in 1 s with no changed files and the text \"The tests already pass here, so there is nothing left to fix.\" This follows from the tests_passed(earlier) branch in demo.rs. Nothing breaks, but README step 3 shows nothing when the steps are followed in order.",
+  "second_fix": "Begin README step 3 with going back to the start (left arrow to \"Start\", Enter), then `/race 3 python3 -m unittest` and the prompt."
+ },
+ {
+  "title": "The documented way to uninstall does not work after the documented way to install, and does not take everything out",
+  "file": "README.md",
+  "line": 19,
+  "severity": "minor",
+  "steps": "Run against a made-up release on 127.0.0.1. Install with `curl ... install.sh | sh`, then `sh install.sh --uninstall` as the README says: \"sh: install.sh: No such file or directory\", exit code 127, because the pipe leaves no script behind. There is no `rewind` command for it either. The README also says it \"takes everything out again\", while the script itself says that sessions and settings stay. Kept keys stay too: they lie in the desktop's key store or in ~/.config/rewind/keys.json, and the script does not mention them.",
+  "fix": "Write: `curl -fsSL https://github.com/lekhanpro/rewind/releases/latest/download/install.sh | sh -s -- --uninstall` removes the program; sessions, settings and kept keys stay until you delete them. I tried this form and it works.",
+  "second_look": "Confirmed. The README's install pipes the script into sh, so no install.sh is left behind. `sh install.sh --uninstall` in a fresh folder gave \"sh: install.sh: No such file or directory\", exit code 127. `rewind --help` has no uninstall command. \"takes everything out again\" is also untrue: uninstall() removes only the files in the receipt and prints that sessions and settings stay. Kept keys are not mentioned. Piping the script into `sh -s -- --uninstall` does reach uninstall(); I ran that only without a prior install, where it correctly reported a missing receipt.",
+  "second_fix": "In the README: `curl -fsSL https://github.com/lekhanpro/rewind/releases/latest/download/install.sh | sh -s -- --uninstall` removes the program; sessions, settings and kept keys stay until you delete them. Also mention kept keys in the closing message of uninstall()."
+ },
+ {
+  "title": "The changelog puts /fallback and the /pets slider under 0.1.0, which has neither, and leaves them out of the new version",
+  "file": "CHANGELOG.md",
+  "line": 29,
+  "severity": "minor",
+  "steps": "Compare with the tag: `git show v0.1.0:CHANGELOG.md` has no /fallback line and names `/buddy` and `/pet` where line 38 now says `/pets`. `git show v0.1.0:crates/tui/src/popup.rs` has the commands `buddy` and `pet` and no `fallback`. Both features came later (commits 4ae94f8 and 4924712). Somebody who updates from 0.1.0 is not told about the fallback or that /buddy and /pet became /pets, and somebody on 0.1.0 reads about commands that are not there.",
+  "fix": "Restore the 0.1.0 section as it was at the tag. Add to the new section: `/fallback`, and `/pets` as a slider with a trick for each companion in place of /buddy and /pet (the old names still open it).",
+  "second_look": "Confirmed with git. The 0.1.0 section at tag v0.1.0 has no /fallback line and says \"`/buddy` chooses with a look at each, `/pet` pats it\". The current file has /fallback and /pets under 0.1.0. popup.rs at the tag has the commands `buddy` and `pet` and no `fallback` (`/pets` was only an alias for buddy). Commits 4ae94f8 and 4924712 are not ancestors of v0.1.0. The Unreleased section mentions neither feature.",
+  "second_fix": "Restore the 0.1.0 section from `git show v0.1.0:CHANGELOG.md`. Add `/fallback` and the `/pets` slider to the new version's section, noting that /buddy and /pet still open it."
+ },
+ {
+  "title": "Two limits in the config template look like the defaults but are not, and switching them on can weaken the protection",
+  "file": "crates/cli/src/template.toml",
+  "line": 83,
+  "severity": "minor",
+  "steps": "Read in the code. Under [limits], `processes = 8192` and `disk_gb = 64` are the real defaults, but `memory_gb = 16` is not: crates/layers/src/limits.rs takes three quarters of the machine's memory. On a computer with 16 GB or less, removing the # from the group raises the limit to all of the memory or more, although the comment says it is there so that a runaway command cannot take the machine down. Likewise line 61, `context_tokens = 150000`: the default is three quarters of the model's window and 150,000 at most (crates/cli/src/models.rs, context_tokens). Switching it on with a small local model overrides that and lets the conversation grow past what the model takes.",
+  "fix": "Say it in the comments: \"Without this, three quarters of the memory\" for memory_gb, and \"Without this, three quarters of what the model takes, 150000 at most\" for context_tokens.",
+  "second_look": "Confirmed by reading; not run. In crates/layers/src/limits.rs the default memory limit is MemTotal*3/4, while the default processes 8192 and disk 64 GB match the template. config.rs applies memory_gb as given, without a cap. This machine has 15.3 GiB, so removing the # from `memory_gb = 16` raises the limit from about 11.5 GiB to more than the machine has, although the comment says it protects the machine. In crates/cli/src/models.rs a set context_tokens is returned as is and overrides min(150000, 3/4 of the window), so 150000 is too much for a small model. The effect there is limited, because the engine now shortens and retries when a provider says the conversation is too long. The user has to switch these lines on, so minor.",
+  "second_fix": "Add to the comments in template.toml: for memory_gb \"Without this, three quarters of the machine's memory\", and for context_tokens \"Without this, three quarters of what the model takes, 150000 at most\"."
+ },
+ {
+  "title": "Setup tells Debian 12 users to install the package they already have (depends on Debian's version, which I could not look up)",
+  "file": "crates/cli/src/setup.rs",
+  "line": 152,
+  "severity": "minor",
+  "steps": "Read only, not run. README line 13 promises that `rewind setup` shows how to get a newer bubblewrap. `packaged()` counts Debian from version 12 as new enough. As far as I know, Debian 12 ships bubblewrap 0.8 and only Debian 13 has 0.11; I could not check this offline, and the comment there says it was looked up in December 2026. If I am right, a Debian 12 user reads \"The bubblewrap that is installed is too old\" followed by `sudo apt update && sudo apt install bubblewrap`, which changes nothing, and never sees the build instructions. The tests cover Debian 11 and 13, not 12.",
+  "fix": "Check packages.debian.org for bookworm. If it has less than 0.11, change the line to `major >= 13` and add Debian 12 to the test. In any case, when an old bubblewrap is already installed, show the build commands as the second way.",
+  "second_look": "Behaviour reproduced: I ran `rewind doctor`, which prints the advice from setup.rs, with a made-up /etc/os-release for Debian 12 and a stand-in bwrap without overlay support. It printed \"The bubblewrap that is installed is too old\" and then only `sudo apt update && sudo apt install bubblewrap`. With VERSION_ID 11 it printed the build commands. The cause is `Some(\"debian\") => major >= 12` in packaged(), and the tests cover only 11 and 13. I did not look up the package version, since nothing may go to the internet. From what I know, Debian 12 (bookworm) ships bubblewrap 0.8.0 and Debian 13 ships 0.11.0, so the advice is a dead end on Debian 12.",
+  "second_fix": "Change the line to `Some(\"debian\") => major >= 13` and add a Debian 12 case to the test that expects the build commands. Confirm on packages.debian.org that bookworm has 0.8.0. Debian-based systems with their own ID, such as LMDE 6, fall through to `_ => true` and get the same wrong advice, so also show the build commands as a second way whenever a too old bwrap is already installed."
+ }
+]

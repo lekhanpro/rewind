@@ -1,0 +1,92 @@
+[
+ {
+  "title": "A question that arrives while a page is open is invisible but still takes the keys: esc refuses it, down and enter grant it unseen",
+  "file": "crates/tui/src/draw/mod.rs",
+  "line": 216,
+  "severity": "serious",
+  "steps": "Driven in the real program at 100x30 with a fake model whose reply calls bash with network:true after a few seconds. Send the prompt, then open /help while it works. When the question 'Allow network access for this command?' comes, the screen does not change at all: /help stays, with no sign of a question. (a) Press esc to close the page: the page stays and the engine records 'The user refused network access'. (b) Press down (meant as scrolling), then enter: the hidden question gets 'Yes' and curl really runs with network access ('Ran curl ... failed with 6' because the test room has no network). From the code, the same path covers /diff, /cost, /status, /btw (made for use while the agent works) and the /apply review. In the review, down and enter meant for 'Yes, apply' would answer the agent's question instead. Cause: App::key (keys.rs:170) sends keys to the question first, but draw() shows page_view whenever a page other than Pets, Connect or Shelf is open, without looking at asks or confirm.",
+  "fix": "In draw(), add `app.asks.is_empty() && app.confirm.is_none()` to the page_view branch (mod.rs:216), as the Pets, Connect and Shelf branches already have. The question is then drawn in the conversation and the page comes back after it. The home branch is safe because a run is no longer at home. Add a test that opens each page, sends Event::Ask, and checks that the question text is on the screen before any key answers it.",
+  "second_look": "Reproduced with the ready program at 100x30 against a fake model. (a) With /help open while the agent worked, the question 'Allow network access for this command?' never appeared on the screen. One esc left /help in place and the model got 'The user refused network access'. (b) With /help open, down then enter granted it: after closing the page the talk showed 'Running curl -s https://example.com'. (c) The worst case: /apply opened during the run shows its own '1 Yes / 2 No'. Down and enter there applied nothing (a.txt never reached the folder) and the review stayed open unchanged. The model had no refusal by then. That the keys went to the hidden question in (c) follows from the code: key() sends keys to asks first. The present working tree has the same draw() branch without an asks check. I lowered it from blocker because it fits none of your four conditions by itself: the run waits unseen until a key answers, it does not hang for good, and nothing was lost or leaked in the runs. It is still a permission given unseen, so I would fix it before a stable release, ahead of all the others here.",
+  "second_fix": "In draw() add `app.asks.is_empty() && app.confirm.is_none()` to the page_view branch, as Shelf, Connect and Pets have; the conversation with the question is then drawn and the page comes back afterwards. Let the mouse wheel scroll the conversation instead of the hidden page while a question stands (on_mouse looks only at page.is_some()). Add a test that opens each page, sends Event::Ask, and looks for the question text on the screen."
+ },
+ {
+  "title": "A second check of the same step keeps showing the old result: 'failed' although it passed, and the other way round",
+  "file": "crates/tui/src/draw/talk.rs",
+  "line": 384,
+  "severity": "serious",
+  "steps": "Ran `/check test $(( $(date +%s) % 2 )) = 0` eight times on one step. The conversation said 'failed' all eight times. Changing the window width by one column, which empties the row cache, turned the same line into 'passed'. Any flaky test, or a check repeated after something outside changed, shows this. In the other direction a check that now fails keeps showing a green 'passed'. Cause: Event::Checked (app.rs:1564) removes the old Extra and pushes the new one, so index, step and extras.len() are the same as before. identity() builds the cache key from only those, so the old rows are reused. Event::Diagnostics (app.rs:1297) uses the same remove-and-push, so refreshed findings for a step can stay stale too (read, not run).",
+  "fix": "Give every Extra a serial number when it is added in App::extra (a counter that only grows) and use it in the key instead of the index and extras.len(). Or hash the content of the Extra into `state`. Test: two Event::Checked for the same step and command, first failed then passed, with a draw in between.",
+  "second_look": "Reproduced. After repeated `/check test $(( $(date +%s) % 2 )) = 0` on one step at 100x34, one run showed 'passed', and changing the width by one column, which clears the row cache, turned the same line into 'failed'. That is the harmful direction: a failed check shown as passed. The code agrees: Event::Checked drops the old Extra and pushes the new one, so index, step and extras.len() are unchanged, and identity() keys only on those. Event::Diagnostics uses the same retain-and-push, so it has the same flaw (read, not run). The verdict stored in app.checks is updated correctly; only the line in the conversation is stale.",
+  "second_fix": "Give each Extra a growing serial number in App::extra and use it in the cache key in place of index and extras.len(), or hash the content of the Extra into `state`. Test two Event::Checked for one step and command, failed then passed, with a draw in between."
+ },
+ {
+  "title": "With NO_COLOR in a low window, deleting a session or opening /apply crashes the whole program",
+  "file": "crates/tui/src/draw/band.rs",
+  "line": 136,
+  "severity": "serious",
+  "steps": "NO_COLOR=1. (a) On the home screen: /sessions, ctrl+x, then a window of 80x6, 80x7, 60x9 or 20x6, such as a small tmux pane. The program ends with code 101: 'index outside of buffer: the area is Rect { x: 0, y: 0, width: 80, height: 6 } but index is (10, 7)'. (b) `rewind -c` at 80x6 in a session with changed files, then /apply: the same panic with index (0, 6). A running agent would end with it. Cause: band::rules writes buf[(x, y)] without staying inside the buffer. home.rs:37 places the band at y+2 with a height up to that of the whole window, and page_view (mod.rs:537) places the question at text.bottom()+1 even when it does not fit.",
+  "fix": "Begin rules() with `let area = area.intersection(buf.area); if area.is_empty() { return }`. Also move the band in home::draw up so that place.bottom() <= all.bottom(). In page_view give the question's band at most the rows that are left.",
+  "second_look": "Reproduced both, exit code 101. (a) NO_COLOR=1, /sessions, ctrl+x, then a resize to 80x6, 80x7, 60x9 or 80x9: 'index outside of buffer', for example (10, 7) in a buffer 6 high. 80x10 and 80x12 are fine. (b) NO_COLOR=1, `rewind -c` with changed files, /apply at 80x6: panic at (0, 6). Shrinking an open review from 80x24 to 80x6 does the same. For /apply only height 6 crashes; 7, 8 and 9 are fine. band::rules writes to buf[(x, y)] with no bounds check, and the working tree still does so. It needs NO_COLOR and a very low window together, which is uncommon, so it is not a blocker.",
+  "second_fix": "Start rules() with `let area = area.intersection(buf.area); if area.is_empty() { return; }`. In home::draw keep place.bottom() within all.bottom(), and in page_view limit the band to the rows that are left, so the answers stay visible as well."
+ },
+ {
+  "title": "Pasting into the written answer to a question does nothing",
+  "file": "crates/tui/src/keys.rs",
+  "line": 91,
+  "severity": "serious",
+  "steps": "The agent asks with choices (the ask tool). Choose 'Something else' (3, enter) and the field opens. Paste text, such as an address or a path. Nothing appears and no message says why; typed letters do work. Confirmed: after pasting 'postgres://db.example/shop' and typing 'ab', the model received only 'ab'. Cause: on_paste handles only questions whose `open` is None. For an open question it falls through to a branch that needs asks to be empty, so the text is dropped. ctrl+v is ignored there as well, since open_key does not know it.",
+  "fix": "In on_paste, before the current asks branch: if the front question has `open` with `text: Some(t)`, append one_line(text) to t. With no choices and text None, start the text with it. Otherwise keep the text for the composer as is done for yes/no questions. Let ctrl+v push Effect::Clipboard while such a field is open, and let on_clip go the same way.",
+  "second_look": "Reproduced. At an ask with choices I took 'Something else' and pasted 'postgres://db.example/shop' as a bracketed paste. The field stayed empty and no message came. After typing 'ab' and enter the model received 'The user wrote: ab'. In on_paste the asks branch needs `open.is_none()` and the last branch needs asks to be empty, so the text is dropped. ctrl+v is also ignored there (read, not run): open_key takes only plain characters and ctrl+u.",
+  "second_fix": "In on_paste, if the front question has `open` with `text: Some(t)`, append the text as one line. With no choices and text None, start the text with it. Otherwise put it in the composer as for yes/no questions. Let ctrl+v push Effect::Clipboard while such a field is open."
+ },
+ {
+  "title": "A question that arrives while a list is open throws away the prompt being written",
+  "file": "crates/tui/src/app.rs",
+  "line": 2588,
+  "severity": "minor",
+  "steps": "While the agent works, write 'a long prompt that I have begun to write', press ctrl+r and type 'LONG' to search. A question comes. It says 'Your text is kept  LONG', and after the answer the composer holds only 'LONG'; the long prompt is gone (only repeated ctrl+_ could still bring it back). By the code /model, /sessions, ctrl+f and the other lists that use the composer as a filter behave the same. Cause: show_ask sets self.popup = None directly, without restoring Popup::draft. open_page (app.rs:2700) and enter_travel (app.rs:2361) do the same.",
+  "fix": "In show_ask call self.close_popup(), which puts the draft back and ends a theme preview, instead of setting popup to None. Do the same in open_page and enter_travel where the popup has a draft.",
+  "second_look": "Reproduced at 80x24. While the agent worked I wrote 'a long prompt that I have begun to write', pressed ctrl+r and typed 'LONG'. When the question came it said 'Your text is kept  LONG', and after esc the composer held only 'LONG'. show_ask sets popup = None without giving Popup::draft back. The draft is still in the undo list, so ctrl+_ should bring it back, which keeps this minor. The lists opened through choose() share the path (read, not run).",
+  "second_fix": "In show_ask call self.close_popup() instead of `self.popup = None`; it puts the draft back and ends a theme preview. In open_page and enter_travel do so only where the popup holds a draft, and check that a page opened from the command list does not get its typed command back."
+ },
+ {
+  "title": "A long question of the agent pushes its answers off the screen, and nothing scrolls to them",
+  "file": "crates/tui/src/draw/band.rs",
+  "line": 385,
+  "severity": "minor",
+  "steps": "At 80x24 the model asks with 1990 characters (the engine allows 2000) and three choices. The question fills the whole window and no answer is visible. Page down does nothing, there is no 'read on', and the last line still says '↑ ↓ choose  enter answer', so the user would choose blindly. By the arithmetic a much shorter question is enough in lower or narrower windows. Cause: only `detail` scrolls; the rows of the question text itself are never limited to `most`.",
+  "fix": "In question(), keep the first few rows of the question (for example a third of `most`) and put the rest in front of the detail rows. Then ask_scroll and 'more lines to read' cover it and the answers always keep their place.",
+  "second_look": "Reproduced at 80x24 with three choices. Questions of 500, 900 and 1200 characters show their answers; 1500 and 1990 characters show none. Page down changed nothing, and the last line still said '↑ ↓ choose  enter answer'. The question rows in question() are never limited; only the detail scrolls. The engine cuts a question at 2000 characters, so it takes a very long question or a small window, and esc still works.",
+  "second_fix": "In question(), keep only the first rows of the question text (for example a third of `most`) and put the rest in front of the detail rows, so that ask_scroll and 'more lines to read' cover it and the answers always keep their place."
+ },
+ {
+  "title": "Space is offered to read a long command, but types into the draft when something was being written",
+  "file": "crates/tui/src/keys.rs",
+  "line": 513,
+  "severity": "minor",
+  "steps": "Write 'my draft' while the agent works, then a question with a 41-line command comes. The last line says 'space read on   esc no'. Pressing space twice scrolls nothing ('36 more lines to read before you can agree' stays), because the spaces go into the draft. Only the arrow keys or page down scroll, and nothing says so.",
+  "fix": "In ask_keys (band.rs:275) show ('↓', 'read on') instead of space when the composer holds text and drafts() is true. Or let space scroll whenever ask_more is set and nothing was typed in the last ASK_QUIET.",
+  "second_look": "Reproduced at 80x24. With 'my draft' in the composer and a 41-line command, the last line said 'space read on   esc no'. Two spaces left '36 more lines to read before you can agree' as it was; one press of down scrolled to 32. In answer_key space scrolls only when `!busy`, and busy is true while the composer holds text. The working tree still does so. The arrows work, so it only misleads.",
+  "second_fix": "In ask_keys show ('↓', 'read on') instead of space when the composer holds text and drafts() is true. The new 'space shows more' hint in the working tree needs the same care, because unfold() also requires !busy."
+ },
+ {
+  "title": "ctrl+c on a page stops the running agent without a word, and the next one leaves",
+  "file": "crates/tui/src/keys.rs",
+  "line": 376,
+  "severity": "minor",
+  "steps": "While the agent works open /help and press ctrl+c once. The page stays as it is and shows nothing, but the run was cancelled ('Stopped' is there once the page is closed). By the code the text in the composer is taken out as well. A second ctrl+c, natural when the first seems to do nothing, quits the program. The notice 'Stopping. ctrl+c again leaves' is only drawn in the conversation and on the home screen, not in page_view or on the /pets page.",
+  "fix": "Let page_keys (band.rs:494) and the pets page draw app.notice in their last line when there is one. Or let the first ctrl+c on a page only close it.",
+  "second_look": "Reproduced in part. With /help open during a run, ctrl+c left the screen exactly as it was, without the notice. After closing the page the last line read 'Stopping. ctrl+c again leaves' and the run ended as 'Stopped'. That a second ctrl+c within 2.5 seconds quits is from the code (quit_until), not run. One detail of the claim is wrong: interrupt() empties the composer only when nothing was running to stop, so a draft is not taken out in this case.",
+  "second_fix": "Draw app.notice in the last line of page_view and of the /pets page when there is one, or let the first ctrl+c on a page only close it."
+ },
+ {
+  "title": "ctrl+y after sending puts an invisible stray character into the prompt instead of the paste that was cut",
+  "file": "crates/tui/src/editor.rs",
+  "line": 284,
+  "severity": "minor",
+  "steps": "Paste 12 lines (they fold to '[pasted 12 lines]'), press ctrl+u, write 'one more thing', press enter, then ctrl+y. The composer shows one odd character (U+F0000) and the pasted lines are gone for good. If something else was pasted meanwhile, by the code the character would stand for that other paste. Cause: `yank` keeps the private fold character while take() clears `pastes`.",
+  "fix": "In cut() and in vim's y, store the yank with its folds written out, as text() does. In paste_yank insert it through put(), so that a long text folds again.",
+  "second_look": "Reproduced. I pasted 12 lines ('[pasted 12 lines]'), pressed ctrl+u, sent 'one more thing', then pressed ctrl+y. The composer held the single character U+F0000. After adding ' x' and enter, the model received '\\U000f0000 x'. Before sending, ctrl+y brings the paste back correctly. cut() stores the raw fold character in yank, and take() clears `pastes`. That the character can stand for a different later paste is right by the code (it is an index into pastes), but I did not run it.",
+  "second_fix": "In cut() and vim's y, store the yank with its folds written out, as text() does, and in paste_yank insert it through put() so that long text folds again. replace_before also goes through cut(), so completion overwrites the yank as well."
+ }
+]

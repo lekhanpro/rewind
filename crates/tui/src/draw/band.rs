@@ -4,7 +4,7 @@
 use super::{BOLD, clock, fill, money, number, put, put_right, put_row, rect, shimmer, talk, wipe};
 use crate::{
     app::{ASK_ARMS, App, At, Confirm, Page, Question, SILENT, Tone, ms},
-    clean::{char_width, fit, fit_end, fit_path, one_line, visible_name, width},
+    clean::{char_width, fit, fit_end, fit_path, fit_words, one_line, visible_name, whole, width},
     editor::Vim,
     popup::Kind,
     row::{Row, spans, styled, wrap},
@@ -800,7 +800,7 @@ fn status_line(app: &App, buf: &mut Buffer, area: Rect) -> Option<Rect> {
     }
     let used = width(&tail) + stop.len() + if crew.is_empty() { 0 } else { crew.len() + 2 };
     let room = (area.width as usize).saturating_sub(used);
-    let row = shimmer(app, &fit(&phrase, room.max(8)));
+    let row = shimmer(app, &fit_words(&phrase, room.max(8)));
     let mut x = area.x;
     for s in &row.spans {
         x = put(buf, area, x, area.y, &s.content, s.style);
@@ -939,7 +939,7 @@ pub fn footer(app: &App, buf: &mut Buffer, area: Rect) {
             buf,
             area,
             area.y,
-            &fit(text, room),
+            &whole(text, room).map_or_else(|| fit(text, room), str::to_string),
             mix(t.ground, color, shown),
         )
     } else {

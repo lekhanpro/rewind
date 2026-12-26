@@ -1466,7 +1466,7 @@ impl App {
                 self.refresh_popup();
             }
             Event::ModelChanged { model, effort } => {
-                self.model = one_line(&model);
+                let old = std::mem::replace(&mut self.model, one_line(&model));
                 self.effort = effort.map(|e| one_line(&e));
                 if let Some(m) = self.wants_model.take() {
                     self.beside = self
@@ -1481,7 +1481,12 @@ impl App {
                     .effort
                     .as_ref()
                     .map_or(String::new(), |e| format!(", {e} effort"));
-                self.say(format!("New work uses {}{how}", self.model), Tone::Good);
+                // The name stands beside it, so with the same model only the rest is news.
+                let news = match &self.effort {
+                    Some(e) if old == self.model => format!("New work gets {e} effort"),
+                    _ => format!("New work uses {}{how}", self.model),
+                };
+                self.say(news, Tone::Good);
             }
             Event::Todos { run, items } => {
                 if let Some(r) = self.runs.get_mut(&run) {
@@ -1952,6 +1957,11 @@ impl App {
         self.forget_silent();
         if run.is_none() {
             self.checking = None;
+            if self.wants_model.take().is_some() {
+                // Everything stays as it was, so a word is enough. The long story is for a program that cannot start.
+                let first = text.lines().next().unwrap_or_default();
+                return self.say(format!("{first} /connect shows who has models"), Tone::Bad);
+            }
         }
         if let Some(Page::Review { error, sent, .. }) = &mut self.page
             && run.is_none()

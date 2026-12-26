@@ -370,6 +370,18 @@ fn a_question_can_be_answered_before_all_of_it_is_read() {
     ));
 }
 
+#[test]
+fn a_model_that_is_not_there_leaves_everything_as_it_was() {
+    let mut ui = Ui::new(worked());
+    ui.say("/model x/y");
+    ui.send(Event::Error {
+        run: None,
+        text: "Unknown provider \"x\" in \"x/y\".\nA long story".into(),
+    });
+    ui.sees("Unknown provider \"x\" in \"x/y\". /connect shows who has models");
+    ui.lacks("A long story");
+}
+
 fn goal(round: u32) -> Event {
     Event::Goal {
         goal: Some(GoalInfo {

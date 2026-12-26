@@ -156,7 +156,7 @@ impl Ui {
 fn the_open_session_gets_a_name() {
     let mut ui = Ui::new(said());
     assert!(ui.say("/rename The new parser").is_empty());
-    ui.sees("This session is called \"The new parser\" now");
+    ui.sees("Now called \"The new parser\"");
     ui.say("/rename bad");
     ui.sees("The disk is full");
     // The name can still be written when the command was picked from the list.

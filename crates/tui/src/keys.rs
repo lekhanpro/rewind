@@ -6,7 +6,7 @@ use crate::{
         ASK_ARMS, ASK_QUIET, App, Armed, At, Confirm, Effect, Page, Ruling, Selection, Tone, ms,
     },
     bind::Does,
-    clean::one_line,
+    clean::{fit, one_line},
     draw::contains,
     editor::Vim,
     popup::Kind,
@@ -1437,7 +1437,7 @@ impl App {
             }
             "rename" => match self.host.as_ref().map(|h| h.rename(args)) {
                 Some(Ok(name)) => self.say(
-                    format!("This session is called \"{}\" now", one_line(&name)),
+                    format!("Now called \"{}\"", fit(&one_line(&name), 30)),
                     Tone::Good,
                 ),
                 Some(Err(e)) => self.say(one_line(&e), Tone::Bad),

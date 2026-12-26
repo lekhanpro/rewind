@@ -160,9 +160,68 @@ pub fn fit(s: &str, max: usize) -> String {
         out.push(c);
     }
     if max > 0 {
+        out.truncate(out.trim_end().len());
         out.push('…');
     }
     out
+}
+
+/// The same, but between two words where there are some.
+pub fn fit_words(s: &str, max: usize) -> String {
+    let cut = fit(s, max);
+    if cut == s {
+        return cut;
+    }
+    let kept = cut.trim_end_matches('…');
+    let inside = s[kept.len()..].chars().next().is_some_and(|c| c != ' ');
+    match kept.rfind(' ').filter(|&i| inside && i > kept.len() / 2) {
+        Some(i) => format!("{}…", kept[..i].trim_end_matches([' ', ',', ':'])),
+        None => cut,
+    }
+}
+
+/// As much of a message as fits into `max` columns with its sentences whole: what comes last matters least.
+pub fn whole(text: &str, max: usize) -> Option<&str> {
+    let mut text = text;
+    while width(text) > max {
+        let quoted = |i: usize| text[..i].matches('"').count() % 2 == 1;
+        let end = [". ", ", ", "; "]
+            .iter()
+            .filter_map(|s| text.rmatch_indices(s).map(|m| m.0).find(|&i| !quoted(i)))
+            .max()?;
+        text = &text[..end];
+    }
+    Some(text)
+}
+
+#[cfg(test)]
+#[test]
+fn a_cut_falls_between_words() {
+    assert_eq!(
+        fit_words("Rate limit reached for tiny", 27),
+        "Rate limit reached for tiny"
+    );
+    assert_eq!(
+        fit_words("Rate limit reached for tiny", 25),
+        "Rate limit reached for…"
+    );
+    assert_eq!(
+        fit_words("Rate limit reached for tiny", 24),
+        "Rate limit reached for…"
+    );
+    assert_eq!(fit_words("Averylongnamewithoutspaces", 10), "Averylong…");
+}
+
+#[cfg(test)]
+#[test]
+fn a_message_gets_shorter_by_whole_sentences() {
+    let text = "No /x. / lists all, enter again sends it as text";
+    assert_eq!(whole(text, 60), Some(text));
+    assert_eq!(whole(text, 40), Some("No /x. / lists all"));
+    assert_eq!(whole(text, 10), Some("No /x"));
+    assert_eq!(whole(text, 4), None);
+    // Not in the middle of a name.
+    assert_eq!(whole("Now called \"eggs, milk\"", 18), None);
 }
 
 /// A path cut from the front, a whole folder at a time.

@@ -47,7 +47,7 @@ cd my-project
 rewind
 ```
 
-`/` lists all commands, `@` finds files, `!` runs a command of yours as a step. `/buddy` lets you choose who keeps you company: a chameleon, a cat, a dog, a penguin, an octopus, an axolotl or a ghost.
+`/` lists all commands, `@` finds files, `!` runs a command of yours as a step. `/pets` shows who can keep you company, each with a trick of its own: a chameleon, a cat, a dog, a penguin, an octopus, an axolotl or a ghost.
 
 `/btw <question>` asks something on the side, also while the agent works. The answer comes from the conversation so far, without any tools, on a page of its own. It does not become part of the conversation, but its tokens count in `/cost`.
 

@@ -12,8 +12,9 @@ use crate::{
     row::Row,
     theme::{Mode, Theme},
 };
+use crossterm::event::KeyCode;
 use ratatui::{buffer::Buffer, layout::Rect, style::Color};
-use rw_buddy::{Act, Bell, Buddy, Depth, Panel, Pet, gallery};
+use rw_buddy::{Act, Bell, Buddy, Depth, Panel, Parade, Pet, gallery};
 use rw_core::*;
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
@@ -144,6 +145,8 @@ pub struct Question {
 /// A view that takes the place of the conversation until it is closed.
 pub enum Page {
     Help,
+    /// The companions, one after the other.
+    Pets,
     /// Models and accounts.
     Connect(Box<crate::connect::Screen>),
     /// Plugins and MCP servers.
@@ -400,8 +403,8 @@ pub struct App {
     unconnected: bool,
     pub(crate) old_look: Option<HomeLook>,
     pub(crate) pet: Pet,
-    /// Who was there, and whether it was to be seen, while the list of companions is open.
-    pub(crate) old_pet: Option<(Pet, bool)>,
+    /// The slider, while its page is open.
+    pub(crate) parade: Option<Parade>,
     pub(crate) welcome: bool,
     bell: Option<Bell>,
     /// The size of a cell in pixels, on terminals that can show pictures.
@@ -498,6 +501,7 @@ pub struct App {
 pub(crate) struct Pictures {
     pub buddy: Option<Rect>,
     pub home: bool,
+    pub parade: Option<Rect>,
     pub copies: Vec<(RunId, Rect)>,
     had: (bool, bool, Vec<RunId>),
 }
@@ -569,7 +573,7 @@ impl App {
             unconnected: opts.unconnected,
             old_look: None,
             pet: opts.pet,
-            old_pet: None,
+            parade: None,
             welcome: opts.welcome,
             bell: None,
             cell: None,
@@ -686,92 +690,79 @@ impl App {
         self.changed();
     }
 
-    pub(crate) fn choose_pet(&mut self) {
-        self.old_pet = Some((self.pet, self.has_buddy()));
-        self.choose(crate::popup::Kind::Buddy);
-        // Somebody who was away comes in to be looked at.
-        let now = self.pet.id();
-        if let Some(p) = &mut self.popup {
-            p.at = p.list.iter().position(|i| i.value == now).unwrap_or(0);
-        }
-        self.try_pet(now);
+    /// The slider of `/pets`.
+    pub(crate) fn open_pets(&mut self) {
+        self.parade = Some(Parade::new(self.pet, self.reduced, self.theme.light));
+        self.open_page(Page::Pets);
     }
 
-    /// Show a companion while the list is open.
-    pub(crate) fn try_pet(&mut self, id: &str) {
-        let Some(who) = Pet::find(id) else {
-            return self.show_buddy(false);
+    /// A key on the slider.
+    pub(crate) fn pets_key(&mut self, code: KeyCode) {
+        let light = self.theme.light;
+        let by = match code {
+            KeyCode::Right | KeyCode::Down | KeyCode::Tab | KeyCode::Char('l' | ' ') => 1,
+            KeyCode::Left | KeyCode::Up | KeyCode::BackTab | KeyCode::Char('h') => -1,
+            KeyCode::Enter => {
+                let who = self.parade.as_ref().map(Parade::who);
+                self.close_page();
+                return self.take_pet(who.unwrap_or(self.pet).id());
+            }
+            KeyCode::Char('n') => {
+                self.close_page();
+                return self.take_pet("hide");
+            }
+            KeyCode::Esc | KeyCode::Char('q') => return self.close_page(),
+            _ => return,
         };
-        self.set_pet(who);
-        self.show_buddy(true);
-        self.acts(Act::Wave, ms(2600));
+        if let Some(p) = &mut self.parade {
+            p.go(by, light);
+        }
+        self.dirty = true;
     }
 
-    /// The list of companions has closed: keep who is there, or bring back who was.
-    pub(crate) fn end_pet(&mut self, keep: bool) {
-        let Some((pet, shown)) = self.old_pet.take() else {
-            return;
-        };
-        if !keep {
-            self.set_pet(pet);
-            return self.show_buddy(shown);
-        }
-        if (pet, shown) != (self.pet, self.has_buddy()) {
-            let id = if self.has_buddy() {
-                self.pet.id()
-            } else {
-                "none"
-            };
-            self.effects.push(Effect::KeepPet(id.into()));
-        }
-    }
-
-    /// `/buddy` with a word, or a choice from its list.
+    /// Who keeps the user company from now on, by name or animal, or nobody.
     pub(crate) fn take_pet(&mut self, word: &str) {
-        self.old_pet.get_or_insert((self.pet, self.has_buddy()));
-        let name = match word {
-            "hide" | "off" | "none" => {
-                // The one that was marked on the way there was only looked at.
-                let old = self.old_pet.map_or(self.pet, |o| o.0);
-                self.set_pet(old);
-                self.show_buddy(false);
-                self.end_pet(true);
+        let before = (self.pet, self.has_buddy());
+        let hide = matches!(word, "hide" | "off" | "none");
+        let who = match word {
+            "show" | "on" => Some(self.pet),
+            w => Pet::find(w),
+        };
+        match who {
+            _ if hide => self.show_buddy(false),
+            Some(who) => {
+                self.set_pet(who);
+                self.show_buddy(true);
+                self.acts(Act::Wave, ms(2600));
+            }
+            None => {
+                let word = crate::clean::one_line(word);
                 return self.say(
-                    format!("{} went for a walk. /buddy show calls it back", old.name()),
-                    Tone::Plain,
+                    format!("Nobody here is called {word}. /pets shows who is"),
+                    Tone::Bad,
                 );
             }
-            "show" | "on" => self.pet.id(),
-            w => w,
-        };
-        if Pet::find(name).is_none() {
-            self.end_pet(false);
-            return self.say(
-                format!(
-                    "Nobody here is called {}. /buddy shows who is",
-                    crate::clean::one_line(word)
-                ),
-                Tone::Bad,
-            );
         }
-        self.try_pet(name);
-        self.end_pet(true);
-        self.say(
-            format!(
-                "{} the {} keeps you company",
-                self.pet.name(),
-                self.pet.animal()
+        if before != (self.pet, self.has_buddy()) {
+            let id = if hide { "none" } else { self.pet.id() };
+            self.effects.push(Effect::KeepPet(id.into()));
+        }
+        let name = self.pet.name();
+        match hide {
+            true => self.say(
+                format!("{name} went for a walk. /pets calls somebody back"),
+                Tone::Plain,
             ),
-            Tone::Good,
-        );
+            false => self.say(
+                format!("{name} the {} keeps you company", self.pet.animal()),
+                Tone::Good,
+            ),
+        }
     }
 
     /// The companion shows up on the home screen when it is chosen, or when somebody pats it.
     pub(crate) fn visits(&self) -> bool {
-        self.popup
-            .as_ref()
-            .is_some_and(|p| p.kind == crate::popup::Kind::Buddy)
-            || matches!(self.act, Some((Act::Love | Act::Wave, _)))
+        matches!(self.act, Some((Act::Love | Act::Wave, _)))
     }
 
     /// The theme to show now, or None without a picture.
@@ -955,14 +946,6 @@ impl App {
             // Something else came in between.
             self.end_theme(false);
         }
-        if self.old_pet.is_some()
-            && self
-                .popup
-                .as_ref()
-                .is_none_or(|p| p.kind != crate::popup::Kind::Buddy)
-        {
-            self.end_pet(false);
-        }
         let blank = self.blank();
         let now = self.now;
         let (still, pet) = (self.reduced, self.pet);
@@ -1139,6 +1122,9 @@ impl App {
         if let Some(b) = &mut self.buddy {
             b.tick(dt);
         }
+        if self.parade.as_mut().is_some_and(|p| p.tick(dt)) {
+            self.dirty = true;
+        }
         self.feel();
     }
 
@@ -1198,6 +1184,7 @@ impl App {
             buddy,
             copies,
             self.crew_next(),
+            self.parade.as_ref().and_then(Parade::next_frame),
         ];
         list.into_iter().flatten().min().map(|d| d.max(ms(1)))
     }
@@ -2698,6 +2685,9 @@ impl App {
 
     pub(crate) fn open_page(&mut self, page: Page) {
         self.leave_aside();
+        if !matches!(page, Page::Pets) {
+            self.drop_parade();
+        }
         self.ask_anew();
         self.page = Some(page);
         self.popup = None;
@@ -2707,8 +2697,17 @@ impl App {
         self.moving(ms(160));
     }
 
+    fn drop_parade(&mut self) {
+        if let Some(mut p) = self.parade.take()
+            && self.cell.is_some()
+        {
+            self.stale.extend(p.clear());
+        }
+    }
+
     pub(crate) fn close_page(&mut self) {
         self.leave_aside();
+        self.drop_parade();
         self.page = None;
         self.page_scroll = 0;
         self.selection = None;
@@ -2739,6 +2738,13 @@ impl App {
                 false => {}
             }
         }
+        let ground = crate::draw::pets::ground(self);
+        if let Some(parade) = &mut self.parade {
+            match p.parade {
+                Some(area) => out.extend(parade.image(area, cell, ground)),
+                None => out.extend(parade.clear()),
+            }
+        }
         if let Some(b) = &mut self.buddy {
             match p.buddy {
                 Some(area) => out.extend(b.image(area, cell)),
@@ -2767,6 +2773,9 @@ impl App {
         let mut out = std::mem::take(&mut self.stale);
         if self.cell.is_some() {
             if let Some(p) = self.home.as_mut().and_then(|h| h.panel.as_mut()) {
+                out.extend(p.clear());
+            }
+            if let Some(p) = &mut self.parade {
                 out.extend(p.clear());
             }
             let all = self

@@ -29,7 +29,8 @@ fn without_graphics_hue_is_small_and_whole() {
     let mut b = Buddy::new(Pet::Hue, true, 0);
     let (w, h) = b.size(None);
     assert!(w <= 14 && h <= 6, "{w}x{h}");
-    for act in Act::ALL {
+    // In its trick it has other colours.
+    for act in Act::ALL.into_iter().filter(|a| *a != Act::Trick) {
         b.set(act);
         let mut buf = Buffer::empty(Rect::new(0, 0, w + 4, h + 2));
         b.render(Rect::new(2, 1, w, h), &mut buf, Depth::True);
@@ -571,4 +572,51 @@ fn a_new_companion_takes_the_place_of_the_old_one() {
             assert_eq!(now.get(x, y), want.get(x, y));
         }
     }
+}
+
+#[test]
+fn the_slider_shows_the_one_in_the_middle_large() {
+    use rw_buddy::Parade;
+    let mut p = Parade::new(Pet::Hue, false, false);
+    let mut term = Terminal::new(CELL);
+    let area = Rect::new(0, 0, 100, 24);
+    let look = |p: &mut Parade, term: &mut Terminal| {
+        term.feed(&p.image(area, CELL, [16; 3]));
+        let mut i = Image::new(1000, 480, [16; 3]);
+        term.show(&mut i);
+        i
+    };
+    let some = |i: &Image, x: std::ops::Range<usize>| {
+        x.flat_map(|x| (0..480).map(move |y| (x, y)))
+            .filter(|&(x, y)| i.get(x, y) != [16; 3])
+            .count()
+    };
+    let first = look(&mut p, &mut term);
+    let (left, middle) = (some(&first, 0..250), some(&first, 300..700));
+    assert!(
+        middle > 40_000 && left > 2_000 && left < middle / 2,
+        "{left} {middle}"
+    );
+    // Nothing is sent again while nothing changes.
+    assert!(p.image(area, CELL, [16; 3]).is_empty());
+    p.go(1, false);
+    assert_eq!(p.who(), Pet::Mochi);
+    let mut frames = 0;
+    while p.next_frame().is_some_and(|d| d <= ms(25)) && frames < 200 {
+        p.tick(ms(25));
+        look(&mut p, &mut term);
+        frames += 1;
+    }
+    assert!((8..80).contains(&frames), "{frames}");
+    // It is there for as long as somebody may look, and then it rests.
+    let mut left = 40_000;
+    while let Some(d) = p.next_frame() {
+        p.tick(d);
+        left -= 1;
+        assert!(left > 0);
+    }
+    term.feed(&p.clear());
+    let mut i = Image::new(1000, 480, [16; 3]);
+    term.show(&mut i);
+    assert_eq!(some(&i, 0..1000), 0);
 }

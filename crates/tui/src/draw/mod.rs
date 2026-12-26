@@ -5,6 +5,7 @@ mod band;
 mod home;
 pub mod hunks;
 pub mod page;
+pub(crate) mod pets;
 mod race;
 pub mod talk;
 pub mod tape;
@@ -41,6 +42,7 @@ pub struct Hits {
     pub(crate) zoom: usize,
     pub(crate) dragging: bool,
     pub(crate) popup: Rect,
+    pub(crate) parade: Rect,
     /// The composer on the home screen.
     pub(crate) prompt: Rect,
     /// The rows of the conversation or page: which one is on top, and how many empty ones are above it.
@@ -188,6 +190,7 @@ pub fn draw(app: &mut App, frame: &mut Frame) {
     };
     (app.pictures.home, app.pictures.buddy) = (false, None);
     app.pictures.copies.clear();
+    app.pictures.parade = None;
     let buf = frame.buffer_mut();
     if all.width < 20 || all.height < 6 {
         put(
@@ -207,7 +210,14 @@ pub fn draw(app: &mut App, frame: &mut Frame) {
     } else if app.on_connect() && app.asks.is_empty() && app.confirm.is_none() {
         // A question waits in the conversation, and this comes back after it.
         crate::connect::draw(app, buf, all)
-    } else if app.page.is_some() && !app.on_connect() && !app.on_shelf() {
+    } else if matches!(app.page, Some(Page::Pets)) && app.asks.is_empty() && app.confirm.is_none() {
+        pets::draw(app, buf, all);
+        None
+    } else if app.page.is_some()
+        && !matches!(app.page, Some(Page::Pets))
+        && !app.on_connect()
+        && !app.on_shelf()
+    {
         page_view(app, buf, all);
         None
     } else if app.home.is_some() {
@@ -710,7 +720,7 @@ impl Page {
     /// What decides how it looks, apart from what the app knows.
     fn stage(&self) -> (u8, u32, bool, Option<&str>) {
         match self {
-            Page::Help | Page::Connect(_) | Page::Shelf(_) => (0, 0, false, None),
+            Page::Help | Page::Pets | Page::Connect(_) | Page::Shelf(_) => (0, 0, false, None),
             Page::Diff { step } => (1, *step, false, None),
             Page::Report { title, .. } => (3, 0, false, Some(title)),
             Page::Aside(a) => (4, a.id, a.over, a.error.as_deref().or(waits(a))),

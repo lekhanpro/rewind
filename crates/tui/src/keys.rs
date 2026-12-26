@@ -170,6 +170,9 @@ impl App {
         if plain && matches!(key.code, KeyCode::Char(_)) && !self.drafts() {
             self.wrote = Some(self.now);
         }
+        if matches!(self.page, Some(Page::Pets)) {
+            return self.pets_key(key.code);
+        }
         if self.on_connect() {
             return self.connect_key(key);
         }
@@ -1034,7 +1037,6 @@ impl App {
                 self.look.theme = value.into();
                 self.end_theme(true);
             }
-            Kind::Buddy => self.take_pet(value),
             Kind::Fallback => self.fall_back(value),
             Kind::Helpers => self.set_helper(value),
             Kind::Model => {
@@ -1355,13 +1357,8 @@ impl App {
             "fallback" => self.fall_back(args),
             "helpers" if args.is_empty() => self.choose(Kind::Helpers),
             "helpers" => self.set_helper(args),
-            "buddy" if args.is_empty() => self.choose_pet(),
-            "buddy" => self.take_pet(&args.to_lowercase()),
-            "pet" if self.has_buddy() => {
-                self.pat();
-                self.say(format!("{} likes that", self.pet.name()), Tone::Good);
-            }
-            "pet" => self.say("Nobody is here. /buddy show calls somebody", Tone::Plain),
+            "pets" if args.is_empty() => self.open_pets(),
+            "pets" => self.take_pet(&args.to_lowercase()),
             "status" => {
                 let text = self.about_all();
                 self.report("Status".into(), text);
@@ -1847,6 +1844,23 @@ impl App {
         }
         if self.on_shelf() && self.asks.is_empty() && self.confirm.is_none() {
             self.shelf_mouse(m);
+            return self.take_commands();
+        }
+        if matches!(self.page, Some(Page::Pets)) && self.asks.is_empty() && self.confirm.is_none() {
+            let stage = self.hits.parade;
+            let third = stage.width / 3;
+            match m.kind {
+                MouseEventKind::ScrollDown => self.pets_key(KeyCode::Right),
+                MouseEventKind::ScrollUp => self.pets_key(KeyCode::Left),
+                MouseEventKind::Down(MouseButton::Left) if contains(stage, x, y) => {
+                    self.pets_key(match x - stage.x {
+                        x if x < third => KeyCode::Left,
+                        x if x >= stage.width - third => KeyCode::Right,
+                        _ => KeyCode::Enter,
+                    });
+                }
+                _ => {}
+            }
             return self.take_commands();
         }
         if self.on_connect() && self.asks.is_empty() && self.confirm.is_none() {

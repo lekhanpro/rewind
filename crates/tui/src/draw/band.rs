@@ -169,7 +169,6 @@ fn placeholder(app: &App) -> String {
             Kind::Jobs => return "enter opens it in your browser, ctrl+x stops it".into(),
             Kind::Effort => return "How hard should it think?".into(),
             Kind::Theme => return "Which theme?".into(),
-            Kind::Buddy => return "Who should keep you company?".into(),
             Kind::Race => return "What should the lanes try?".into(),
             Kind::Runner => return format!("Who runs lane {}?", app.lane + 1),
             Kind::Find => return "Find in this conversation".into(),
@@ -532,7 +531,7 @@ pub fn page_keys(app: &App, buf: &mut Buffer, area: Rect, below: usize) {
     }
 }
 
-fn hints(t: &Theme, buf: &mut Buffer, area: Rect, keys: &[(&str, &str)]) -> u16 {
+pub(crate) fn hints(t: &Theme, buf: &mut Buffer, area: Rect, keys: &[(&str, &str)]) -> u16 {
     let mut x = area.x;
     for (k, what) in keys {
         if x as usize + width(k) + width(what) + 1 > area.right() as usize {

@@ -6,7 +6,7 @@ The last column is about Rewind. Unless it says otherwise, each status was seen 
 
 | Wish | Where people ask for it | In Rewind |
 | - | - | - |
-| Bring the terminal companion back | Claude Code (2144) | Yes, seven of them. One stands at the edge of the conversation and shows what the agent is doing. `/buddy` lets you choose, or hides it, and `/pet` pats it. |
+| Bring the terminal companion back | Claude Code (2144) | Yes, seven of them. One stands at the edge of the conversation and shows what the agent is doing. `/pets` shows them all to choose from. |
 | Undo and rewind of chat and files together | Codex (570, 237), OpenCode, Crush | Yes. It also brings back what shell commands changed or deleted, ignored files and permissions. |
 | AGENTS.md and .agents/skills | Claude Code (730) | Yes, and CLAUDE.md and the `.claude` folder too. The instructions of a subfolder come when the agent reads a file there. |
 | Language server feedback after edits | Codex (625), OpenCode (66) | Yes. The model hears of new problems right after the step that caused them. Seen with clangd and with the syntax check for Python. Language servers for nine more languages are known and used if you have them, but were not tried this time. |

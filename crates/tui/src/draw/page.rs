@@ -32,7 +32,7 @@ pub fn rows(app: &App, w: usize) -> Vec<Row> {
             step, plan, error, ..
         }) => review(app, *step, plan.as_ref(), error.as_deref(), w),
         // It draws itself.
-        Some(Page::Connect(_) | Page::Shelf(_)) | None => vec![],
+        Some(Page::Pets | Page::Connect(_) | Page::Shelf(_)) | None => vec![],
     }
 }
 
@@ -520,7 +520,7 @@ const GROUPS: &[(&str, &[&str])] = &[
             "diagnostics",
         ],
     ),
-    ("Looks", &["theme", "buddy", "pet", "vim"]),
+    ("Looks", &["theme", "pets", "vim"]),
 ];
 
 fn help(app: &App, w: usize) -> Vec<Row> {

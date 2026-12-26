@@ -62,11 +62,10 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
     ("find", "[word]", "Find something in this conversation"),
     ("history", "", "Your earlier prompts, to send one again"),
     (
-        "buddy",
-        "[name|hide|show]",
-        "Choose who keeps you company: a cat, a dog, a ghost ...",
+        "pets",
+        "",
+        "See your companions with their tricks, and choose one",
     ),
-    ("pet", "", "Pat your companion"),
     (
         "theme",
         "[name]",
@@ -105,14 +104,13 @@ pub(crate) const ALIASES: &[(&str, &str)] = &[
     ("commands", "help"),
     ("themes", "theme"),
     ("models", "model"),
-    ("companion", "buddy"),
-    ("pets", "buddy"),
+    ("companion", "pets"),
+    ("buddy", "pets"),
+    ("pet", "pets"),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
-    /// Who keeps the user company.
-    Buddy,
     /// Models that go on after a limit.
     Fallback,
     /// The model that works for helpers.
@@ -311,13 +309,6 @@ impl App {
             let first = first.value.clone();
             self.try_theme(&first);
         }
-        if let Some(first) = list
-            .first()
-            .filter(|_| kind == Kind::Buddy && !query.trim().is_empty())
-        {
-            let first = first.value.clone();
-            self.try_pet(&first);
-        }
         if list.is_empty() && matches!(kind, Kind::Command | Kind::File | Kind::Shell) {
             return self.drop_popup();
         }
@@ -381,7 +372,6 @@ impl App {
 
     pub(crate) fn close_popup(&mut self) {
         self.end_theme(false);
-        self.end_pet(false);
         if let Some(p) = self.popup.take()
             && let Some(d) = p.draft
         {
@@ -571,17 +561,6 @@ impl App {
                 });
                 filter(query, all, 200)
             }
-            Kind::Buddy => {
-                let all = rw_buddy::Pet::ALL.into_iter().map(|p| Pick {
-                    value: p.id().into(),
-                    ..pick(p.name(), &format!("the {}", p.animal()))
-                });
-                let nobody = Pick {
-                    value: "none".into(),
-                    ..pick("Nobody", "work alone")
-                };
-                filter(query, all.chain([nobody]), 99)
-            }
             Kind::Theme => {
                 let all = rw_buddy::gallery::entries().into_iter().map(|e| Pick {
                     value: e.id.into(),
@@ -697,9 +676,6 @@ impl App {
             if p.kind == Kind::Theme {
                 let id = p.list[p.at].value.clone();
                 self.try_theme(&id);
-            } else if p.kind == Kind::Buddy {
-                let id = p.list[p.at].value.clone();
-                self.try_pet(&id);
             }
         }
         self.look_at_find();

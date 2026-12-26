@@ -44,6 +44,7 @@ fn main() {
     }
     if want("pets") {
         pets(&out);
+        tricks(&out);
     }
     if want("video") {
         videos(&out);
@@ -61,6 +62,23 @@ fn hue(b: &mut Buddy, term: &mut Terminal, cell: (u16, u16), ground: [u8; 3]) ->
     term.feed(&b.image(Rect::new(0, 0, w, h), cell));
     term.show(&mut i);
     i
+}
+
+/// The trick of each, sixteen moments of it.
+fn tricks(out: &std::path::Path) {
+    let (w, h) = (30 * 4 + 8, 22 * 4 + 8);
+    let mut sheet = Image::new(16 * w, Pet::ALL.len() * h, NIGHT);
+    for (row, who) in Pet::ALL.into_iter().enumerate() {
+        let mut b = Buddy::new(who, false, 1);
+        b.set(Act::Trick);
+        let mut term = Terminal::new((30 * 4, 22));
+        for col in 0..16 {
+            let i = hue(&mut b, &mut term, (30 * 4, 22), NIGHT);
+            sheet.paste(&i, col * w, row * h, 1);
+            b.tick(Duration::from_millis(312));
+        }
+    }
+    sheet.save(out.join("tricks.png"));
 }
 
 /// Everybody in every act, on dark and light, and without graphics.

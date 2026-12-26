@@ -10,6 +10,7 @@ mod hue;
 mod kind;
 pub mod kitty;
 mod panel;
+mod parade;
 mod pet;
 mod press;
 mod print;
@@ -20,6 +21,7 @@ mod touch;
 pub use hue::{Act, Buddy};
 pub use kind::Pet;
 pub use panel::{Bell, Panel};
+pub use parade::Parade;
 pub use rw_themes::{Look, Rgb};
 
 use ratatui::style::Color;

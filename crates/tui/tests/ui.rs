@@ -817,53 +817,48 @@ fn the_demo_says_where_connecting_works() {
 }
 
 #[test]
-fn the_companion_is_chosen_from_a_list() {
+fn the_companions_come_by_one_after_the_other() {
     let mut ui = Ui::with(120, 40, tree(4), options());
-    ui.say("/buddy");
+    ui.say("/pets");
     ui.rest();
-    for name in [
-        "Hue", "Mochi", "Biscuit", "Pip", "Tako", "Axo", "Boo", "Nobody",
-    ] {
-        ui.sees(name);
+    ui.sees("Hue the chameleon");
+    ui.sees("changes colour from tail to head, and is with you now");
+    // All the way around, and back at the beginning.
+    for name in ["Mochi", "Biscuit", "Pip", "Tako", "Axo", "Boo", "Hue"] {
+        ui.key(KeyCode::Right);
+        ui.rest();
+        ui.sees(&format!("{name} the "));
     }
-    // Looking is not choosing.
-    ui.key(KeyCode::Down);
-    ui.key(KeyCode::Esc);
+    ui.key(KeyCode::Left);
     ui.rest();
-    assert!(ui.app.has_buddy());
+    ui.sees("Boo the ghost");
+    // Looking is not choosing.
+    ui.key(KeyCode::Esc);
     ui.say("/status");
     ui.rest();
     ui.sees("Hue the chameleon");
     ui.key(KeyCode::Esc);
-    ui.say("/buddy");
-    ui.key(KeyCode::Down);
+    ui.say("/pets");
+    ui.key(KeyCode::Right);
     ui.key(KeyCode::Enter);
     ui.rest();
     ui.sees("Mochi the cat keeps you company");
-    // By name, or by what it is.
+    ui.say("/pets");
+    ui.key(KeyCode::Char('n'));
+    ui.rest();
+    assert!(!ui.app.has_buddy());
+    ui.sees("/pets calls somebody back");
+    // Those who know the name need not look, and old names of the command still work.
     ui.say("/buddy ghost");
     ui.rest();
     ui.sees("Boo the ghost keeps you company");
-    ui.say("/pet");
-    ui.rest();
-    ui.sees("Boo likes that");
-    ui.say("/buddy hide");
-    assert!(!ui.app.has_buddy());
-    // It is looked at again, but nobody was there before.
-    ui.say("/buddy");
-    assert!(ui.app.has_buddy());
-    ui.key(KeyCode::Esc);
-    ui.rest();
-    assert!(!ui.app.has_buddy());
-    ui.say("/pet");
-    ui.rest();
-    ui.sees("Nobody is here");
-    ui.say("/buddy show");
-    ui.rest();
-    ui.sees("Boo the ghost");
-    ui.say("/buddy dragon");
+    ui.say("/pets dragon");
     ui.rest();
     ui.sees("Nobody here is called dragon");
+    ui.write("/pet");
+    ui.rest();
+    ui.sees("See your companions with their tricks");
+    ui.lacks("Pat your companion");
 }
 
 #[test]

@@ -38,7 +38,7 @@
 # centre fills the window, gallery shows the whole picture in a frame. ctrl+g changes it on the home screen
 #home_layout = "centre"
 #reduced_motion = false
-# Who keeps you company, which /buddy shows and changes: hue, mochi, biscuit, pip, tako, axo, boo, or none
+# Who keeps you company, which /pets shows and changes: hue, mochi, biscuit, pip, tako, axo, boo, or none
 #companion = "hue"
 
 # A bell and a message for the desktop when something is finished or waits for your answer: away for only while another

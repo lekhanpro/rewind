@@ -287,7 +287,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(ok.title, "A b [31m");
-        assert!(ok.snippet.len() <= MAX_SNIPPET && ok.snippet.ends_with("..."));
+        assert!(ok.snippet.len() <= MAX_SNIPPET && ok.snippet.ends_with('…'));
         assert_eq!(
             hit(&json!({"url": "https://x.y/"})).unwrap().title,
             "https://x.y/"

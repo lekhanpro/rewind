@@ -2,7 +2,7 @@
 
 use crate::{
     Depth, Pet, kitty,
-    pet::{GLASS, H, INK, PRINT, Pixels, RED, SLATE, W, colours, pet},
+    pet::{GLASS, H, INK, PRINT, Pixels, RED, SHADES, SLATE, W, colours, pet},
 };
 use ratatui::{
     buffer::Buffer,
@@ -31,10 +31,12 @@ pub enum Act {
     Sleep,
     /// Somebody pats it.
     Love,
+    /// What only this one can do.
+    Trick,
 }
 
 impl Act {
-    pub const ALL: [Act; 17] = [
+    pub const ALL: [Act; 18] = [
         Act::Idle,
         Act::Walk,
         Act::Wave,
@@ -52,6 +54,7 @@ impl Act {
         Act::Coffee,
         Act::Sleep,
         Act::Love,
+        Act::Trick,
     ];
 
     /// Some acts are moments. They end by themselves, and then it idles.
@@ -74,6 +77,7 @@ impl Act {
             Act::Think => 1.9,
             Act::Pass => 0.35,
             Act::Love => 1.0,
+            Act::Trick => 1.9,
             Act::Fail => 1.2,
             Act::Bug => 1.24,
             Act::Run => 1.35,
@@ -198,8 +202,13 @@ impl Buddy {
                 let (n, u) = ((t / EVERY) as u64, t % EVERY - (EVERY - TREAT));
                 match u {
                     u if u < 0.0 => (act, t),
-                    u if (n + self.seed).is_multiple_of(2) => (Act::Coffee, u),
-                    u => (Act::Walk, u),
+                    u => match (n + self.seed) % 3 {
+                        0 => (Act::Coffee, u),
+                        1 => (Act::Walk, u),
+                        // Once through, and then it looks as if nothing had been.
+                        _ if u < crate::kind::TRICK => (Act::Trick, u),
+                        _ => (act, t),
+                    },
                 }
             }
             _ => (act, t),
@@ -412,7 +421,7 @@ fn quarters(
     four: [u8; 4],
     depth: Depth,
     asks: bool,
-    colours: &[[u8; 3]; 18],
+    colours: &[[u8; 3]; SHADES],
 ) {
     if four == [0; 4] {
         return;

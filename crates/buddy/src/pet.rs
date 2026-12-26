@@ -9,7 +9,7 @@ pub const H: usize = 22;
 pub const FLOOR: i32 = H as i32;
 
 /// 0 is empty; the letters are those of the design.
-pub const COLOURS: [[u8; 3]; 18] = [
+pub const COLOURS: [[u8; 3]; SHADES] = [
     [0, 0, 0], // nothing
     [0x5e, 0xcf, 0xa0],
     [0x3f, 0xa6, 0x7d],
@@ -28,10 +28,18 @@ pub const COLOURS: [[u8; 3]; 18] = [
     [0xc9, 0xce, 0xd9], // steam
     [0xff, 0xe2, 0x9a], // light on the helmet
     [0xff, 0x7f, 0x7a], // the mark: a colour only one of them has
+    // Two more coats for the one who can change: violet and sunset, each like the first three.
+    [0xa9, 0x8b, 0xf2],
+    [0x7d, 0x61, 0xc9],
+    [0xcb, 0xb8, 0xff],
+    [0xff, 0x9f, 0x5c],
+    [0xd6, 0x73, 0x36],
+    [0xff, 0xc7, 0x95],
 ];
+pub const SHADES: usize = 24;
 pub const HUE: [[u8; 3]; 3] = [COLOURS[1], COLOURS[2], COLOURS[3]];
 /// The same for a light terminal, where white things would vanish: paper, bubbles and steam get a little darker.
-pub fn colours(who: Pet, light: bool) -> [[u8; 3]; 18] {
+pub fn colours(who: Pet, light: bool) -> [[u8; 3]; SHADES] {
     let mut c = COLOURS;
     [c[1], c[2], c[3], c[MARK as usize]] = who.coat(light);
     if light {
@@ -49,8 +57,8 @@ pub const YELLOW: u8 = 6;
 pub const WHITE: u8 = 7;
 const GREY: u8 = 8;
 pub const SLATE: u8 = 9;
-const SKY: u8 = 10;
-const LILAC: u8 = 11;
+pub const SKY: u8 = 10;
+pub const LILAC: u8 = 11;
 pub const WOOD: u8 = 12;
 pub const PRINT: u8 = 13;
 pub const GLASS: u8 = 14;
@@ -173,21 +181,21 @@ const TAILS: [&[(i32, i32)]; 8] = [
     ],
 ];
 
-fn round(x: f64) -> i32 {
+pub fn round(x: f64) -> i32 {
     (x + 0.5).floor() as i32
 }
 
 /// Which of `n`, `f` times a second.
-fn step(t: f64, f: f64, n: i32) -> i32 {
+pub fn step(t: f64, f: f64, n: i32) -> i32 {
     ((t * f).floor() as i64).rem_euclid(n as i64) as i32
 }
 
-fn seq<T: Copy>(t: f64, f: f64, of: &[T]) -> T {
+pub fn seq<T: Copy>(t: f64, f: f64, of: &[T]) -> T {
     of[step(t, f, of.len() as i32) as usize]
 }
 
 /// 0 to 1 in the time from `a` to `b`, slowing down.
-fn ease(t: f64, a: f64, b: f64) -> f64 {
+pub fn ease(t: f64, a: f64, b: f64) -> f64 {
     let u = ((t - a) / (b - a)).clamp(0.0, 1.0);
     1.0 - (1.0 - u).powi(3)
 }
@@ -400,6 +408,7 @@ pub fn pet(who: Pet, act: Act, t: f64, seed: u64) -> Pixels {
                 0
             };
         }
+        Act::Trick => {}
         Act::Love => {
             // Leans into the hand, and hops once.
             q.eyes = Eyes::Happy;
@@ -459,14 +468,21 @@ pub fn pet(who: Pet, act: Act, t: f64, seed: u64) -> Pixels {
     if t < 0.085
         && !matches!(
             act,
-            Act::Idle | Act::Sleep | Act::Fail | Act::Wave | Act::Pass | Act::Love
+            Act::Idle | Act::Sleep | Act::Fail | Act::Wave | Act::Pass | Act::Love | Act::Trick
         )
     {
         q.squash = q.squash.max(1);
         shut(&mut q, Eyes::Half);
     }
+    if act == Act::Trick {
+        who.moves(t, &mut q);
+        who.before(&mut p, t);
+    }
     body(&mut p, who, &mut q);
     props(&mut p, who, act, t, &q);
+    if act == Act::Trick {
+        who.after(&mut p, t, &q);
+    }
     p
 }
 
@@ -847,6 +863,6 @@ fn props(p: &mut Pixels, who: Pet, act: Act, t: f64, q: &Pose) {
             p.rect(25, y + 3, 3, 1, WHITE);
             p.rect(24, y + 5, 2, 2, BODY);
         }
-        Act::Idle | Act::Walk | Act::Wave | Act::Rewind => {}
+        Act::Idle | Act::Walk | Act::Wave | Act::Rewind | Act::Trick => {}
     }
 }

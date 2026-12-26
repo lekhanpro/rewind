@@ -325,6 +325,304 @@ impl Pet {
     }
 }
 
+/// How long a trick takes. Then it begins again.
+pub const TRICK: f64 = 5.0;
+
+/// The tricks: what each of them does that no other one can.
+impl Pet {
+    /// In a few words, for the user.
+    pub fn trick(self) -> &'static str {
+        match self {
+            Pet::Hue => "changes colour from tail to head",
+            Pet::Mochi => "pounces on a ball of wool",
+            Pet::Biscuit => "catches every ball",
+            Pet::Pip => "slides on the ice",
+            Pet::Tako => "juggles, with arms to spare",
+            Pet::Axo => "swims and blows bubbles",
+            Pet::Boo => "is here, and gone, and there",
+        }
+    }
+
+    pub(crate) fn moves(self, t: f64, q: &mut Pose) {
+        let t = t % TRICK;
+        let bob = |t: f64, f: f64, by: f64| round((t * f).sin() * by);
+        match self {
+            Pet::Hue => {
+                q.tail = step(t, 9.0, 8) as usize;
+                q.eyes = if t > 3.9 { Eyes::Happy } else { Eyes::Open };
+                q.crest = i32::from((0.9..1.0).contains(&(t % 1.25)));
+                q.look = if t < 2.0 { -1 } else { 1 };
+            }
+            Pet::Mochi => match t {
+                // It waits, low, and its back end wiggles.
+                t if t < 1.5 => {
+                    (q.x, q.look, q.squash) = (3, 1, 2);
+                    q.x += if t > 0.7 { seq(t, 12.0, &[0, 1]) } else { 0 };
+                    q.tail = step(t, 10.0, 8) as usize;
+                }
+                t if t < 2.1 => {
+                    let u = (t - 1.5) / 0.6;
+                    q.x = 3 + round(u * 9.0);
+                    q.y -= round((u * std::f64::consts::PI).sin() * 7.0);
+                    (q.legs, q.arms, q.look) = (Legs::Tucked, [3, 3], 1);
+                }
+                t if t < 2.25 => (q.x, q.squash, q.look) = (12, 2, 1),
+                t => {
+                    // Got it. Now it is batted from paw to paw.
+                    q.x = if t < 4.5 {
+                        12
+                    } else {
+                        12 - round(ease(t, 4.5, 5.0) * 9.0)
+                    };
+                    q.eyes = Eyes::Happy;
+                    q.arms = seq(t, 5.0, &[[2, 0], [0, 2]]);
+                    q.tail = step(t, 8.0, 8) as usize;
+                }
+            },
+            Pet::Biscuit => {
+                q.x = 5;
+                q.tail = step(t, 12.0, 8) as usize;
+                match t {
+                    t if t < 1.0 => (q.look, q.up) = (1, 1),
+                    t if t < 1.6 => {
+                        let u = (t - 1.0) / 0.6;
+                        q.y -= round((u * std::f64::consts::PI).sin() * 6.0);
+                        (q.legs, q.look, q.up) = (Legs::Tucked, 1, 0);
+                        q.crest = if u < 0.5 { -1 } else { 1 };
+                    }
+                    t if t < 1.75 => q.squash = 1,
+                    t if t < 4.2 => {
+                        // Proud, and a little dance.
+                        q.eyes = Eyes::Happy;
+                        q.y -= seq(t, 5.0, &[0, 1]);
+                        q.x += seq(t, 2.5, &[0, 1, 0, -1]);
+                    }
+                    _ => q.look = 1,
+                }
+            }
+            Pet::Pip => {
+                // On its belly from one side to the other, and back on foot.
+                match t {
+                    t if t < 0.5 => (q.x, q.look) = (0, 1),
+                    t if t < 0.7 => (q.x, q.squash, q.look) = (0, 1, 1),
+                    t if t < 2.2 => {
+                        q.x = round(ease(t, 0.7, 2.2) * 14.0);
+                        (q.y, q.legs, q.arms) = (13, Legs::Tucked, [4, 4]);
+                        q.eyes = Eyes::Happy;
+                    }
+                    t if t < 2.8 => (q.x, q.eyes, q.arms) = (14, Eyes::Happy, [2, 2]),
+                    t if t < 4.7 => {
+                        let k = step(t, 8.0, 4);
+                        q.x = 14 - round((t - 2.8) / 1.9 * 14.0);
+                        (q.legs, q.look) = (Legs::Step(k), -1);
+                        q.y -= k % 2;
+                    }
+                    _ => q.x = 0,
+                }
+            }
+            Pet::Tako => {
+                q.arms = seq(t, 6.0, &[[2, 1], [3, 3], [1, 2], [3, 3]]);
+                q.look = seq(t, 3.0, &[-1, 0, 1, 0]);
+                q.up = 1;
+                q.tail = step(t, 6.0, 8) as usize;
+                if t > 4.0 {
+                    q.eyes = Eyes::Happy;
+                }
+            }
+            Pet::Axo => {
+                q.y = 7 + bob(t, std::f64::consts::TAU / 2.5, 2.4);
+                q.x = 8 + bob(t, std::f64::consts::TAU / 5.0, 4.0);
+                q.legs = Legs::Tucked;
+                q.arms = seq(t, 4.0, &[[1, 1], [0, 0], [3, 3], [0, 0]]);
+                q.crest = seq(t, 3.0, &[0, 1, 0, -1]);
+                q.tail = step(t, 7.0, 8) as usize;
+                if (2.2..3.6).contains(&t) {
+                    q.eyes = Eyes::Happy;
+                }
+            }
+            Pet::Boo => {
+                q.y -= 1 + bob(t, std::f64::consts::TAU / 1.25, 1.0);
+                q.tail = step(t, 5.0, 8) as usize;
+                q.x = if (1.6..3.9).contains(&t) { 14 } else { 1 };
+                if (2.0..3.4).contains(&t) {
+                    (q.eyes, q.arms) = (Eyes::Happy, [2, 2]);
+                } else if t < 1.0 {
+                    q.look = 1;
+                }
+            }
+        }
+    }
+
+    /// What is behind it during the trick.
+    pub(crate) fn before(self, p: &mut Pixels, t: f64) {
+        if self != Pet::Pip {
+            return;
+        }
+        let t = t % TRICK;
+        for i in 0..11 {
+            // Slow snow, each flake in a lane of its own.
+            let fall = (t / TRICK * f64::from(2 + i % 2) + f64::from(i) * 0.37).fract();
+            let x = (i * 11 + 2) % W as i32 + round((t * 1.3 + f64::from(i)).sin());
+            p.px(
+                x,
+                round(fall * 20.0),
+                if i % 3 == 0 { WHITE } else { GLASS },
+            );
+        }
+        p.rect(0, FLOOR - 1, W as i32, 1, GLASS);
+    }
+
+    /// What is in front of it, and what changes about it.
+    pub(crate) fn after(self, p: &mut Pixels, t: f64, q: &Pose) {
+        let t = t % TRICK;
+        let ball = |p: &mut Pixels, x: i32, y: i32, c: u8| {
+            p.rect(x + 1, y, 2, 4, c);
+            p.rect(x, y + 1, 4, 2, c);
+            p.px(x + 1, y + 1, WHITE);
+        };
+        match self {
+            Pet::Hue => {
+                // Two changes go through it, and the third brings it home.
+                const COATS: [i32; 4] = [0, 17, 20, 0];
+                let turn = t / TRICK * 3.6;
+                let (n, u) = (turn as usize, turn.fract());
+                let front = round(ease(u, 0.0, 0.7) * 34.0) - 2;
+                let coat = |k: usize| COATS[k.min(3)];
+                for y in 0..H {
+                    for x in 0..W {
+                        let c = p.at(x, y);
+                        if !(BODY..=LIGHT).contains(&c) {
+                            continue;
+                        }
+                        // The edge of the wave is not straight.
+                        let edge = front + [0, 1, 0, -1][y % 4];
+                        let by = coat(if (x as i32) < edge { n + 1 } else { n });
+                        p.px(x as i32, y as i32, (i32::from(c) + by) as u8);
+                    }
+                }
+            }
+            Pet::Mochi => {
+                let (x, y) = match t {
+                    t if t < 1.0 => (30 - round(ease(t, 0.0, 1.0) * 9.0), FLOOR - 4),
+                    t if t < 2.1 => (21 + seq(t, 3.0, &[0, 1]), FLOOR - 4),
+                    t if t < 4.5 => {
+                        let u = (t * 2.5).fract();
+                        let left = (t * 2.5) as i32 % 2 == 0;
+                        let way = if left { u } else { 1.0 - u };
+                        let high = (u * std::f64::consts::PI).sin() * 3.0;
+                        (15 + round(way * 7.0), FLOOR - 4 - round(high))
+                    }
+                    t => (18 + round(ease(t, 4.5, 5.0) * 14.0), FLOOR - 4),
+                };
+                ball(p, x, y, LILAC);
+                p.px(x + 2, y + 2, WHITE);
+                // The end of the thread stays behind.
+                for i in 0..5 {
+                    p.px(
+                        x + 4 + i,
+                        FLOOR - 1 - i32::from((i + step(t, 6.0, 2)) % 3 == 0),
+                        LILAC,
+                    );
+                }
+            }
+            Pet::Biscuit => {
+                let mouth = (q.x + 6 + q.look, q.y + 5);
+                let (x, y) = match t {
+                    t if t < 1.3 => {
+                        let u = t / 1.3;
+                        let high = (u * std::f64::consts::PI).sin() * 6.0;
+                        let to = (mouth.0, mouth.1);
+                        (
+                            30 + round(u * f64::from(to.0 - 30)),
+                            6 + round(u * f64::from(to.1 - 6) - high),
+                        )
+                    }
+                    t if t < 4.2 => mouth,
+                    t => {
+                        let u = (t - 4.2) / 0.8;
+                        (
+                            mouth.0 + round(u * 22.0),
+                            mouth.1 - round((u * std::f64::consts::PI).sin() * 7.0),
+                        )
+                    }
+                };
+                ball(p, x, y, YELLOW);
+            }
+            Pet::Pip => {
+                if (0.8..2.1).contains(&t) {
+                    // Snow flies up behind it.
+                    for i in 0..4 {
+                        let k = step(t + f64::from(i) * 0.11, 9.0, 4);
+                        p.px(q.x - 1 - k - i, FLOOR - 2 - (k + i) % 4, WHITE);
+                    }
+                }
+            }
+            Pet::Tako => {
+                for (i, c) in [YELLOW, SKY, LILAC].into_iter().enumerate() {
+                    // One after the other from hand to hand, in a high and a low arc.
+                    let u = (t / 1.25 + i as f64 / 3.0) % 1.0;
+                    let (way, high) = if u < 0.6 {
+                        (u / 0.6, 9.0)
+                    } else {
+                        (1.0 - (u - 0.6) / 0.4, 2.0)
+                    };
+                    let x = q.x - 4 + round(way * 20.0);
+                    let y = q.y + 1 - round((way * std::f64::consts::PI).sin() * high);
+                    for k in 0..9 {
+                        let (bx, by) = (x + k % 3, y + k / 3);
+                        let free = (0..W as i32).contains(&bx)
+                            && (0..FLOOR).contains(&by)
+                            && p.at(bx as usize, by as usize) == 0;
+                        // On the low way back it passes behind the head.
+                        if u < 0.6 || free {
+                            p.px(bx, by, if k == 0 { WHITE } else { c });
+                        }
+                    }
+                }
+            }
+            Pet::Axo => {
+                for i in 0..5 {
+                    let born = f64::from(i) * 1.0;
+                    let age = (t - born).rem_euclid(TRICK);
+                    if age < 2.2 {
+                        let x = q.x + 15 + i % 2 + round((age * 4.0 + f64::from(i)).sin());
+                        let y = q.y + 4 - round(age * 6.5);
+                        if age > 0.6 && i % 2 == 0 {
+                            p.rect(x, y - 1, 2, 1, GLASS);
+                            p.rect(x, y + 2, 2, 1, GLASS);
+                            p.rect(x - 1, y, 1, 2, GLASS);
+                            p.rect(x + 2, y, 1, 2, GLASS);
+                        } else {
+                            p.px(x, y, GLASS);
+                        }
+                    }
+                }
+            }
+            Pet::Boo => {
+                // It thins out, dot by dot, and thickens elsewhere.
+                let there = match t {
+                    t if t < 1.0 => 1.0,
+                    t if t < 1.6 => 1.0 - (t - 1.0) / 0.6,
+                    t if t < 2.1 => (t - 1.6) / 0.5,
+                    t if t < 3.4 => 1.0,
+                    t if t < 3.9 => 1.0 - (t - 3.4) / 0.5,
+                    t if t < 4.4 => (t - 3.9) / 0.5,
+                    _ => 1.0,
+                };
+                const GRAIN: [[u8; 4]; 4] =
+                    [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
+                for y in 0..H {
+                    for x in 0..W {
+                        if f64::from(GRAIN[y % 4][x % 4]) + 0.5 > there * 16.0 {
+                            p.px(x as i32, y as i32, 0);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Square, with two clipped corners, one light row and one dark one.
 fn block(p: &mut Pixels, q: &Pose) {
     let (x, y, h) = (q.x, q.y, q.h);

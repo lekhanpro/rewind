@@ -50,7 +50,7 @@ pub use flows::Workflows;
 pub use guests::Guests;
 pub use programs::{Place, Program, Programs};
 pub use rw_ext::Places;
-pub use session::{Summary, summary};
+pub use session::{Said, Summary, begin_with, summary};
 pub use settings::{Compaction, Limits};
 pub use title::of_session as session_name;
 pub use tools::specs as tool_specs;

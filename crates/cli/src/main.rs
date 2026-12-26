@@ -3,6 +3,7 @@
 mod accounts;
 mod acp;
 mod args;
+mod arrive;
 mod commits;
 mod completions;
 mod config;
@@ -149,6 +150,16 @@ fn dispatch(cli: Cli) -> Result<u8> {
             let project = setup(place::project(common.project.as_deref()))?;
             if let Some(old) = &args.from {
                 let store = Store::of(&project)?;
+                if let Some(agent) = arrive::Agent::named(old) {
+                    let (asked, id) = (common.project.as_deref(), args.import.as_deref());
+                    arrive::arrive(&store, &project, asked, agent, id)?;
+                    return Ok(run::OK);
+                }
+                if args.import.is_some() {
+                    return setup(Err(anyhow!(
+                        "--import goes with --from claude or --from codex"
+                    )));
+                }
                 setup(store.take_from(&config::data_dir()?, old, &project))?;
             }
             if let Some(code) = tidy::tidy(&project, args)? {

@@ -178,6 +178,62 @@ impl Session {
     }
 }
 
+/// Something that was said in a conversation elsewhere.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Said {
+    pub by_user: bool,
+    pub text: String,
+    /// Milliseconds since the epoch, or 0 when nobody knows.
+    pub at: u64,
+}
+
+/// Makes a new session that goes on from a conversation held elsewhere, which has to begin with the user. `note` is for the
+/// model alone and says where that was.
+pub fn begin_with(session_file: &Path, talk: &[Said], note: &str) -> anyhow::Result<()> {
+    ensure!(
+        talk.first().is_some_and(|s| s.by_user),
+        "a conversation begins with the user"
+    );
+    let (mut session, _) = Session::open(session_file)?;
+    ensure!(session.tree.steps.len() == 1, "the session is not new");
+    let mut run = 0;
+    for said in talk {
+        let id = session.tree.steps.len() as StepId;
+        let text = said.text.clone();
+        let (kind, title, mut messages) = if said.by_user {
+            run += 1;
+            let title = crate::title::of_prompt(&text);
+            (StepKind::User, title, vec![Message::User { text }])
+        } else {
+            let title = crate::title::of_reply(&text, &[]);
+            let said = Message::Assistant {
+                text,
+                calls: vec![],
+                opaque: None,
+            };
+            (StepKind::Model, title, vec![said])
+        };
+        if id == 1 && !note.is_empty() {
+            messages.push(Message::User { text: note.into() });
+        }
+        session.push(Step {
+            id,
+            parent: Some(id - 1),
+            run,
+            kind,
+            title,
+            messages,
+            layer: None,
+            changes: vec![],
+            usage: Usage::default(),
+            at: said.at,
+            took_ms: 0,
+        })?;
+    }
+    session.close();
+    Ok(())
+}
+
 /// Whether the step leaves nothing for the model to do.
 pub fn answered(step: &Step) -> bool {
     matches!(

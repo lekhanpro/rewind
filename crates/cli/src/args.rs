@@ -136,16 +136,19 @@ pub enum Cmd {
 }
 
 #[derive(Args, Debug, Clone, Default)]
-#[group(multiple = false)]
 pub struct SessionsArgs {
-    /// This project was in another folder before, which is gone. Take its sessions over.
-    #[arg(long, value_name = "OLD_FOLDER")]
+    /// `claude` or `codex`: list what Claude Code or Codex talked about in this project. Or the folder that this project was
+    /// in before and that is gone, to take its sessions over.
+    #[arg(long, value_name = "AGENT|OLD_FOLDER", conflicts_with_all = ["rename", "delete", "clean"])]
     pub from: Option<PathBuf>,
+    /// Start a new session from this conversation of the other agent. The beginning of its number is enough.
+    #[arg(long, value_name = "ID", requires = "from")]
+    pub import: Option<String>,
     /// Call a session something else. An empty name brings the first one back.
-    #[arg(long, num_args = 2, value_names = ["ID", "NAME"])]
+    #[arg(long, num_args = 2, value_names = ["ID", "NAME"], conflicts_with_all = ["delete", "clean"])]
     pub rename: Option<Vec<String>>,
     /// Delete a session with everything in it. Your folder stays as it is.
-    #[arg(long, value_name = "ID")]
+    #[arg(long, value_name = "ID", conflicts_with = "clean")]
     pub delete: Option<String>,
     /// Show the sessions that nobody used for some days, 30 if you do not say, and delete them after a yes.
     #[arg(long, value_name = "DAYS", num_args = 0..=1, default_missing_value = "30")]

@@ -55,6 +55,8 @@ rewind
 
 `/rename` gives a session a name of your own. Sessions keep every file as it was, so they can grow: the lists say how much room each takes. ctrl+x in `/sessions` or `rewind sessions --delete <id>` deletes one for good, and `rewind sessions --clean` shows those that nobody used for 30 days and deletes them after a yes. A session that is open somewhere stays, and so does one whose apply was cut off, until its files are put back.
 
+`rewind sessions --from claude` and `--from codex` list what Claude Code or Codex talked about in this project, and with `--import <id>` a new session goes on from there. Prompts and answers come along as text, without calls of tools, their results or hidden reasoning. Rewind only reads those transcripts, and only when you name the agent. When you go on, the conversation goes to the company of your model.
+
 ## Why
 
 - **Going back is exact.** Every step is a layer of files, so it does not matter whether an edit tool, a formatter, `sed` or a build script changed them. Ignored files and permissions come back too. [The benchmark](bench/undo/README.md) says what was measured and what was not.

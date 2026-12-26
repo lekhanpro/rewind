@@ -1,7 +1,7 @@
 //! Goes on with another model when the one in use has reached a limit or cannot be reached. Only with those that the user named for this:
 //! the conversation then goes to that company as well.
 
-use crate::config::Settings;
+use crate::{config::Settings, purse};
 use anyhow::Result;
 use rw_core::{CancellationToken, Delta, Provider, Reply, Request};
 use rw_engine::Models;
@@ -111,7 +111,7 @@ pub fn wrap(
                 model,
             })
         }
-        _ => model,
+        name => purse::meter(settings, name.as_deref(), model),
     }
 }
 
@@ -237,6 +237,7 @@ impl Provider for Relay {
         out: mpsc::Sender<Delta>,
         cancel: CancellationToken,
     ) -> Result<Reply> {
+        purse::check(&self.settings, Some(&self.name))?;
         let mut tried: Vec<String> = vec![];
         let mut why = String::new();
         loop {
@@ -270,7 +271,12 @@ impl Provider for Relay {
                 .ask(&name, &model, req.clone(), &out, &cancel, &tried)
                 .await;
             match end {
-                End::Reply(reply) => return reply,
+                End::Reply(reply) => {
+                    if let Ok(reply) = &reply {
+                        purse::pay(&self.settings, Some(&name), &reply.usage);
+                    }
+                    return reply;
+                }
                 End::Leave(reason, time) => {
                     rest(&name, time);
                     why = format!("{name}: {reason}");

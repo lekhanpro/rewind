@@ -4,6 +4,7 @@
 mod actions;
 mod agents;
 mod answers;
+mod aside;
 mod check;
 mod commits;
 mod compact;
@@ -51,7 +52,7 @@ pub use flows::Workflows;
 pub use guests::Guests;
 pub use programs::{Place, Program, Programs};
 pub use rw_ext::Places;
-pub use session::{Summary, summary};
+pub use session::{Said, Summary, begin_with, summary};
 pub use settings::{Compaction, Limits};
 pub use title::of_session as session_name;
 pub use tools::specs as tool_specs;
@@ -71,6 +72,7 @@ pub struct Options {
     /// One step per line. Next to it are `<session_file>.layers`, which keeps layer ids from repeating,
     /// `<session_file>.notes` with summaries, `<session_file>.model` with the model chosen in it,
     /// `<session_file>.salt` with a number that the placeholders of hidden secrets are made with,
+    /// `<session_file>.asides` with what side questions used,
     /// `<session_file>.damaged-<time>` where a part could not be read, and the folder `<session_file>.media` with pictures and PDFs.
     pub session_file: PathBuf,
     /// Model replies allowed in one run.
@@ -201,6 +203,7 @@ pub fn start(
         learned: Mutex::default(),
         fixed: Mutex::default(),
         notes: Notes::open(&opts.session_file, &session.tree),
+        asides: aside::Asides::open(&opts.session_file),
         book: whose::Book::open(&opts.session_file, &session.tree),
         own,
         opts,
@@ -230,6 +233,7 @@ pub fn start(
         model: lock(&engine.model).name(),
         tree: lock(&engine.session).tree.clone(),
     });
+    engine.tell_asides();
     if engine.opts.effort.is_some() {
         engine.emit(lock(&engine.model).event());
     }
@@ -287,6 +291,7 @@ struct Engine {
     /// What the user said yes to: extra tools and hosts. Held while asking, so the lanes of a race ask once.
     approved: tokio::sync::Mutex<HashSet<String>>,
     notes: Notes,
+    asides: aside::Asides,
     /// Who did the work of agents and lanes.
     book: whose::Book,
     media: Arc<media::Store>,
@@ -615,6 +620,8 @@ impl Engine {
                 self.set_model(model, effort);
             }
             Command::Action { at, name, args } => self.act(jobs, at, name, args).await,
+            Command::Aside { id, at, text } => self.aside(jobs, id, at, text),
+            Command::StopAside { id } => self.stop_aside(id),
             Command::PlanApply { .. }
             | Command::Apply { .. }
             | Command::ApplyWith { .. }

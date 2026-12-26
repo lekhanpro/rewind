@@ -6,14 +6,16 @@
 //!                                            /steps.jsonl  the tree
 //!                                            /files/       the layers
 //!                                            /model.json   who worked in it last
+//!                                            /name         what the user calls it
 
 use crate::config::{data_dir, home};
 use anyhow::{Context, Result, bail, ensure};
 use rw_core::{Message, ROOT, Step, StepKind, Tree};
 use std::{
+    collections::HashSet,
     ffi::OsStr,
     fs::{self, DirBuilder, File, TryLockError},
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, Read},
     os::unix::{
         ffi::OsStrExt,
         fs::{DirBuilderExt, MetadataExt},
@@ -24,6 +26,9 @@ use std::{
 
 /// A folder without steps that is younger may be about to be used by another Rewind.
 const FRESH: Duration = Duration::from_secs(60);
+/// How the name of a session begins that is being deleted. Nobody can open it any more.
+const GONE: &str = ".gone-";
+const LONGEST_NAME: usize = 80;
 
 /// The folder to work on, or why it is not a good one.
 pub fn project(asked: Option<&Path>) -> Result<PathBuf> {
@@ -109,7 +114,7 @@ fn identity(project: &Path) -> Option<String> {
 /// What a list of sessions shows.
 #[derive(Debug, Default)]
 pub struct Seen {
-    /// From the first thing the user asked for. Empty when nothing was said.
+    /// As the user called it, or from the first thing they asked for. Empty when nothing was said.
     pub title: String,
     /// Other conversations in it, begun with /new or from the start of the tape.
     pub also: Vec<String>,
@@ -128,6 +133,44 @@ pub fn by_user(text: &str) -> bool {
 fn short(text: &str) -> String {
     let line = text.lines().map(str::trim).find(|l| !l.is_empty());
     line.unwrap_or_default().chars().take(60).collect()
+}
+
+/// What the user calls the session in this folder.
+fn name_of(dir: &Path) -> Option<String> {
+    let mut text = String::new();
+    let file = File::open(dir.join("name")).ok()?;
+    file.take(1024).read_to_string(&mut text).ok()?;
+    Some(plain(&text)).filter(|n| !n.is_empty())
+}
+
+/// One line without control characters, and not too long for a list.
+fn plain(name: &str) -> String {
+    let words: Vec<_> = name.split_whitespace().collect();
+    let line = rw_tui::clean(&words.join(" "));
+    line.chars()
+        .take(LONGEST_NAME)
+        .collect::<String>()
+        .trim()
+        .into()
+}
+
+/// What a folder takes on the disk. Links count as themselves, and a file with several names counts once.
+pub fn size(dir: &Path) -> u64 {
+    let (mut total, mut seen) = (0, HashSet::new());
+    let mut left = vec![dir.to_path_buf()];
+    while let Some(dir) = left.pop() {
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            // Does not follow links.
+            let Ok(meta) = entry.metadata() else { continue };
+            if meta.is_dir() {
+                left.push(entry.path());
+            } else if meta.nlink() > 1 && !seen.insert((meta.dev(), meta.ino())) {
+                continue;
+            }
+            total += meta.blocks() * 512;
+        }
+    }
+    total
 }
 
 fn private_dir(path: &Path) -> Result<()> {
@@ -338,6 +381,62 @@ impl Store {
         })
     }
 
+    /// Gives a session a name of the user's own, or takes it away with an empty one. Says what it is called now.
+    pub fn rename(&self, id: &str, name: &str) -> Result<String> {
+        self.steps(id)?;
+        let dir = self.sessions.join(id);
+        let (file, new) = (dir.join("name"), dir.join("name.new"));
+        let name = plain(name);
+        let done = match name.is_empty() {
+            true => match fs::remove_file(&file) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                other => other,
+            },
+            false => fs::write(&new, &name).and_then(|()| fs::rename(&new, &file)),
+        };
+        done.with_context(|| format!("cannot write {}", file.display()))?;
+        Ok(self.look(id)?.title)
+    }
+
+    /// Why a session has to stay. None when it can be deleted.
+    pub fn stays(&self, id: &str) -> Option<&'static str> {
+        if self.is_open(id) {
+            return Some("it is open in another Rewind");
+        }
+        let backups = fs::read_dir(self.sessions.join(id).join("files/backups"));
+        let applied = backups.is_ok_and(|mut d| d.next().is_some());
+        // The old files of the project are in it.
+        (applied && !self.all_applies_ended(id)).then_some(
+            "an apply in it was cut off halfway. Put the files back first, with: rewind restore",
+        )
+    }
+
+    /// Deletes a session with everything in it, and says how much room that made. Nothing outside its folder is touched,
+    /// whatever links there are in it.
+    pub fn delete(&self, id: &str) -> Result<u64> {
+        self.steps(id)?;
+        let dir = self.sessions.join(id);
+        let is_link = |p: &Path| p.symlink_metadata().is_ok_and(|m| m.is_symlink());
+        ensure!(
+            !is_link(&dir) && !is_link(&dir.join("lock")),
+            "session {id} is a link to somewhere else, so it was left alone"
+        );
+        if let Some(why) = self.stays(id) {
+            bail!("session {id} was not deleted: {why}");
+        }
+        // Held until it is gone, so that nobody begins to use it.
+        let Some(_lock) = lock(&dir)? else {
+            bail!("session {id} was not deleted: it is open in another Rewind");
+        };
+        let room = size(&dir);
+        // All at once for everybody else, also when removing takes a while or is cut off.
+        let gone = self.sessions.join(format!("{GONE}{id}"));
+        fs::rename(&dir, &gone).with_context(|| format!("cannot delete session {id}"))?;
+        rw_layers::remove_folder(&gone)
+            .with_context(|| format!("session {id} is deleted, but something of it is left"))?;
+        Ok(room)
+    }
+
     /// What was said in a session, read only as far as its prompts.
     pub fn look(&self, id: &str) -> Result<Seen> {
         let file = File::open(self.sessions.join(id).join("steps.jsonl"))?;
@@ -380,6 +479,9 @@ impl Store {
         seen.title = rw_engine::session_name(&said)
             .or_else(first)
             .unwrap_or_default();
+        if let Some(name) = name_of(&self.sessions.join(id)) {
+            seen.title = name;
+        }
         for talk in talks {
             if !talk.is_empty() && talk != seen.title && !seen.also.contains(&talk) {
                 seen.also.push(talk);
@@ -399,6 +501,7 @@ impl Store {
         };
         let mut all: Vec<_> = entries
             .flatten()
+            .filter(|e| !e.file_name().as_bytes().starts_with(b"."))
             .filter_map(|e| {
                 let at = e
                     .path()
@@ -457,6 +560,13 @@ impl Store {
                 let at = p.metadata().and_then(|m| m.modified());
                 at.is_ok_and(|t| t.elapsed().is_ok_and(|age| age > FRESH))
             };
+            if id.starts_with(GONE) {
+                // Deleting it was cut off.
+                if old(&dir) {
+                    let _ = rw_layers::remove_folder(&dir);
+                }
+                continue;
+            }
             let nothing = match steps.metadata() {
                 Ok(m) => m.len() < 4096 && self.lines(&id).is_some_and(|n| n < 2) && old(&steps),
                 Err(e) => e.kind() == std::io::ErrorKind::NotFound && old(&dir),
@@ -585,6 +695,88 @@ mod tests {
         store.sweep();
         assert!(!dir.exists());
         assert_eq!(store.ids(), [work]);
+    }
+
+    #[test]
+    fn deleting_stays_in_the_folder_of_the_session() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let tmp = tempfile::tempdir().unwrap();
+        let project = Path::new("/x/app");
+        let store = Store::at(tmp.path(), project);
+        let text = format!("{ROOT}{ROOT}");
+        let id = session(&store, project, &text);
+        let dir = store.sessions.join(&id);
+        let mine = tmp.path().join("mine");
+        fs::create_dir(&mine).unwrap();
+        fs::write(mine.join("letter"), "dear").unwrap();
+        symlink(&mine, dir.join("files")).unwrap();
+        symlink(mine.join("letter"), dir.join("one")).unwrap();
+        fs::create_dir(dir.join("deep")).unwrap();
+        fs::write(dir.join("deep/big"), vec![1; 300_000]).unwrap();
+        // As the kernel leaves them.
+        fs::set_permissions(dir.join("deep"), fs::Permissions::from_mode(0o000)).unwrap();
+
+        let open = store.open(&id).unwrap();
+        let e = format!("{:#}", store.delete(&id).unwrap_err());
+        assert!(e.contains("open in another"), "{e}");
+        drop(open);
+        store.delete(&id).unwrap();
+        assert!(store.ids().is_empty(), "{:?}", store.ids());
+        assert_eq!(fs::read_to_string(mine.join("letter")).unwrap(), "dear");
+
+        // A session that is itself a link, one with a cut off apply, and names that lead elsewhere.
+        fs::write(mine.join("steps.jsonl"), &text).unwrap();
+        symlink(&mine, store.sessions.join("away")).unwrap();
+        let half = session(&store, project, &text);
+        let backup = store.sessions.join(&half).join("files/backups/1");
+        fs::create_dir_all(&backup).unwrap();
+        fs::write(backup.join("manifest.json"), "{\"state\":\"Applying\"}").unwrap();
+        for (id, why) in [
+            ("away", "is a link"),
+            (half.as_str(), "rewind restore"),
+            ("..", "there is no session"),
+            ("../sessions", "there is no session"),
+            ("nope", "there is no session"),
+        ] {
+            let e = format!("{:#}", store.delete(id).unwrap_err());
+            assert!(e.contains(why), "{id}: {e}");
+        }
+        assert!(mine.join("letter").exists() && mine.join("steps.jsonl").exists());
+        fs::write(backup.join("manifest.json"), "{\"state\":\"Applied\"}").unwrap();
+        store.delete(&half).unwrap();
+    }
+
+    #[test]
+    fn a_name_of_ones_own_wins_until_it_is_taken_away() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = Path::new("/x/app");
+        let store = Store::at(tmp.path(), project);
+        let step = |id: u32, kind: &str, text: &str| {
+            let messages = serde_json::json!([{"role": "user", "text": text}]);
+            let parent = id.checked_sub(1);
+            serde_json::json!({
+                "id": id, "parent": parent, "run": 1, "kind": kind, "title": text, "messages": messages, "layer": null,
+                "changes": [], "usage": {"input": 0, "output": 0, "cached": 0}, "at": 0, "took_ms": 0,
+            })
+            .to_string()
+                + "\n"
+        };
+        let text = step(0, "root", "") + &step(1, "user", "fix the parser");
+        let id = session(&store, project, &text);
+        assert_eq!(store.look(&id).unwrap().title, "Fix the parser");
+        let named = store.rename(&id, " The\n new\x1b[2J parser ").unwrap();
+        assert!(
+            named.starts_with("The new") && !named.contains(['\n', '\x1b']),
+            "{named:?}"
+        );
+        assert_eq!(store.look(&id).unwrap().title, named);
+        assert_eq!(store.look(&id).unwrap().also, ["Fix the parser"]);
+        assert_eq!(
+            store.rename(&id, "x".repeat(500).as_str()).unwrap().len(),
+            LONGEST_NAME
+        );
+        assert_eq!(store.rename(&id, " ").unwrap(), "Fix the parser");
+        assert!(store.rename("nope", "x").is_err());
     }
 
     #[test]

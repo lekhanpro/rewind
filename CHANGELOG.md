@@ -7,6 +7,11 @@ Notable changes for people who use Rewind. Versions follow [Semantic Versioning]
 - The agent can search the web, with a key of your own for Tavily or your own SearXNG. `rewind keys add tavily` or `[search]` in the config sets it up; without it nothing changes.
 - Values that look like secrets in files and output are replaced with placeholders before they go to the provider, and put back in the files and commands of the agent. `hide_secrets = false` turns it off. [What it finds and what not](docs/secrets.md).
 - When MCP servers bring so many tools that their descriptions take more than 5 percent of the context, the model gets a list of names and adds the tools it needs. `mcp_percent` under `[tools]` sets the limit.
+- `/rename` gives a session a name of your own, ctrl+x in the list of `/sessions` deletes one, and both lists say how much room each takes. `rewind sessions` has `--rename`, `--delete` and `--clean` for the same.
+- `/helpers` or `helper_model` in your config gives helpers a cheaper model of their own.
+- `/btw` answers a side question about the conversation, also while the agent works, and keeps it out of the conversation.
+- `rewind run --max-cost` ends a run that has cost enough, and `--schema` makes its answer JSON of a given shape.
+- `rewind sessions --from claude` and `--from codex` list the conversations of those agents about a project, and `--import` goes on from one.
 
 ## 0.1.0 (2026-12-26)
 

@@ -1397,10 +1397,9 @@ async fn work(agents: &dyn Agents, mut task: Task, say: Say, cancel: Cancellatio
         }
         say.doing("Asked again, since the answer did not fit the schema");
         task.continues = Some(done.work);
-        task.prompt = format!(
-            "Your last reply could not be used: {problem}. Reply with only the JSON, corrected so that it fits this schema:\n{}",
-            task.schema.as_ref().unwrap_or(&Value::Null)
-        );
+        if let Some(shape) = &shape {
+            task.prompt = shape.again(&problem);
+        }
     }
     unreachable!("the second round returns")
 }

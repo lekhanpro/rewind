@@ -189,8 +189,13 @@ impl App {
                     return self.effects.push(Effect::Clipboard);
                 }
                 KeyCode::Char('z') => return self.effects.push(Effect::Suspend),
-                // In the list of programs it stops one.
-                KeyCode::Char('x') if self.popup.as_ref().is_none_or(|p| p.kind != Kind::Jobs) => {
+                // In the list of programs it stops one, and in that of sessions it deletes one.
+                KeyCode::Char('x')
+                    if self
+                        .popup
+                        .as_ref()
+                        .is_none_or(|p| !matches!(p.kind, Kind::Jobs | Kind::Session)) =>
+                {
                     self.chord = true;
                     return self.say("ctrl+e now opens your editor", Tone::Plain);
                 }
@@ -673,7 +678,33 @@ impl App {
                 Tone::Bad,
             ),
             Confirm::Unapply { .. } => {}
+            Confirm::Delete { id, .. } => {
+                if yes && let Some(at) = self.sessions.iter().position(|s| s.id == id) {
+                    self.going.push((at, self.sessions.remove(at)));
+                    self.effects.push(Effect::DeleteSession(id));
+                }
+                // Where the user was, for the next one.
+                if !self.sessions.is_empty() {
+                    self.choose(Kind::Session);
+                }
+            }
         }
+    }
+
+    /// The marked session is to go, if the user says so once more.
+    fn ask_delete(&mut self) {
+        let marked = self.popup.as_ref().and_then(|p| p.list.get(p.at));
+        let Some((id, title)) = marked.map(|p| (p.value.clone(), p.label.clone())) else {
+            return;
+        };
+        if self.host.is_none() || !self.can_switch {
+            return self.say("Sessions cannot be deleted here", Tone::Plain);
+        }
+        self.close_popup();
+        self.confirm = Some(Confirm::Delete { id, title });
+        self.ask_anew();
+        self.notice = None;
+        self.moving(ms(200));
     }
 
     fn page_key(&mut self, code: KeyCode, ctrl: bool) {
@@ -734,7 +765,7 @@ impl App {
             },
             // The next command, note, shell line or file can be typed at once.
             KeyCode::Char('/' | '#' | '!' | '@')
-                if !ctrl && matches!(self.page, Some(Page::Report { .. })) =>
+                if !ctrl && matches!(self.page, Some(Page::Report { .. } | Page::Aside(_))) =>
             {
                 self.close_page();
                 self.key(KeyEvent::new(code, KeyModifiers::NONE));
@@ -914,6 +945,7 @@ impl App {
             }
             KeyCode::Delete if kind == Some(Kind::Jobs) => self.stop_job(),
             KeyCode::Char('x') if ctrl && kind == Some(Kind::Jobs) => self.stop_job(),
+            KeyCode::Char('x') if ctrl && kind == Some(Kind::Session) => self.ask_delete(),
             KeyCode::Up => self.popup_move(-1),
             KeyCode::Down => self.popup_move(1),
             KeyCode::Char('p') if ctrl => self.popup_move(-1),
@@ -1004,6 +1036,7 @@ impl App {
             }
             Kind::Buddy => self.take_pet(value),
             Kind::Fallback => self.fall_back(value),
+            Kind::Helpers => self.set_helper(value),
             Kind::Model => {
                 self.wants_model = Some(value.into());
                 self.outbox.push(Command::SetModel {
@@ -1315,11 +1348,13 @@ impl App {
             }
             "theme" if args.is_empty() => self.choose_theme(),
             "theme" => self.set_look(args),
-            "fallback" if self.host.is_none() || !self.can_switch => {
+            "fallback" | "helpers" if self.host.is_none() || !self.can_switch => {
                 self.say(DEMO_ONLY, Tone::Plain);
             }
             "fallback" if args.is_empty() => self.choose(Kind::Fallback),
             "fallback" => self.fall_back(args),
+            "helpers" if args.is_empty() => self.choose(Kind::Helpers),
+            "helpers" => self.set_helper(args),
             "buddy" if args.is_empty() => self.choose_pet(),
             "buddy" => self.take_pet(&args.to_lowercase()),
             "pet" if self.has_buddy() => {
@@ -1352,11 +1387,34 @@ impl App {
                 let text = self.about_cost();
                 self.report("Cost".into(), text);
             }
+            "btw" if args.is_empty() => {
+                self.say(
+                    "Ask something, such as /btw what does that flag do",
+                    Tone::Plain,
+                );
+            }
+            "btw" => self.ask_aside(args),
             "jobs" if args.is_empty() => self.show_jobs(),
             "sessions" if self.sessions.is_empty() => {
                 self.say("This is the first session here", Tone::Plain);
             }
-            "sessions" => self.choose(Kind::Session),
+            "sessions" => {
+                if self.host.is_some() {
+                    self.effects.push(Effect::WeighSessions);
+                }
+                self.choose(Kind::Session);
+            }
+            "rename" if args.is_empty() => {
+                self.say("Say the name, such as /rename the new parser", Tone::Plain);
+            }
+            "rename" => match self.host.as_ref().map(|h| h.rename(args)) {
+                Some(Ok(name)) => self.say(
+                    format!("This session is called \"{}\" now", one_line(&name)),
+                    Tone::Good,
+                ),
+                Some(Err(e)) => self.say(one_line(&e), Tone::Bad),
+                None => self.say(DEMO_ONLY, Tone::Plain),
+            },
             "plan" if args.is_empty() => {
                 self.plan = !self.plan;
                 self.say(
@@ -1553,6 +1611,24 @@ impl App {
         }
     }
 
+    /// Chooses who works for helpers from now on.
+    fn set_helper(&mut self, id: &str) {
+        let Some(host) = self.host.clone() else {
+            return;
+        };
+        let name = Some(id).filter(|id| *id != "off");
+        if name.is_some_and(|n| !crate::popup::may_be_model(n)) {
+            return self.say("No model has that name. /helpers lists them", Tone::Bad);
+        }
+        match (host.set_helper(name), name) {
+            (Ok(()), Some(name)) => {
+                self.say(format!("New helpers use {}", one_line(name)), Tone::Good);
+            }
+            (Ok(()), None) => self.say("Helpers use the model of the session", Tone::Good),
+            (Err(e), _) => self.say(one_line(&e), Tone::Bad),
+        }
+    }
+
     fn pat(&mut self) {
         // Patted again when the last time is just over, it still enjoys it.
         self.roused = true;
@@ -1582,6 +1658,13 @@ impl App {
                 match self.host.as_ref().map_or(vec![], |h| h.fallback()) {
                     l if l.is_empty() => "it waits, see /fallback".into(),
                     l => format!("{} goes on", l.join(", then ")),
+                },
+            ),
+            (
+                "Helpers",
+                match self.host.as_ref().and_then(|h| h.helper()) {
+                    None => String::new(),
+                    Some(name) => format!("work with {name}"),
                 },
             ),
             ("Mode", if self.plan { "plan" } else { "build" }.into()),
@@ -1671,6 +1754,7 @@ impl App {
     fn about_cost(&self) -> String {
         let mut used = rw_core::Usage::default();
         self.tree.steps.iter().for_each(|s| used += s.usage);
+        used += self.asides.1;
         let replies = self
             .tree
             .steps
@@ -1685,12 +1769,17 @@ impl App {
             short(used.cached),
             short(used.output),
         );
+        match self.asides.0 {
+            0 => {}
+            1 => out += "\nOne side question is counted in",
+            n => out += &format!("\n{n} side questions are counted in"),
+        }
         if self.spent.0 > 0.0 {
             out += &format!("\nAbout {}", crate::draw::money(self.spent.0));
             if !self.spent.1 {
                 out += ", without the replies whose price is not known";
             }
-        } else if replies > 0 {
+        } else if replies + self.asides.0 > 0 {
             out += "\nThe price of this model is not known";
         }
         out

@@ -493,6 +493,7 @@ fn page_view(app: &mut App, buf: &mut Buffer, all: Rect) {
         // Two reports can have the same name, such as the notes before and after another one.
         match &app.page {
             Some(Page::Report { text, .. }) => Some(text.as_str()),
+            Some(Page::Aside(a)) => Some(a.text.as_str()),
             _ => None,
         },
         app.theme.light,
@@ -712,11 +713,16 @@ impl Page {
             Page::Help | Page::Connect(_) | Page::Shelf(_) => (0, 0, false, None),
             Page::Diff { step } => (1, *step, false, None),
             Page::Report { title, .. } => (3, 0, false, Some(title)),
+            Page::Aside(a) => (4, a.id, a.over, a.error.as_deref().or(waits(a))),
             Page::Review {
                 step, plan, error, ..
             } => (2, *step, plan.is_some(), error.as_deref()),
         }
     }
+}
+
+fn waits(a: &crate::app::Aside) -> Option<&str> {
+    a.wait.as_ref().map(|w| w.1.as_str())
 }
 
 /// How far the home screen has gone out of the way.

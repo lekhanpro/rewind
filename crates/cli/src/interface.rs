@@ -8,12 +8,10 @@ use anyhow::Result;
 use rw_core::{Command, Event, Files, Usage};
 use rw_ext::{Ext, Trust};
 use rw_llm::scripted::Pace;
-use rw_tui::{HomeLook, Host, Leave, Mode, ModelChoice, SessionInfo, Ui, UiOptions};
+use rw_tui::{HomeLook, Host, Later, Leave, Mode, ModelChoice, SessionInfo, Ui, UiOptions};
 use std::{
-    future::Future,
     io::Write,
     path::{Path, PathBuf},
-    pin::Pin,
     sync::Arc,
     time::Duration,
 };
@@ -378,8 +376,6 @@ struct World {
     current: String,
 }
 
-type Later<T> = Pin<Box<dyn Future<Output = T> + Send>>;
-
 impl World {
     fn info(&self, model: Option<&str>) -> Option<rw_llm::ModelInfo> {
         Catalog(self.settings.clone()).info(model)
@@ -408,6 +404,49 @@ impl Host for World {
                     .collect()
             };
             tokio::task::spawn_blocking(read).await.unwrap_or_default()
+        })
+    }
+
+    fn sizes(&self) -> Later<Vec<(String, String)>> {
+        let dir = self.sessions.clone();
+        Box::pin(async move {
+            let weigh = move || {
+                let Some(sessions) = dir else { return vec![] };
+                let list = Store {
+                    sessions: sessions.clone(),
+                }
+                .list();
+                let ids = list.unwrap_or_default().into_iter().take(SESSIONS + 1);
+                let one = |(id, _): (String, _)| {
+                    let size = crate::place::size(&sessions.join(&id));
+                    (id, crate::tidy::bytes(size))
+                };
+                ids.map(one).collect()
+            };
+            tokio::task::spawn_blocking(weigh).await.unwrap_or_default()
+        })
+    }
+
+    fn rename(&self, name: &str) -> Result<String, String> {
+        let sessions = self.sessions.clone().ok_or("There is no session")?;
+        let store = Store { sessions };
+        let named = store.rename(&self.current, name);
+        named.map_err(|e| format!("{e:#}"))
+    }
+
+    fn delete(&self, id: &str) -> Later<Result<String, String>> {
+        let (dir, current, id) = (self.sessions.clone(), self.current.clone(), id.to_string());
+        Box::pin(async move {
+            let sessions = dir.ok_or("There are no sessions")?;
+            if id == current {
+                return Err("The open session cannot be deleted".into());
+            }
+            let gone = tokio::task::spawn_blocking(move || Store { sessions }.delete(&id));
+            match gone.await {
+                Ok(Ok(room)) => Ok(crate::tidy::bytes(room)),
+                Ok(Err(e)) => Err(format!("{e:#}")),
+                Err(e) => Err(e.to_string()),
+            }
         })
     }
 
@@ -455,6 +494,25 @@ impl Host for World {
         }
         config::keep(&[("fallback", &list.join(", "))]).map_err(|e| format!("{e:#}"))?;
         crate::relay::set(list);
+        Ok(())
+    }
+
+    fn helper(&self) -> Option<String> {
+        crate::models::helper()
+    }
+
+    fn set_helper(&self, name: Option<&str>) -> Result<(), String> {
+        if let Some(name) = name {
+            if name.starts_with(crate::teams::PREFIX) {
+                return Err("A guest cannot be the model for all helpers".into());
+            }
+            self.settings
+                .server_for(Some(name))
+                .map_err(|e| format!("{name} cannot be used: {e:#}"))?;
+        }
+        config::keep(&[("helper_model", name.unwrap_or_default())])
+            .map_err(|e| format!("{e:#}"))?;
+        crate::models::set_helper(name);
         Ok(())
     }
 

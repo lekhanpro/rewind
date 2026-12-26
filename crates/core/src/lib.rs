@@ -627,6 +627,28 @@ pub enum Event {
         step: StepId,
         brought: Brought,
     },
+    /// More of the answer to the side question `id`.
+    AsideText {
+        id: u32,
+        text: String,
+    },
+    /// Its model has to wait until then (milliseconds since the epoch).
+    AsideWaiting {
+        id: u32,
+        until: u64,
+        reason: String,
+    },
+    /// Nothing more comes for it. With why, when the answer is not complete.
+    AsideEnded {
+        id: u32,
+        error: Option<String>,
+    },
+    /// What a side question has used, which is in no step. Those of earlier times come right after `Ready`.
+    AsideSpent {
+        /// As in `SetModel`, for its price. None for the one the session started with.
+        model: Option<String>,
+        usage: Usage,
+    },
     /// All programs that keep running, complete each time. Sent when one starts, ends or is opened, and after `ListJobs`.
     Jobs {
         list: Vec<JobInfo>,
@@ -781,6 +803,15 @@ pub enum Command {
     ApplyWith {
         step: StepId,
         take: Take,
+    },
+    /// A question about the conversation up to `at`, answered beside it and kept out of it. The interface chooses `id`.
+    Aside {
+        id: u32,
+        at: StepId,
+        text: String,
+    },
+    StopAside {
+        id: u32,
     },
     /// Answered with `Jobs`.
     ListJobs,

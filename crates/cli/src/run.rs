@@ -18,6 +18,9 @@ use tokio::{
 /// How long to go on printing for a reader that takes nothing, once the user wants to stop.
 const PATIENCE: Duration = Duration::from_secs(1);
 
+/// How often an answer that does not fit its schema is asked for again.
+const CORRECTIONS: u32 = 2;
+
 /// New problems shown for each step.
 const MAX_PROBLEMS: usize = 5;
 
@@ -39,6 +42,8 @@ pub struct Job {
     pub at: StepId,
     /// This instead of the prompt.
     pub start: Option<crate::teams::Start>,
+    /// What the answer has to look like.
+    pub shape: Option<rw_flow::Shape>,
 }
 
 struct Lane {
@@ -46,6 +51,8 @@ struct Lane {
     tip: StepId,
     end: Option<RunState>,
     since: Instant,
+    /// The last it said.
+    said: String,
 }
 
 pub type Out = Box<dyn Write + Send>;
@@ -170,6 +177,8 @@ struct Runner<'a> {
     changed: bool,
     /// It ended early, and can go on from there.
     cut_off: bool,
+    /// The answer in the form that was asked for.
+    answer: Option<serde_json::Value>,
 }
 
 /// Plays the job to its end and returns the exit code. `stop` ends it early.
@@ -197,6 +206,7 @@ pub async fn run(
         did: false,
         changed: false,
         cut_off: false,
+        answer: None,
     };
     let result = tokio::select! {
         // First, so that a stop at the same moment as the last event still counts as a stop.
@@ -228,24 +238,96 @@ impl Runner<'_> {
         cmds: &mpsc::Sender<Command>,
         events: &mut mpsc::Receiver<Event>,
     ) -> Result<u8> {
+        let mut code = self
+            .attempt(cmds, events, self.job.at, self.job.prompt.clone())
+            .await?;
+        if let Some(shape) = &self.job.shape {
+            let mut left = CORRECTIONS;
+            while code == OK {
+                let lane = self.lanes.values().next();
+                let Some((at, said)) = lane.map(|l| (l.tip, l.said.clone())) else {
+                    break;
+                };
+                match shape.answer(&said) {
+                    Ok(answer) => {
+                        self.answer = Some(answer);
+                        break;
+                    }
+                    Err(why) if left == 0 => {
+                        let why = format!("error: the answer still does not fit the schema: {why}");
+                        self.say(why).await?;
+                        return Ok(FAILED);
+                    }
+                    Err(why) => {
+                        left -= 1;
+                        self.say(format!(
+                            "the answer does not fit the schema, so it is asked for again: {why}"
+                        ))
+                        .await?;
+                        self.lanes.clear();
+                        self.winner = None;
+                        code = self.attempt(cmds, events, at, shape.again(&why)).await?;
+                    }
+                }
+            }
+        }
         let send = async |c| cmds.send(c).await.context("the engine stopped");
-        let text = self.job.prompt.clone();
+        let Some(step) = self.result().filter(|_| code == OK) else {
+            return Ok(code);
+        };
+
+        // The plan also tells which files would change, so it is made even when nothing is to be applied.
+        send(Command::PlanApply { step }).await?;
+        loop {
+            match self.next(events).await? {
+                Event::ApplyPlanned { .. } => break,
+                Event::Error { run: None, .. } => {
+                    return Ok(if self.job.apply { NOT_APPLIED } else { OK });
+                }
+                _ => {}
+            }
+        }
+        if !self.job.apply {
+            return Ok(OK);
+        }
+        // The flag is the yes to the commits as well. New branches and tags are only named.
+        let take = self.commits.as_ref().map(|c| c.take(false));
+        send(match take.filter(|t| !t.is_empty()) {
+            Some(take) => Command::ApplyWith { step, take },
+            None => Command::Apply { step },
+        })
+        .await?;
+        loop {
+            match self.next(events).await? {
+                Event::Applied { .. } => return Ok(OK),
+                Event::Error { run: None, .. } => return Ok(NOT_APPLIED),
+                _ => {}
+            }
+        }
+    }
+
+    /// Sends one prompt, or whatever the job starts with, and gives the exit code for how that ended.
+    async fn attempt(
+        &mut self,
+        cmds: &mpsc::Sender<Command>,
+        events: &mut mpsc::Receiver<Event>,
+        at: StepId,
+        text: String,
+    ) -> Result<u8> {
+        let send = async |c| cmds.send(c).await.context("the engine stopped");
         // A single attempt with a check is a race of one.
         let racing = self.job.race.is_some() || self.job.check.is_some();
         send(if let Some(start) = &self.job.start {
             start.command.clone()
         } else if racing {
             Command::Race {
-                at: self.job.at,
+                at,
                 text,
                 lanes: self.job.race.unwrap_or(1),
                 check: self.job.check.clone(),
             }
         } else {
-            Command::Prompt {
-                at: self.job.at,
-                text,
-            }
+            Command::Prompt { at, text }
         })
         .await?;
 
@@ -296,7 +378,9 @@ impl Runner<'_> {
                 }
                 Event::RaceEnded { .. } => break,
                 Event::RunChanged { .. }
-                    if !racing && self.lanes.values().all(|l| l.end.is_some()) =>
+                    if !racing
+                        && !self.lanes.is_empty()
+                        && self.lanes.values().all(|l| l.end.is_some()) =>
                 {
                     break;
                 }
@@ -306,51 +390,21 @@ impl Runner<'_> {
 
         let done = |l: &Lane| matches!(l.end, Some(RunState::Done { .. }));
         let checked = self.job.check.is_some();
-        let code = if self
-            .lanes
-            .values()
-            .any(|l| l.end == Some(RunState::Cancelled))
-        {
-            INTERRUPTED
-        } else if !self.lanes.values().any(done) {
-            FAILED
-        } else if checked && self.winner.is_none() {
-            NO_PASS
-        } else {
-            OK
-        };
-        let Some(step) = self.result().filter(|_| code == OK) else {
-            return Ok(code);
-        };
-
-        // The plan also tells which files would change, so it is made even when nothing is to be applied.
-        send(Command::PlanApply { step }).await?;
-        loop {
-            match self.next(events).await? {
-                Event::ApplyPlanned { .. } => break,
-                Event::Error { run: None, .. } => {
-                    return Ok(if self.job.apply { NOT_APPLIED } else { OK });
-                }
-                _ => {}
-            }
-        }
-        if !self.job.apply {
-            return Ok(OK);
-        }
-        // The flag is the yes to the commits as well. New branches and tags are only named.
-        let take = self.commits.as_ref().map(|c| c.take(false));
-        send(match take.filter(|t| !t.is_empty()) {
-            Some(take) => Command::ApplyWith { step, take },
-            None => Command::Apply { step },
-        })
-        .await?;
-        loop {
-            match self.next(events).await? {
-                Event::Applied { .. } => return Ok(OK),
-                Event::Error { run: None, .. } => return Ok(NOT_APPLIED),
-                _ => {}
-            }
-        }
+        Ok(
+            if self
+                .lanes
+                .values()
+                .any(|l| l.end == Some(RunState::Cancelled))
+            {
+                INTERRUPTED
+            } else if !self.lanes.values().any(done) {
+                FAILED
+            } else if checked && self.winner.is_none() {
+                NO_PASS
+            } else {
+                OK
+            },
+        )
     }
 
     /// The step this job came to, if there is exactly one.
@@ -383,6 +437,7 @@ impl Runner<'_> {
                     tip: *from,
                     end: None,
                     since: Instant::now(),
+                    said: String::new(),
                 };
                 self.lanes.insert(*run, lane);
             }
@@ -391,6 +446,9 @@ impl Runner<'_> {
                 self.changed |= !step.changes.is_empty();
                 if let Some(lane) = self.lanes.get_mut(&step.run) {
                     lane.tip = step.id;
+                    if let Some(Message::Assistant { text, .. }) = step.messages.first() {
+                        lane.said.clone_from(text);
+                    }
                 }
             }
             Event::RunChanged { run, state, .. } => {
@@ -438,6 +496,8 @@ impl Runner<'_> {
                 self.say(format!("model {model}, session {}", self.job.session))
                     .await
             }
+            // It is printed once it fits.
+            Event::Text { .. } if self.job.shape.is_some() => Ok(()),
             // Several answers at once would be unreadable; each is kept in the session.
             Event::Text { run, text } if !several && !self.agents.contains(run) => {
                 let text = clean(text);
@@ -589,8 +649,12 @@ impl Runner<'_> {
                 "applied": self.applied,
                 "commits": self.commits,
                 "brought": self.brought,
+                "cost": crate::purse::spent(),
             });
             return self.print.put(false, format!("{line}\n")).await;
+        }
+        if let Some(answer) = self.answer.take() {
+            self.print.put(false, format!("{answer}\n")).await?;
         }
         if let Some(plan) = self.plan.take() {
             if let Some(lane) = self.lanes.values().find(|l| Some(l.tip) == self.winner)
@@ -642,6 +706,9 @@ impl Runner<'_> {
                     self.say(line).await?;
                 }
             }
+        }
+        if let Some(cost) = crate::purse::said() {
+            self.say(cost).await?;
         }
         if self.cut_off && self.did {
             let session = &self.job.session;
@@ -785,6 +852,7 @@ mod tests {
             apply: s.apply,
             at: 3,
             start: None,
+            shape: None,
         };
         let stop = CancellationToken::new();
         if s.stop {

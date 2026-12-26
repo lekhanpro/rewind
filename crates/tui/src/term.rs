@@ -442,6 +442,8 @@ enum News {
     Connect(crate::connect::Answer),
     Shelf(crate::shelf::Answer),
     Past(Vec<crate::SessionInfo>),
+    Sizes(Vec<(String, String)>),
+    Deleted(String, Result<String, String>),
     Wrote(PathBuf, io::Result<()>),
     Clip(crate::Clip),
     /// The home screen could not be remembered, and why.
@@ -744,6 +746,8 @@ impl Ui {
                         News::Connect(a) => app.connected(a),
                         News::Shelf(a) => app.shelved(a),
                         News::Past(p) => app.set_past(p),
+                        News::Sizes(s) => app.set_sizes(s),
+                        News::Deleted(id, r) => app.deleted(&id, r),
                         News::Wrote(p, r) => app.wrote(&p, r),
                         News::Clip(c) => waiting.extend(app.on_clip(c)),
                         News::Kept(e) => app.not_kept(&e),
@@ -923,6 +927,22 @@ fn carry_out(
                 let (past, tell) = (h.past(), tell.clone());
                 tokio::spawn(async move {
                     let _ = tell.send(News::Past(past.await));
+                });
+            }
+        }
+        Effect::WeighSessions => {
+            if let Some(h) = &opts.host {
+                let (sizes, tell) = (h.sizes(), tell.clone());
+                tokio::spawn(async move {
+                    let _ = tell.send(News::Sizes(sizes.await));
+                });
+            }
+        }
+        Effect::DeleteSession(id) => {
+            if let Some(h) = &opts.host {
+                let (gone, tell) = (h.delete(&id), tell.clone());
+                tokio::spawn(async move {
+                    let _ = tell.send(News::Deleted(id, gone.await));
                 });
             }
         }

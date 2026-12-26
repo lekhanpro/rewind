@@ -214,6 +214,14 @@ impl Shape {
         )
     }
 
+    /// The next prompt after a reply that did not fit, because of `problem`.
+    pub fn again(&self, problem: &str) -> String {
+        format!(
+            "Your last reply could not be used: {problem}. Reply with only the JSON, corrected so that it fits this schema:\n{}",
+            self.schema
+        )
+    }
+
     /// The answer in a reply, or what is wrong, in words for the model.
     pub fn answer(&self, reply: &str) -> Result<Value, String> {
         let mut first = None;

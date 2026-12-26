@@ -49,7 +49,13 @@ rewind
 
 `/` lists all commands, `@` finds files, `!` runs a command of yours as a step. `/buddy` lets you choose who keeps you company: a chameleon, a cat, a dog, a penguin, an octopus, an axolotl or a ghost.
 
+`/btw <question>` asks something on the side, also while the agent works. The answer comes from the conversation so far, without any tools, on a page of its own. It does not become part of the conversation, but its tokens count in `/cost`.
+
 `rewind -c` goes on where you stopped, with the same model, and `rewind sessions` lists what there is. Sessions stay with their project when you move or rename its folder.
+
+`/rename` gives a session a name of your own. Sessions keep every file as it was, so they can grow: the lists say how much room each takes. ctrl+x in `/sessions` or `rewind sessions --delete <id>` deletes one for good, and `rewind sessions --clean` shows those that nobody used for 30 days and deletes them after a yes. A session that is open somewhere stays, and so does one whose apply was cut off, until its files are put back.
+
+`rewind sessions --from claude` and `--from codex` list what Claude Code or Codex talked about in this project, and with `--import <id>` a new session goes on from there. Prompts and answers come along as text, without calls of tools, their results or hidden reasoning. Rewind only reads those transcripts, and only when you name the agent. When you go on, the conversation goes to the company of your model.
 
 ## Why
 
@@ -106,6 +112,8 @@ Another model goes on with the same conversation. A Claude or Google account can
 
 Free offers have tight limits. `/fallback` names the models that go on when one is reached, so the work does not stop; the conversation then goes to their company as well. It is off until you choose somebody.
 
+`/helpers` chooses a cheaper model for the helpers that the model sends to look around or to do a part of the work, and `/helpers off` gives them the same one as yours again. A helper of your own whose file names a model keeps that. The setting is `helper_model` in your config, and `/fallback` works for it as for any other model.
+
 `rewind setup` asks for all of this. By hand: name a model as `provider/model`, with `--model` or in the config, and give its key by variable or with `rewind keys add <provider>`.
 
 | Provider | Name | Key |
@@ -142,6 +150,14 @@ Brave, Exa, Serper and Firecrawl are left out: Rewind keeps results in the sessi
 More: `rewind --help`, `rewind man`, [extending it](docs/extending.md), [MCP servers](docs/mcp-integration.md), [use in editors](docs/editors.md).
 
 `rewind run` is for scripts and CI. `rewind run --session <id>` or `-c` goes on in an earlier session. `--json` prints every event as a line, and the exit code says whether it failed (1), was set up wrong (2), did not pass the check (3) or could not be applied (4).
+
+`--max-cost 0.50` ends the run once its replies have cost that many dollars, helpers and summaries included. The reply that reaches the limit is still used, and what was done is kept in the session. It needs the prices of all models that may be asked, so it refuses to start with one whose price is not known, such as a local model, a guest or a plan.
+
+`--schema answer.json` asks for an answer in the shape of that [JSON Schema](https://json-schema.org), checks it, and has it corrected up to twice. Standard output then holds only the JSON:
+
+```sh
+rewind run "which tests are slow?" --schema slow.json | jq .tests
+```
 
 ## Security
 

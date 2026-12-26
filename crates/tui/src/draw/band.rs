@@ -160,7 +160,11 @@ fn placeholder(app: &App) -> String {
             Kind::Fallback => {
                 return "Who goes on after a limit? The conversation then goes there".into();
             }
-            Kind::Session => return "Which session?".into(),
+            Kind::Helpers if app.models.is_none() && app.host.is_some() => {
+                return "Which model works for helpers? Asking what there is".into();
+            }
+            Kind::Helpers => return "Which model works for helpers?".into(),
+            Kind::Session => return "Which session? ctrl+x deletes one".into(),
             Kind::Jobs if app.jobs.is_none() => return "Asking what runs".into(),
             Kind::Jobs => return "enter opens it in your browser, ctrl+x stops it".into(),
             Kind::Effort => return "How hard should it think?".into(),
@@ -436,6 +440,13 @@ fn confirm(app: &App, c: &Confirm, w: usize) -> Vec<Row> {
             "Yes, put the old files back",
             "No, I will look at it myself",
         ),
+        Confirm::Delete { title, .. } => (
+            format!("Delete the session \"{title}\" for good?"),
+            "What was applied stays in your folder. Its conversation and all other files are lost."
+                .into(),
+            "Yes, delete it",
+            "No, keep it",
+        ),
     };
     let mut out = wrap(&styled(&what, t.strong()), w, "", "", t.strong());
     out.extend(wrap(&styled(&detail, t.dim()), w, "", "", t.dim()));
@@ -497,6 +508,7 @@ pub fn page_keys(app: &App, buf: &mut Buffer, area: Rect, below: usize) {
         Some(Page::Review { .. }) if !app.rulings().is_empty() => {
             keys.extend([("↑ ↓", "choose"), ("enter", "answer"), ("esc", "no")]);
         }
+        Some(Page::Aside(ref a)) if !a.over => keys.push(("esc", "stop and go back")),
         _ => keys.push(("esc", "back")),
     }
     hints(&app.theme, buf, area, &keys);

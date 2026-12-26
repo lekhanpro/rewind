@@ -26,6 +26,11 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
         "[model|off]",
         "Who goes on when the model has reached a limit",
     ),
+    (
+        "helpers",
+        "[model|off]",
+        "A cheaper model for helpers, or the same as yours",
+    ),
     ("plan", "[what]", "Plan first, without changing anything"),
     ("unapply", "", "Reverse the last apply"),
     ("connect", "", "Accounts, keys and models on this machine"),
@@ -38,10 +43,20 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
     ),
     ("bisect", "<command>", "Find the step that broke it"),
     ("compact", "", "Make room by summarising what came before"),
-    ("sessions", "", "Earlier sessions of this project"),
+    (
+        "sessions",
+        "",
+        "Earlier sessions of this project, to open or delete",
+    ),
+    ("rename", "<name>", "Give this session a name of your own"),
     ("new", "", "Start over; what you have stays on the tape"),
     ("export", "[file]", "Write this conversation to a file"),
     ("copy", "", "Copy the last answer"),
+    (
+        "btw",
+        "<question>",
+        "Ask something on the side, also while it works",
+    ),
     ("cost", "", "Tokens and money so far"),
     ("status", "", "Model, project and what is switched on"),
     ("find", "[word]", "Find something in this conversation"),
@@ -100,6 +115,8 @@ pub enum Kind {
     Buddy,
     /// Models that go on after a limit.
     Fallback,
+    /// The model that works for helpers.
+    Helpers,
     Command,
     File,
     /// Shell commands the user ran before. Nothing in it is marked until an arrow key says so.
@@ -334,7 +351,7 @@ impl App {
 
     /// Open a list to choose from. The composer becomes its filter until it closes.
     pub(crate) fn choose(&mut self, kind: Kind) {
-        if matches!(kind, Kind::Model | Kind::Fallback)
+        if matches!(kind, Kind::Model | Kind::Fallback | Kind::Helpers)
             && self.models.is_none()
             && self.host.is_some()
         {
@@ -542,12 +559,15 @@ impl App {
             }
             Kind::Jobs => filter(query, self.job_picks().into_iter(), 50),
             Kind::Session => {
-                let all = self.sessions.iter().map(|s| Pick {
-                    value: s.id.clone(),
-                    ..pick(
-                        &one_line(&s.title),
-                        &format!("{}, {} steps", s.when, s.steps),
-                    )
+                let all = self.sessions.iter().map(|s| {
+                    let mut about = format!("{}, {} steps", s.when, s.steps);
+                    if let Some(size) = self.sizes.get(&s.id) {
+                        about += &format!(", {size}");
+                    }
+                    Pick {
+                        value: s.id.clone(),
+                        ..pick(&one_line(&s.title), &about)
+                    }
                 });
                 filter(query, all, 200)
             }
@@ -598,6 +618,29 @@ impl App {
                     });
                 }
                 filter(query, all.into_iter(), 300)
+            }
+            Kind::Helpers => {
+                let now = self.host.as_ref().and_then(|h| h.helper());
+                let same = Pick {
+                    value: "off".into(),
+                    ..pick(
+                        "the same as yours",
+                        match now {
+                            None => "as it is now",
+                            Some(_) => "helpers use the model of the session",
+                        },
+                    )
+                };
+                let models = self.models.iter().flatten();
+                let models = models.filter(|m| Some(&m.id) != now.as_ref());
+                let models = models.map(|m| pick(&m.id, &m.about));
+                let first = now.iter().map(|id| pick(id, "works for helpers now"));
+                let all: Vec<Pick> = first.chain([same]).chain(models).collect();
+                let mut found = filter(query, all.into_iter(), 300);
+                if found.is_empty() && query.contains('/') && may_be_model(query) {
+                    found.push(pick(query, "use this name"));
+                }
+                found
             }
             Kind::Model => {
                 let list = self.models.iter().flatten();

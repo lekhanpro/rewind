@@ -8,7 +8,7 @@ use crate::{
     draw::{Hits, talk::Talk},
     editor::{Editor, Vim},
     lanes::{Lanes, place},
-    popup::Popup,
+    popup::{Kind, Popup},
     row::Row,
     theme::{Mode, Theme},
 };
@@ -157,6 +157,8 @@ pub enum Page {
         title: String,
         text: String,
     },
+    /// A side question and its answer. Closing it leaves nothing behind.
+    Aside(Aside),
     Review {
         step: StepId,
         plan: Option<ApplyPlan>,
@@ -167,6 +169,18 @@ pub enum Page {
         /// The files are being chosen, and this one is marked.
         picking: Option<usize>,
     },
+}
+
+#[derive(Default)]
+pub struct Aside {
+    pub id: u32,
+    pub question: String,
+    pub text: String,
+    cleaner: Cleaner,
+    /// Until when its model has to wait, and why.
+    pub wait: Option<(u64, String)>,
+    pub over: bool,
+    pub error: Option<String>,
 }
 
 /// What can be answered to a review.
@@ -191,6 +205,11 @@ pub enum Confirm {
     Restore {
         id: String,
         files: u32,
+    },
+    /// An earlier session.
+    Delete {
+        id: String,
+        title: String,
     },
 }
 
@@ -276,6 +295,10 @@ pub enum Effect {
     ListModels,
     /// And for earlier sessions.
     ListSessions,
+    /// And for what they take on the disk.
+    WeighSessions,
+    /// The user has agreed to it.
+    DeleteSession(String),
     /// Something about models and accounts.
     Connect(crate::connect::Ask),
     /// Ask the host about plugins and MCP servers.
@@ -340,6 +363,10 @@ pub struct App {
     pub popup: Option<Popup>,
     pub actions: Vec<Action>,
     pub sessions: Vec<SessionInfo>,
+    /// What they take on the disk, by their ids.
+    pub(crate) sizes: HashMap<String, String>,
+    /// Those being deleted, with their places in the list, in case that does not work.
+    pub(crate) going: Vec<(usize, SessionInfo)>,
     pub can_switch: bool,
     /// None until the user first asks for them.
     pub models: Option<Vec<ModelChoice>>,
@@ -351,6 +378,9 @@ pub struct App {
     pub context: Option<(u64, u64)>,
     /// Dollars so far, and whether every reply had a known price.
     pub spent: (f64, bool),
+    /// How many side questions there were, and their tokens. The dollars are in `spent`.
+    pub(crate) asides: (usize, Usage),
+    last_aside: u32,
     pub focused: bool,
     notify: crate::Notify,
     pub effects: Vec<Effect>,
@@ -508,6 +538,8 @@ impl App {
             popup: None,
             actions: vec![],
             sessions: vec![],
+            sizes: HashMap::new(),
+            going: vec![],
             can_switch: opts.can_switch,
             models: None,
             guests: None,
@@ -515,6 +547,8 @@ impl App {
             example: opts.example.as_deref().map(one_line),
             context: None,
             spent: (0.0, true),
+            asides: (0, Usage::default()),
+            last_aside: 0,
             focused: true,
             notify: opts.notify,
             effects: vec![],
@@ -1668,6 +1702,28 @@ impl App {
                     self.changed();
                 }
             }
+            Event::AsideText { id, text } => {
+                if let Some(a) = self.aside(id) {
+                    a.wait = None;
+                    a.cleaner.push(&text, &mut a.text);
+                }
+            }
+            Event::AsideWaiting { id, until, reason } => {
+                if let Some(a) = self.aside(id) {
+                    a.wait = Some((until, one_line(&reason)));
+                }
+            }
+            Event::AsideEnded { id, error } => {
+                if let Some(a) = self.aside(id) {
+                    (a.over, a.wait) = (true, None);
+                    a.error = error.map(|e| clean(&e));
+                }
+            }
+            Event::AsideSpent { model, usage } => {
+                self.asides.0 += 1;
+                self.asides.1 += usage;
+                self.add_price(model, &usage);
+            }
             Event::Jobs { list } => self.jobs_came(list),
             Event::Guests { list } => {
                 self.guests = Some(list);
@@ -1744,8 +1800,12 @@ impl App {
         if *usage == Usage::default() {
             return;
         }
-        let by = self.runs.get(&run).and_then(|r| r.by.as_deref());
-        let model = by.or(self.asked_model.as_deref());
+        let by = self.runs.get(&run).and_then(|r| r.by.clone());
+        self.add_price(by.or(self.asked_model.clone()), usage);
+    }
+
+    fn add_price(&mut self, model: Option<String>, usage: &Usage) {
+        let model = model.as_deref();
         match self.host.as_ref().and_then(|h| h.cost(model, usage)) {
             Some(c) => self.spent.0 += c,
             None => self.spent.1 = false,
@@ -1757,6 +1817,37 @@ impl App {
         self.editor.remember_older(&asked);
         self.sessions = list;
         self.dirty = true;
+    }
+
+    pub fn set_sizes(&mut self, sizes: Vec<(String, String)>) {
+        let clean = |(id, size): (String, String)| (id, one_line(&size));
+        self.sizes = sizes.into_iter().map(clean).collect();
+        if let Some(p) = self.popup.as_ref().filter(|p| p.kind == Kind::Session) {
+            let (at, top, moved) = (p.at, p.top, p.moved);
+            self.refresh_popup();
+            if let Some(p) = &mut self.popup {
+                (p.at, p.top, p.moved) = (at, top, moved);
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// A session the user wanted gone, with the room that made or why it is still there.
+    pub fn deleted(&mut self, id: &str, result: Result<String, String>) {
+        let at = self.going.iter().position(|g| g.1.id == id);
+        let old = at.map(|at| self.going.remove(at));
+        match result {
+            Ok(room) => self.say(
+                format!("Deleted. {} are free again", one_line(&room)),
+                Tone::Good,
+            ),
+            Err(e) => {
+                self.say(one_line(&e), Tone::Bad);
+                if let Some((at, old)) = old {
+                    self.sessions.insert(at.min(self.sessions.len()), old);
+                }
+            }
+        }
     }
 
     pub fn set_models(&mut self, found: Result<Vec<ModelChoice>, String>) {
@@ -1776,7 +1867,7 @@ impl App {
         if self
             .popup
             .as_ref()
-            .is_some_and(|p| p.kind == crate::popup::Kind::Model)
+            .is_some_and(|p| matches!(p.kind, Kind::Model | Kind::Fallback | Kind::Helpers))
         {
             self.refresh_popup();
         }
@@ -2571,7 +2662,42 @@ impl App {
             .collect()
     }
 
+    /// The side question that is open, if it is this one.
+    fn aside(&mut self, id: u32) -> Option<&mut Aside> {
+        match &mut self.page {
+            Some(Page::Aside(a)) if a.id == id => Some(a),
+            _ => None,
+        }
+    }
+
+    /// `/btw`: asks something on the side, and shows the answer in a page of its own.
+    pub(crate) fn ask_aside(&mut self, question: &str) {
+        self.last_aside += 1;
+        let id = self.last_aside;
+        self.open_page(Page::Aside(Aside {
+            id,
+            question: visible_name(question),
+            ..Aside::default()
+        }));
+        self.outbox.push(Command::Aside {
+            id,
+            at: self.anchor(),
+            text: question.into(),
+        });
+    }
+
+    /// Nobody would see the rest of the answer.
+    fn leave_aside(&mut self) {
+        if let Some(Page::Aside(a)) = &self.page
+            && !a.over
+        {
+            let id = a.id;
+            self.outbox.push(Command::StopAside { id });
+        }
+    }
+
     pub(crate) fn open_page(&mut self, page: Page) {
+        self.leave_aside();
         self.ask_anew();
         self.page = Some(page);
         self.popup = None;
@@ -2582,6 +2708,7 @@ impl App {
     }
 
     pub(crate) fn close_page(&mut self) {
+        self.leave_aside();
         self.page = None;
         self.page_scroll = 0;
         self.selection = None;

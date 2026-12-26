@@ -3,7 +3,7 @@
 
 use super::hunks;
 use crate::{
-    app::{App, Page},
+    app::{App, Aside, Page},
     clean::{fit, visible_name},
     popup::COMMANDS,
     risk::risks,
@@ -21,6 +21,7 @@ pub fn rows(app: &App, w: usize) -> Vec<Row> {
         Some(Page::Help) => help(app, w),
         Some(Page::Diff { step }) => diff(app, *step, w),
         Some(Page::Report { title, text }) => report(title, text, w, &app.theme),
+        Some(Page::Aside(a)) => aside(a, w, &app.theme),
         Some(Page::Review {
             plan: Some(p),
             out,
@@ -84,6 +85,38 @@ fn report(head: &str, text: &str, w: usize, t: &Theme) -> Vec<Row> {
                 .into_iter()
                 .map(|r| r.indent(by as u16)),
         );
+    }
+    out
+}
+
+/// A side question, its answer as far as it has come, and that it stays apart.
+fn aside(a: &Aside, w: usize, t: &Theme) -> Vec<Row> {
+    let w = w.min(100);
+    let mut out = sentence(&a.question, t.strong(), w);
+    out.push(Row::default());
+    out.extend(crate::md::render(&a.text, w, t));
+    let gap = |out: &mut Vec<Row>| {
+        if !a.text.trim().is_empty() {
+            out.push(Row::default());
+        }
+    };
+    match (&a.error, &a.wait) {
+        (Some(e), _) => {
+            gap(&mut out);
+            out.extend(sentence(e, Style::new().fg(t.gone), w));
+        }
+        (_, Some((_, why))) => out.extend(sentence(
+            &format!("Waiting for the server: {why}"),
+            t.dim(),
+            w,
+        )),
+        _ if a.over => {
+            gap(&mut out);
+            let apart = "This stays out of the conversation, and the agent does not know of it.";
+            out.extend(sentence(apart, t.faint(), w));
+        }
+        _ if a.text.is_empty() => out.push(Row::text("Thinking about it", t.dim())),
+        _ => {}
     }
     out
 }

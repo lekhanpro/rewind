@@ -3,6 +3,7 @@
 mod accounts;
 mod acp;
 mod args;
+mod arrive;
 mod commits;
 mod completions;
 mod config;
@@ -19,6 +20,7 @@ mod models;
 mod place;
 mod plugin;
 mod programs;
+mod purse;
 mod relay;
 mod rooms;
 mod run;
@@ -27,6 +29,7 @@ mod servers;
 mod setup;
 mod shelf;
 mod teams;
+mod tidy;
 mod update;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -146,11 +149,24 @@ fn dispatch(cli: Cli) -> Result<u8> {
             let (job, work) = setup(prepare_run(&common, args))?;
             headless(job, work)
         }
-        Some(Cmd::Sessions { ref from }) => {
+        Some(Cmd::Sessions(ref args)) => {
             let project = setup(place::project(common.project.as_deref()))?;
-            if let Some(old) = from {
+            if let Some(old) = &args.from {
                 let store = Store::of(&project)?;
+                if let Some(agent) = arrive::Agent::named(old) {
+                    let (asked, id) = (common.project.as_deref(), args.import.as_deref());
+                    arrive::arrive(&store, &project, asked, agent, id)?;
+                    return Ok(run::OK);
+                }
+                if args.import.is_some() {
+                    return setup(Err(anyhow!(
+                        "--import goes with --from claude or --from codex"
+                    )));
+                }
                 setup(store.take_from(&config::data_dir()?, old, &project))?;
+            }
+            if let Some(code) = tidy::tidy(&project, args)? {
+                return Ok(code);
             }
             sessions(&project)?;
             Ok(run::OK)
@@ -320,6 +336,7 @@ impl Job {
         relay::set(relay::parse(
             settings.user.fallback.as_deref().unwrap_or_default(),
         ));
+        models::set_helper(settings.user.helper_model.as_deref());
         let real = || {
             let model = settings.server_for(None)?.provider(None, effort)?;
             anyhow::Ok(relay::wrap(&settings, None, model))
@@ -612,6 +629,10 @@ fn prepare_run(common: &Common, args: &RunArgs) -> Result<(Job, run::Job)> {
     if args.apply && args.race.is_some_and(|n| n > 1) && check.is_none() {
         bail!("--apply after a race needs --check \"command\", to know which attempt to apply");
     }
+    let shape = args.schema.as_deref().map(shape).transpose()?;
+    if let Some(shape) = &shape {
+        prompt.push_str(&shape.ask());
+    }
     whole(&project)?;
     let places = mcp::places(&project)?;
     let own = Some(places.clone());
@@ -622,6 +643,16 @@ fn prepare_run(common: &Common, args: &RunArgs) -> Result<(Job, run::Job)> {
         None if args.resume => Some(newest(&store)?),
         None => None,
     };
+    if let Some(dollars) = args.max_cost {
+        let mut settings = Settings::load(&project, common)?;
+        // The model that the session goes on with is the one that counts.
+        let last = id.as_ref().filter(|_| common.model.is_none());
+        let last = last.and_then(|id| last::Last::read(&store.sessions.join(id)));
+        if let Some(last) = last {
+            let _ = last.go_on(&mut settings);
+        }
+        runtime()?.block_on(purse::limit(&settings, dollars))?;
+    }
     let at = match &id {
         Some(id) => {
             let tree = rw_engine::load_tree(&store.steps(id)?);
@@ -653,8 +684,18 @@ fn prepare_run(common: &Common, args: &RunArgs) -> Result<(Job, run::Job)> {
         apply: args.apply,
         at,
         start: None,
+        shape,
     };
     Ok((job, work))
+}
+
+/// The schema for `--schema`, or what is wrong with it.
+fn shape(file: &Path) -> Result<rw_flow::Shape> {
+    let shown = file.display();
+    let text = fs::read(file).with_context(|| format!("cannot read the schema {shown}"))?;
+    let schema: serde_json::Value =
+        serde_json::from_slice(&text).with_context(|| format!("{shown} is not JSON"))?;
+    rw_flow::Shape::new(&schema).with_context(|| format!("{shown} cannot be used"))
 }
 
 fn runtime() -> Result<tokio::runtime::Runtime> {
@@ -753,9 +794,13 @@ fn sessions(project: &Path) -> Result<()> {
             if store.is_open(&id) { "  (open)" } else { "" },
         );
         let word = if steps == 1 { "step " } else { "steps" };
-        writeln!(out, "{id:<17}  {age:>9}  {steps:>4} {word}  {title}{open}")?;
+        let size = tidy::bytes(place::size(&store.sessions.join(&id)));
+        writeln!(
+            out,
+            "{id:<17}  {age:>9}  {size:>7}  {steps:>4} {word}  {title}{open}"
+        )?;
         for other in also {
-            writeln!(out, "{:<42}  also: {}", "", line(&other))?;
+            writeln!(out, "{:<51}  also: {}", "", line(&other))?;
         }
     }
     writeln!(out, "\nOpen one with: rewind --session <id>")?;

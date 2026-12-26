@@ -53,6 +53,10 @@
 # asked. The conversation then goes to that company as well. /fallback changes it
 #fallback = "zai/glm-4.7-flash, groq/qwen/qwen3.8-27b"
 
+# A cheaper model for helpers, which the model asks to look around or to do a part of the work. An agent whose file names a
+# model keeps that one. Without this, helpers use the model of the session. /helpers changes it
+#helper_model = "anthropic/claude-haiku-5-5"
+
 # Above roughly this many tokens, old command output is shortened before it is sent again.
 #context_tokens = 150000
 

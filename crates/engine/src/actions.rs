@@ -8,8 +8,13 @@ use std::sync::Arc;
 use tokio::task::JoinSet;
 
 /// Name, arguments and explanation of what is built in.
-const BUILT_IN: [(&str, &str, &str); 16] = [
+const BUILT_IN: [(&str, &str, &str); 17] = [
     ("plan", "<what>", "Get a plan first, without any changes"),
+    (
+        "goal",
+        "[text|check: <command>|off]",
+        "Work until this is reached, or until the command succeeds",
+    ),
     (
         "init",
         "[hints]",
@@ -94,7 +99,8 @@ impl Engine {
         let args = args.trim();
         let name = name.trim().trim_start_matches('/');
         match name {
-            "plan" | "init" => {
+            "goal" if self.about_goal(args) => {}
+            "plan" | "init" | "goal" => {
                 let text = format!("/{name} {args}").trim().to_string();
                 self.begin(jobs, at, text.into(), None, VecDeque::new())
                     .await;

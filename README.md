@@ -61,6 +61,7 @@ rewind
   rewind run "make the parser accept trailing commas" --race 3 --check "make test" --apply
   ```
 
+- **Goals.** `/goal check: make test` sends the agent back to work until that command succeeds, for 10 rounds at most; `/goal 20 check: make test` allows 20. With `/goal <text>` the agent has to show itself that it is there. It also stops when the same goes wrong three times in a row, on an error, and with esc, and says why. `/goal` shows how it stands, `/goal off` ends it.
 - **Bisect.** `/bisect make test` finds the step that broke something, without a commit for each.
 - **Many agents, one screen.** A [workflow](docs/teams.md) is a script that directs many agents, in the format of Claude Code's. You see the plan before it starts. `alt+c` opens the crew: every agent with its time and tokens, where you can read along, steer one, stop it or start it over.
 - **Your other agents work here too.** Claude Code, Codex, Antigravity, OpenCode and Qoder can do the work [as guests](docs/teams.md#guests): their own programs, with your own sign-in, in Rewind's sandbox, so what they change can be rewound. Not tried with the real programs yet.
@@ -132,7 +133,7 @@ Ollama gives models 4,096 tokens of context on machines with less than 24 GiB of
 
 More: `rewind --help`, `rewind man`, [extending it](docs/extending.md), [MCP servers](docs/mcp-integration.md), [use in editors](docs/editors.md).
 
-`rewind run` is for scripts and CI. `rewind run --session <id>` or `-c` goes on in an earlier session. `--json` prints every event as a line, and the exit code says whether it failed (1), was set up wrong (2), did not pass the check (3) or could not be applied (4).
+`rewind run` is for scripts and CI. `rewind run --session <id>` or `-c` goes on in an earlier session. `--goal "check: make test"` takes the place of the prompt and works like `/goal`; when the goal is not reached, the exit code is 1. `--json` prints every event as a line, and the exit code says whether it failed (1), was set up wrong (2), did not pass the check (3) or could not be applied (4).
 
 ## Security
 

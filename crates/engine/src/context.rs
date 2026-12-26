@@ -73,13 +73,18 @@ general advice. If AGENTS.md exists, improve it and keep what is still right.";
 fn command(text: &str) -> Option<(&str, &str)> {
     let text = text.trim();
     let (name, rest) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
-    ["/plan", "/init"]
+    ["/plan", "/init", "/goal"]
         .contains(&name)
         .then_some((name, rest.trim()))
 }
 
 pub fn wants_plan(text: &str) -> bool {
     command(text).is_some_and(|c| c.0 == "/plan")
+}
+
+/// What a prompt that sets a goal has after `/goal`.
+pub fn goal(text: &str) -> Option<&str> {
+    command(text).filter(|c| c.0 == "/goal").map(|c| c.1)
 }
 
 /// Nothing to plan.
@@ -93,6 +98,7 @@ fn expand(text: String) -> String {
         Some(("/plan", what)) => {
             format!("Make a plan for the following, without changing anything yet:\n\n{what}")
         }
+        Some(("/goal", what)) => crate::goal::for_model(what),
         Some((_, "")) => INIT.into(),
         Some((_, more)) => format!("{INIT}\n\n{more}"),
         None => text,
@@ -103,7 +109,9 @@ const CUT_OFF: &str = "[This reply was cut off before it was complete.]";
 
 /// Whether the engine or a hook has added this, and not the user.
 pub fn is_added(text: &str) -> bool {
-    text.starts_with(crate::edits::MARK) || text.starts_with(crate::own::FROM_HOOK)
+    [crate::edits::MARK, crate::own::FROM_HOOK, crate::goal::MARK]
+        .iter()
+        .any(|mark| text.starts_with(mark))
 }
 
 /// Kept with a reply that broke off, so that the model can be told.

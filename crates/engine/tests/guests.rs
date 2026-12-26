@@ -316,6 +316,32 @@ async fn its_questions_are_the_users() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_works_on_a_goal_that_a_command_decides() {
+    let b = bench().agreed();
+    let mut ui = b.start(&quiet());
+    ready(&mut ui).await;
+    choose(&mut ui, FAKE).await;
+    // The fake does what the lines of its prompt say, and here the failing check says it.
+    let check = "/goal check: test -e b.txt || { echo 'write b.txt b'; exit 1; }";
+    ui.prompt(ROOT, check).await;
+    assert_eq!(ui.ended().await, DONE, "{}", ui.errors());
+    let last = ui.tree.steps.last().unwrap().id;
+    assert_eq!(b.text(&ui, last, "b.txt").await.as_deref(), Some("b"));
+    let rounds = ui.log.iter().filter_map(|e| match e {
+        Event::Goal { goal } => Some(goal.as_ref().map(|g| g.round)),
+        _ => None,
+    });
+    assert_eq!(rounds.collect::<Vec<_>>(), [Some(1), Some(2), None]);
+    // It has no tool to say so itself.
+    ui.prompt(last, "/goal it is fast").await;
+    ui.until(
+        |e| matches!(e, Event::Error { run: None, text } if text.contains("A guest cannot say")),
+    )
+    .await;
+    ui.quit().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn one_can_be_told_something_while_it_works() {
     let b = bench().agreed();
     let mut ui = b.start(&quiet());

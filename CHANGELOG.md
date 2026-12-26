@@ -5,6 +5,7 @@ Notable changes for people who use Rewind. Versions follow [Semantic Versioning]
 ## Unreleased
 
 - The agent can ask you a question with a few answers to choose from, or your own words, and goes on in the same turn.
+- `/goal check: make test` has the agent work, round after round, until that command succeeds, and `/goal <text>` until it can show that the goal is reached. It says why when it stops before that. In scripts: `rewind run --goal "check: make test"`.
 
 ## 0.1.0 (2026-12-26)
 

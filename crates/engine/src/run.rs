@@ -5,6 +5,7 @@ use crate::agents::Brief;
 use crate::answers::{self, Said};
 use crate::check::Checked;
 use crate::compact::{self, Note, Part};
+use crate::goal;
 use crate::guests::Seat;
 use crate::media::{self, Shown};
 use crate::notes::Key;
@@ -112,6 +113,8 @@ pub struct Run {
     pub problems: Problems,
     /// Those that keep running beside it.
     pub programs: Option<Arc<Group>>,
+    /// It has a goal and says itself when that is reached.
+    pub judges: bool,
 }
 
 pub enum End {
@@ -216,6 +219,7 @@ impl Run {
             list: (0, 0),
             problems: Problems::default(),
             programs: None,
+            judges: false,
         }
     }
 
@@ -308,7 +312,7 @@ impl Run {
     }
 
     /// What is on record about this run, for the user.
-    fn facts(&self) -> String {
+    pub fn facts(&self) -> String {
         if self.agent.is_some() {
             return String::new();
         }
@@ -350,6 +354,7 @@ impl Run {
         *lock(&engine.owed) += std::mem::take(&mut self.spent);
         lock(&engine.ended).insert(self.id, self.tip);
         self.leave_programs();
+        engine.end_goal(self.id, state);
         let live = lock(&engine.runs).remove(&self.id);
         self.state(state, note);
         if let Some(live) = live {
@@ -438,8 +443,9 @@ impl Run {
         }
         self.meet_model().await;
         self.begin_own().await?;
-        let mut breaks = 0;
-        for _ in 0..self.max_turns {
+        let (mut breaks, mut turns) = (0, 0);
+        while turns < self.max_turns {
+            turns += 1;
             if self.cancel.is_cancelled() {
                 return Ok(End::Cancelled);
             }
@@ -468,6 +474,14 @@ impl Run {
                     if self.take_steers().await?
                         || self.finish_problems().await?
                         || self.finish_hooks().await? => {}
+                Some(End::Done(_)) => match self.finish_goal().await? {
+                    Some(end) => return Ok(end),
+                    None => {
+                        // Each round may take as long as a run.
+                        turns = 0;
+                        self.watch.reset();
+                    }
+                },
                 Some(end) => return Ok(end),
                 None => {
                     if let Some(why) = self.stop.take() {
@@ -573,6 +587,9 @@ impl Run {
             Some(_) => None,
         };
         let changed = !changes.is_empty();
+        if changed {
+            self.goal_stale();
+        }
         let mut usage = draft.usage;
         usage += std::mem::take(&mut self.spent);
         self.tip = engine.add_step(NewStep {
@@ -626,7 +643,8 @@ impl Run {
                 let messages = s.messages.iter().cloned().map(context::for_model);
                 let messages: Vec<_> = messages.collect();
                 let said = messages.iter().filter_map(|m| match m {
-                    Message::User { text } => Some(text.clone()),
+                    // Those of the user, but not what sent it back to work.
+                    Message::User { text } if !text.starts_with(goal::MARK) => Some(text.clone()),
                     _ => None,
                 });
                 let said = said.chain(answers::answered(&messages));
@@ -838,6 +856,7 @@ impl Run {
             self.tools.retain(|t| t.name != "task");
         }
         self.offer_ask();
+        self.offer_goal();
         self.plan = self.agent.is_none() && {
             // The latest thing the user said, as they typed it.
             let session = lock(&engine.session);
@@ -1363,6 +1382,7 @@ impl Run {
         match call.name.as_str() {
             "skill" => return self.skill(tools::args(call, truncated)?).await,
             "remember" => return self.remember(&tools::args(call, truncated)?).await,
+            goal::TOOL => return self.say_goal(call, truncated),
             answers::TOOL => return self.ask_user(call, truncated).await,
             programs::TOOL => {
                 let args = tools::args(call, truncated)?;
@@ -1483,6 +1503,7 @@ impl Run {
             || name == rw_flow::TOOL && self.engine.opts.workflows.is_some()
             || name == programs::TOOL && self.programs.is_some()
             || name == answers::TOOL && self.may_ask()
+            || name == goal::TOOL && self.judges
             || tools::specs().iter().any(|t| t.name == name);
         if self.tools.iter().any(|t| t.name == name) {
             let extra = self.engine.opts.extra_tools.clone();
@@ -1718,9 +1739,25 @@ impl Run {
 
     /// The check looks like a tool call to the interface, but is not part of the conversation.
     async fn show_check(&self, command: String) -> Checked {
+        self.run_check(command).await.unwrap_or_else(|e| {
+            let note = format!("The check could not run: {e:#}");
+            if !self.cancel.is_cancelled() {
+                self.engine.error(Some(self.id), &note);
+            }
+            Checked {
+                passed: false,
+                output: note.clone(),
+                note,
+            }
+        })
+    }
+
+    /// The same, with an error when it could not run.
+    pub async fn run_check(&self, command: String) -> anyhow::Result<Checked> {
         let run = self.id;
         let call = ToolCall {
-            id: format!("check_{run}"),
+            // There can be one for each round of a goal.
+            id: format!("check_{run}_{}", self.tip),
             name: "check".into(),
             args: json!({"command": command}),
         };
@@ -1732,22 +1769,15 @@ impl Run {
         let checked = AssertUnwindSafe(checked).catch_unwind();
         let checked = checked.await;
         let checked = checked.unwrap_or_else(|_| Err(anyhow!("internal error: the check crashed")));
-        let checked = checked.unwrap_or_else(|e| {
-            let note = format!("The check could not run: {e:#}");
-            if !self.cancel.is_cancelled() {
-                self.engine.error(Some(run), &note);
-            }
-            Checked {
-                passed: false,
-                output: note.clone(),
-                note,
-            }
-        });
+        let (ok, output) = match &checked {
+            Ok(checked) => (checked.passed, checked.output.clone()),
+            Err(e) => (false, format!("The check could not run: {e:#}")),
+        };
         self.engine.emit(Event::ToolEnded {
             run,
             call_id,
-            ok: checked.passed,
-            output: checked.output.clone(),
+            ok,
+            output,
         });
         checked
     }

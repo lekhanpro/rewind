@@ -838,3 +838,23 @@ fn odd_names_cannot_drive_the_terminal() {
         out(&o)
     );
 }
+
+#[test]
+fn a_goal_in_a_script() {
+    let p = Place::new();
+    let goal = format!("2 check: {CHECK}");
+    let run = |args: &[&str]| p.rewind(&[&["run", "--model", "demo"], args].concat());
+    let o = run(&["--goal", "check: true"]);
+    expect(&o, 0, "Goal reached in 1 round: `true` succeeds");
+    // The demo has nothing to say to this, so the tests stay as they are.
+    let o = run(&["--goal", &goal]);
+    expect(&o, 1, "goal: round 2 of 2");
+    expect(&o, 1, "The goal was not reached in 2 rounds");
+    expect(&run(&["--goal", " "]), 2, "the goal is empty");
+    expect(
+        &run(&["--goal", "x", "--race", "2"]),
+        2,
+        "cannot be used with",
+    );
+    expect(&run(&[]), 2, "");
+}

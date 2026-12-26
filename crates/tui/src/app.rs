@@ -392,6 +392,8 @@ pub struct App {
     /// A command was sent whose answer is a report.
     pub(crate) asked_report: bool,
     pub(crate) auto_check: Option<String>,
+    /// What a run is sent back to work for.
+    pub(crate) goal: Option<GoalInfo>,
     pub(crate) extras: Vec<(StepId, Extra)>,
     pub(crate) ready: bool,
     pub(crate) last_check: Option<String>,
@@ -550,6 +552,7 @@ impl App {
             bisect: None,
             asked_report: false,
             auto_check: None,
+            goal: None,
             extras: vec![],
             ready: false,
             last_check: opts.check.clone(),
@@ -1670,6 +1673,10 @@ impl App {
                 }
             }
             Event::Jobs { list } => self.jobs_came(list),
+            Event::Goal { goal } => {
+                self.goal = goal;
+                self.changed();
+            }
             Event::Guests { list } => {
                 self.guests = Some(list);
                 if self

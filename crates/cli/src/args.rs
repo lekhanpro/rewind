@@ -351,7 +351,12 @@ pub struct ExportArgs {
 #[derive(Args, Debug, Clone)]
 pub struct RunArgs {
     /// What to do. Use - to read it from standard input.
-    pub prompt: String,
+    #[arg(required_unless_present = "goal")]
+    pub prompt: Option<String>,
+    /// Instead of a prompt: work, round after round, until this is reached, or with "check: CMD" until that command
+    /// succeeds. 10 rounds at most, or as many as a number in front says.
+    #[arg(long, value_name = "TEXT", conflicts_with_all = ["prompt", "race", "check"])]
+    pub goal: Option<String>,
     /// Go on with the latest session of this project.
     #[arg(long = "continue", short = 'c', conflicts_with = "session")]
     pub resume: bool,

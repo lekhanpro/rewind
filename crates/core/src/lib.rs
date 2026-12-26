@@ -627,6 +627,10 @@ pub enum Event {
         step: StepId,
         brought: Brought,
     },
+    /// The goal that a run works on until it holds, sent when it is set and before each round. None when it is over.
+    Goal {
+        goal: Option<GoalInfo>,
+    },
     /// All programs that keep running, complete each time. Sent when one starts, ends or is opened, and after `ListJobs`.
     Jobs {
         list: Vec<JobInfo>,
@@ -813,6 +817,19 @@ pub struct Diagnostic {
     pub message: String,
     /// Such as "rustc" or "pyright".
     pub source: String,
+}
+
+/// What a run is sent back to work for, as set with `/goal`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoalInfo {
+    pub run: RunId,
+    /// In the user's words, or the command that decides.
+    pub text: String,
+    /// `text` is a command, and its exit code decides.
+    pub check: bool,
+    /// From 1.
+    pub round: u32,
+    pub rounds: u32,
 }
 
 /// A program that keeps running while work goes on, such as a development server.

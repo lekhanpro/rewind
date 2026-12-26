@@ -573,8 +573,13 @@ impl Run {
             for text in visit.unheard {
                 self.add_said(text)?;
             }
-            let go_on = matches!(end, End::Done(_)) && (more || self.take_steers().await?);
-            if !go_on {
+            if !matches!(end, End::Done(_)) {
+                return Ok(end);
+            }
+            if more || self.take_steers().await? {
+                continue;
+            }
+            if let Some(end) = self.finish_goal().await? {
                 return Ok(end);
             }
         }

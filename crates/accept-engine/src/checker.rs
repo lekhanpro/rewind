@@ -385,7 +385,13 @@ impl Checker {
             {
                 let r = self.live(step.run, "StepAdded");
                 let (last, solo) = (r.last, r.solo && step.layer.is_some());
-                let said = if solo { None } else { r.steered.pop_front() };
+                // What sends it back to work for a goal is said by the engine.
+                let goal = matches!(&step.messages[0], Message::User { text } if text.starts_with("[Rewind: goal, "));
+                let said = if solo || goal {
+                    None
+                } else {
+                    r.steered.pop_front()
+                };
                 r.last = step.id;
                 check!(
                     self,
@@ -395,7 +401,8 @@ impl Checker {
                 );
                 check!(
                     self,
-                    solo || matches!(&step.messages[0], Message::User { text } if Some(text) == said.as_ref()),
+                    solo || goal
+                        || matches!(&step.messages[0], Message::User { text } if Some(text) == said.as_ref()),
                     "step {} should be {said:?}, which was said into its run",
                     step.id
                 );

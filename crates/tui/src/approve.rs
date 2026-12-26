@@ -213,7 +213,11 @@ impl Approve {
         } else {
             (
                 &["Yes, now and in the future", "No", "Ask me later"],
-                "↑ ↓ choose   enter answer",
+                if self.mark.is_some() {
+                    "↑ ↓ choose   enter answer   esc ask me later"
+                } else {
+                    "↑ ↓ or a number to choose   esc ask me later"
+                },
             )
         };
         for (i, what) in choices.iter().enumerate() {
@@ -230,7 +234,15 @@ impl Approve {
             put(buf, all, x + 2, y, what, if on { t.strong() } else { b });
             y += 1;
         }
-        put(buf, all, all.x + 2, y, how, t.faint());
+        // Where every other question has its keys.
+        put(
+            buf,
+            all,
+            all.x + 2,
+            (y + 1).min(all.bottom() - 1),
+            how,
+            t.faint(),
+        );
         t.reduce(buf);
     }
 }

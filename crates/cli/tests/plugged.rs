@@ -556,7 +556,7 @@ fn a_plugin_is_added_in_a_session_and_used_by_the_next_prompt() {
         // Marked first, and only then given.
         ["Yes", "\t\r"],
         // Only the cells that change are drawn, so this can come in pieces.
-        ["is swept", "/quit\r"],
+        ["swept", "/quit\r"],
     ]);
     let mut c = w.session(&answers);
     w.config("home = \"off\"\n");

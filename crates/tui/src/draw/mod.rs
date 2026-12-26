@@ -421,7 +421,9 @@ fn talk_view(app: &mut App, buf: &mut Buffer, stage: Rect, text: Rect) {
     let first = app.talk.view(height, live.len(), still);
     talk::wanted(app, first, first + height);
     let all = app.talk.total + live.len();
-    let blank = height.saturating_sub(all);
+    // A short conversation begins at the top and stays there, so that nothing creeps and no list covers it.
+    let blank = 0;
+    let height = height.min(all);
     app.hits.text = text;
     (app.hits.first_row, app.hits.blank_rows) = (first, blank);
     let here = app.travel.is_some().then(|| app.anchor());
@@ -444,7 +446,9 @@ fn talk_view(app: &mut App, buf: &mut Buffer, stage: Rect, text: Rect) {
         }
         // On the way through time only the step under the playhead is lit.
         if here.is_some() && n < app.talk.total && app.talk.step(n) != here {
-            dim(buf, rect(stage.x, y, stage.width, 1), &t, 0.5);
+            // Light grounds take away more with the same share.
+            let far = if t.light { 0.32 } else { 0.5 };
+            dim(buf, rect(stage.x, y, stage.width, 1), &t, far);
         }
     }
     app.hits.acts = acts;

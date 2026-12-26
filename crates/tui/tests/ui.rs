@@ -426,7 +426,7 @@ fn apply_needs_a_plan_without_conflicts_and_a_deliberate_yes() {
         text: diff.into(),
     });
     ui.rest();
-    ui.sees("Apply step 7, \"title 7\" to /work/demo");
+    ui.sees("Apply step 7, \"Some text と日本語の文章 with code\" to /work/demo");
     ui.sees("Apply 3 files to demo?");
     ui.sees("3 files would change");
     ui.sees("Look twice at this one:");
@@ -662,7 +662,7 @@ fn what_is_typed_does_what_it_says() {
     );
     // A path that looks like a command goes out the second time.
     assert!(ui.say("/orders returns 500").is_empty());
-    ui.sees("There is no /orders");
+    ui.sees("No /orders");
     assert!(
         matches!(&ui.key(KeyCode::Enter)[..], [Command::Prompt { text, .. }] if text == "/orders returns 500")
     );
@@ -915,7 +915,7 @@ fn lists_filter_and_run() {
     );
     ui.say("/nonsense");
     ui.rest();
-    ui.sees("There is no /nonsense");
+    ui.sees("No /nonsense");
     ui.press(KeyCode::Char('u'), CTRL);
 
     ui.write("look at @par");
@@ -1035,7 +1035,7 @@ fn every_event_shows_itself() {
         reason: "Rate limit".into(),
     });
     ui.rest();
-    ui.sees("Rate limit, again in ");
+    ui.sees("Goes on in ");
     ui.sees("enter tries now");
     assert!(matches!(
         ui.key(KeyCode::Enter)[..],

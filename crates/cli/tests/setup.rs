@@ -200,13 +200,12 @@ fn answer(stream: TcpStream, log: &Mutex<Vec<String>>) -> Option<()> {
 }
 
 #[test]
-fn the_first_start_leads_to_a_session() {
+fn setup_leads_to_a_model() {
     let (home, server) = (Home::new(), Server::start());
     let (text, _, _) = home.terminal(
-        &[],
+        &["setup"],
         &[("ANTHROPIC_BASE_URL", &server.url())],
         json!([
-            ["Welcome", ""],
             ["Number [1]:", "nonsense\n"],
             ["from 1 to 10", "3\n"],
             // A slip that is noticed here, and one that only the server notices.
@@ -222,8 +221,6 @@ fn the_first_start_leads_to_a_session() {
             ["less than a cent. [Y/n]", "\n"],
             ["It answered after", ""],
             ["Ready, with anthropic/claude-new-2", ""],
-            // The interface takes the whole screen.
-            ["\u{1b}[?1049h", null],
         ]),
     );
     assert!(

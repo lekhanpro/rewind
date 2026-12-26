@@ -523,6 +523,8 @@ impl App {
                     .history()
                     .iter()
                     .rev()
+                    // A command that only opened something is nothing to send again.
+                    .filter(|h| !h.starts_with('/') || h.trim().contains(char::is_whitespace))
                     .filter(|h| seen.insert(h.as_str()));
                 let all = all.map(|h| Pick {
                     label: fit(&one_line(h), 300),

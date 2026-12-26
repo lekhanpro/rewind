@@ -9,13 +9,15 @@ use rw_llm::scripted::{self, Pace};
 use std::{collections::HashSet, sync::Arc};
 use tokio::sync::mpsc;
 
+pub const NO_MODEL: &str = "no model";
+
 /// Stands where no model can be had, so that a session can still be looked at.
 pub struct NoModel(pub String);
 
 #[async_trait::async_trait]
 impl Provider for NoModel {
     fn name(&self) -> String {
-        "no model".into()
+        NO_MODEL.into()
     }
 
     async fn reply(

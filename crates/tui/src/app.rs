@@ -231,7 +231,8 @@ pub enum Extra {
         before: u64,
         after: u64,
     },
-    Agent(RunId),
+    /// The user stopped the run here.
+    Stopped,
     /// What a language server or checker found, the worst first.
     Found(Vec<Diagnostic>),
 }
@@ -366,6 +367,7 @@ pub struct App {
     pub(crate) home: Option<Home>,
     pub(crate) look: HomeLook,
     /// How it was before the list of themes opened.
+    unconnected: bool,
     pub(crate) old_look: Option<HomeLook>,
     pub(crate) pet: Pet,
     /// Who was there, and whether it was to be seen, while the list of companions is open.
@@ -530,6 +532,7 @@ impl App {
             buddy: opts.companion.then(|| Buddy::new(opts.pet, reduced, 7)),
             home: None,
             look: opts.look.clone(),
+            unconnected: opts.unconnected,
             old_look: None,
             pet: opts.pet,
             old_pet: None,
@@ -1472,10 +1475,6 @@ impl App {
                 let mut run = self.new_run(child, after, None, 0);
                 (run.parent, run.title) = (Some(parent), one_line(&title));
                 self.runs.insert(child, run);
-                // The agents of a workflow would fill the conversation; the crew has them.
-                if !self.desk.in_flow(child) {
-                    self.extras.push((after, Extra::Agent(child)));
-                }
                 self.changed();
             }
             Event::Queued { run, text, steered } => {
@@ -1710,6 +1709,9 @@ impl App {
         for i in 0..self.tree.steps.len() {
             let (run, usage) = (self.tree.steps[i].run, self.tree.steps[i].usage);
             self.add_cost(run, &usage);
+        }
+        if std::mem::take(&mut self.unconnected) {
+            self.first_connect();
         }
         let last = self.tree.steps.len().saturating_sub(1) as StepId;
         (self.at, self.main) = (At::Step(last), At::Step(last));
@@ -2103,6 +2105,14 @@ impl App {
             r.cleaners = Default::default();
             (r.chars, r.shown) = (0, 0.0);
             r.tokens += usage.output;
+        }
+        let stopped = |r: &Run| r.state == RunState::Cancelled && r.last == parent;
+        let known = |e: &(StepId, Extra)| e.0 == parent && matches!(e.1, Extra::Stopped);
+        if kind == StepKind::User
+            && self.runs.values().any(stopped)
+            && !self.extras.iter().any(known)
+        {
+            self.extras.push((parent, Extra::Stopped));
         }
         if follow {
             (self.at, self.main) = (At::Step(id), At::Step(id));

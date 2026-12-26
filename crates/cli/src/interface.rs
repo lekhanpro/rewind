@@ -100,6 +100,7 @@ fn options(job: &Job, home: bool, servers: &Arc<mcp::Servers>) -> UiOptions {
             version: mode(user.home_version),
             gallery: user.home_layout == Layout::Gallery,
         },
+        unconnected: home && !demo && job.model.name() == crate::models::NO_MODEL,
         welcome: home && user.home.is_none() && first_time(),
         reduced_motion: user.reduced_motion,
         home,

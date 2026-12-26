@@ -293,9 +293,10 @@ pub(crate) fn chop(s: &str, max: usize) -> Vec<String> {
 /// "0:42", "12:07", "1:03:20".
 pub(crate) fn clock(ms: u64) -> String {
     let s = ms / 1000;
-    match s / 3600 {
-        0 => format!("{}:{:02}", s / 60, s % 60),
-        h => format!("{h}:{:02}:{:02}", s / 60 % 60, s % 60),
+    match s {
+        0..60 => format!("{s}s"),
+        60..3600 => format!("{}m {:02}s", s / 60, s % 60),
+        _ => format!("{}h {:02}m", s / 3600, s / 60 % 60),
     }
 }
 
@@ -390,7 +391,7 @@ mod tests {
     fn numbers_read_well() {
         assert_eq!(
             (clock(42_000), clock(727_000), clock(3_800_000)),
-            ("0:42".into(), "12:07".into(), "1:03:20".into())
+            ("42s".into(), "12m 07s".into(), "1h 03m".into())
         );
         assert_eq!(
             (short(840), short(1_840), short(18_200), short(1_240_000)),

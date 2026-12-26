@@ -527,7 +527,7 @@ fn a_sentence_is_no_model() {
     ui.key(KeyCode::Down);
     ui.key(KeyCode::Enter);
     ui.write("fix the tests please");
-    ui.sees("No model has that name");
+    ui.sees("Nothing found for fix the tests please");
     assert!(ui.key(KeyCode::Enter).is_empty());
     ui.key(KeyCode::Tab);
     assert_eq!(ui.app.editor.text(), "fix the tests please");

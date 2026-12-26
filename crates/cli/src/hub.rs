@@ -768,7 +768,8 @@ fn account(p: &'static Provider, state: &State) -> Account {
         facts.push(("Note".into(), n.text.into()));
     }
     if hosted {
-        facts.push(("Source".into(), format!("{} {PRICES_CHANGE}", p.cost.page)));
+        facts.push(("Source".into(), p.cost.page.into()));
+        facts.push((String::new(), PRICES_CHANGE.into()));
     }
     Account {
         id: p.id.into(),

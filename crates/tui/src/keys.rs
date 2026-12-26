@@ -258,7 +258,7 @@ impl App {
                 self.plan = !self.plan;
                 self.say(
                     if self.plan {
-                        "Plan mode: it looks and thinks, and changes nothing"
+                        "Plans only, and changes nothing"
                     } else {
                         "Build mode"
                     },
@@ -1099,7 +1099,7 @@ impl App {
             if self.no_command.take().is_none_or(|l| l != line) {
                 self.no_command = Some(line.to_string());
                 return self.say(
-                    format!("There is no /{name}. / lists what there is, enter again sends this as a prompt"),
+                    format!("No /{name}. / lists all, enter again sends it as text"),
                     Tone::Bad,
                 );
             }
@@ -1460,6 +1460,9 @@ impl App {
                 }
                 None => self.say("Say what to run, such as /bisect cargo test", Tone::Plain),
             },
+            "compact" if self.blank() => {
+                self.say("There is nothing to summarise yet", Tone::Plain);
+            }
             "compact" => {
                 self.sent = Some((String::new(), None));
                 self.outbox.push(Command::Compact { at });

@@ -155,17 +155,11 @@ pub fn live(app: &App, race: u32, w: usize) -> Vec<Row> {
         let time = clock(run.seconds(app.now));
         let head = lane(run);
         let what = fit(&what, room.saturating_sub(width(&head) + time.len() + 7));
-        let used = width(&head) + 4 + width(&what);
-        let mut first = vec![
+        let first = vec![
             Span::styled(head, t.strong()),
             Span::styled(format!("  {sign} "), style),
             Span::styled(what, if run.active() { t.text() } else { style }),
         ];
-        let gap = room.min(72).saturating_sub(used + time.len()).max(2);
-        first.push(Span::styled(
-            format!("{}{time}", " ".repeat(gap)),
-            t.faint(),
-        ));
         let pad = |r: Row| r.indent(left).act(act);
         if let Some((_, rows)) = copies {
             // The copy stands on the last line of its lane.
@@ -175,7 +169,9 @@ pub fn live(app: &App, race: u32, w: usize) -> Vec<Row> {
             out.push(first);
             (1..lead).for_each(|_| out.push(Row::default().act(act)));
         }
-        out.push(pad(Row::new(first)));
+        let mut first = Row::new(first);
+        first.right = Some((time, t.faint()));
+        out.push(pad(first));
         out.push(pad(Row::text(fit(&words(app, run), room), t.dim())));
         let files = files_line(app, run.id, room, t);
         out.push(pad(if files.is_empty() {

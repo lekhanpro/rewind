@@ -516,7 +516,7 @@ impl Ui {
         list: Vec<Approval>,
         opts: &UiOptions,
     ) -> Result<Vec<Option<bool>>> {
-        let mut state = Approve::new(self.theme(opts), list);
+        let mut state = Approve::new(accent(self.theme(opts), opts), list);
         let mut last = Instant::now();
         let mut shown = 0;
         while !state.done() {
@@ -544,7 +544,7 @@ impl Ui {
                                 self.known.learn(&s);
                                 let theme = self.theme(opts);
                                 if theme.ground != state.theme().ground {
-                                    state.set_theme(theme);
+                                    state.set_theme(accent(theme, opts));
                                 }
                             }
                             Heard::Nothing => {}
@@ -1023,6 +1023,19 @@ fn base64(data: &[u8]) -> String {
         }
     }
     out
+}
+
+/// Questions that come before the home screen already have its accent.
+fn accent(theme: Theme, opts: &UiOptions) -> Theme {
+    use rw_buddy::gallery;
+    if theme.flat() || !gallery::exists(&opts.look.theme) {
+        return theme;
+    }
+    let id = gallery::ids()
+        .find(|i| *i == opts.look.theme)
+        .unwrap_or("koi");
+    let [r, g, b] = gallery::look_of(id, !theme.light).accent;
+    theme.accented(ratatui::style::Color::Rgb(r, g, b))
 }
 
 #[cfg(test)]

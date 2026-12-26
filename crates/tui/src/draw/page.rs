@@ -37,7 +37,11 @@ pub fn rows(app: &App, w: usize) -> Vec<Row> {
 
 fn named(app: &App, step: StepId) -> String {
     match app.tree.get(step) {
-        Some(s) if s.kind != StepKind::Root => format!("step {step}, \"{}\"", s.title),
+        Some(s) if s.kind != StepKind::Root => {
+            let name = super::tape::title_of(app, step).replace(['`', '*', '"'], "");
+            let name = name.trim_start_matches("▸ ");
+            format!("step {step}, \"{}\"", fit(name.trim_end_matches('.'), 60))
+        }
         _ => "the start".into(),
     }
 }
@@ -55,6 +59,23 @@ fn report(head: &str, text: &str, w: usize, t: &Theme) -> Vec<Row> {
     let nested = lines.iter().any(|l| inner(l));
     for l in lines {
         let deep = inner(l);
+        // "Model     gemini-4": the name stands back behind what it is.
+        if !deep
+            && let Some((what, is)) = l.split_once("  ")
+            && !what.is_empty()
+            && !is.trim().is_empty()
+        {
+            let lead = l.len() - is.trim_start().len();
+            let (first, rest) = (&l[..lead], " ".repeat(lead.min(w / 2)));
+            out.extend(wrap(
+                &styled(is.trim(), t.text()),
+                w,
+                first,
+                &rest,
+                t.faint(),
+            ));
+            continue;
+        }
         let style = if nested && !deep { t.text() } else { t.dim() };
         let by = l.len() - l.trim_start().len();
         let by = by.min(w / 2);
@@ -429,6 +450,46 @@ fn named_with(name: &str, args: &str) -> String {
     }
 }
 
+const GROUPS: &[(&str, &[&str])] = &[
+    (
+        "Changes",
+        &["diff", "apply", "unapply", "check", "autocheck"],
+    ),
+    (
+        "Time and attempts",
+        &["undo", "rewind", "race", "bisect", "goal"],
+    ),
+    (
+        "Model",
+        &["model", "fallback", "effort", "plan", "connect", "helpers"],
+    ),
+    (
+        "Session",
+        &[
+            "new", "sessions", "rename", "find", "history", "compact", "copy", "export", "context",
+            "cost", "status", "btw",
+        ],
+    ),
+    (
+        "Agents and tools",
+        &[
+            "agents",
+            "workflow",
+            "guests",
+            "jobs",
+            "mcp",
+            "plugins",
+            "skills",
+            "memory",
+            "init",
+            "hooks",
+            "permissions",
+            "diagnostics",
+        ],
+    ),
+    ("Looks", &["theme", "buddy", "pet", "vim"]),
+];
+
 fn help(app: &App, w: usize) -> Vec<Row> {
     let t = &app.theme;
     let table = |head: &str, list: Vec<(String, String)>| -> Vec<Row> {
@@ -450,18 +511,46 @@ fn help(app: &App, w: usize) -> Vec<Row> {
     });
     let own: Vec<_> = app.keys.said().cloned().collect();
     let own = (!own.is_empty()).then(|| table("Your own keys", own));
-    let mine = COMMANDS
-        .iter()
-        .map(|(n, a, b)| (named_with(n, a), b.to_string()));
     let known = |n: &str| COMMANDS.iter().any(|c| c.0 == n);
-    let theirs = app
+    let mut all: Vec<(String, (String, String))> = COMMANDS
+        .iter()
+        .map(|(n, a, b)| (n.to_string(), (named_with(n, a), b.to_string())))
+        .collect();
+    let (built, own_ones): (Vec<_>, Vec<_>) = app
         .actions
         .iter()
         .filter(|a| !known(&a.name))
-        .map(|a| (named_with(&a.name, &a.args), a.about.clone()));
-    let commands = table(
-        "Commands",
-        mine.chain(theirs).map(|(k, v)| (fit(&k, 20), v)).collect(),
+        .partition(|a| matches!(a.source.as_str(), "built in" | ""));
+    let named = |a: &&rw_core::Action| {
+        (
+            a.name.clone(),
+            (named_with(&a.name, &a.args), a.about.clone()),
+        )
+    };
+    all.extend(built.iter().map(named));
+    let short = |l: Vec<(String, String)>| l.into_iter().map(|(k, v)| (fit(&k, 20), v)).collect();
+    let mut commands: Vec<Row> = vec![];
+    let mut group = |head: &str, list: Vec<(String, String)>| {
+        if !list.is_empty() {
+            if !commands.is_empty() {
+                commands.push(Row::default());
+            }
+            commands.extend(table(head, short(list)));
+        }
+    };
+    for (head, names) in GROUPS {
+        let mut list = vec![];
+        for n in *names {
+            if let Some(i) = all.iter().position(|a| a.0 == *n) {
+                list.push(all.remove(i).1);
+            }
+        }
+        group(head, list);
+    }
+    group("More", all.into_iter().map(|a| a.1).collect());
+    group(
+        "Of this project and yours",
+        own_ones.iter().map(|a| named(a).1).collect(),
     );
     let mut keys: Vec<Vec<Row>> = keys.collect();
     let looking = keys.pop().unwrap_or_default();

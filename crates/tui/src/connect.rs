@@ -194,6 +194,8 @@ pub struct Screen {
     said: Option<(String, Tone)>,
     /// Marked by the user, so that nothing moves the mark any more.
     moved: bool,
+    /// Opened by itself, as there is no model yet.
+    first: bool,
     /// Whose models to show as soon as they are there.
     goal: Option<String>,
     /// Enter once more uses this one in spite of its warning.
@@ -216,6 +218,7 @@ impl Screen {
             busy: None,
             said: None,
             moved: false,
+            first: false,
             goal: None,
             warned: None,
             rows: vec![],
@@ -449,6 +452,15 @@ impl App {
         true
     }
 
+    /// For somebody who has no model yet.
+    pub(crate) fn first_connect(&mut self) {
+        if self.open_connect(true)
+            && let Some(s) = self.screen()
+        {
+            s.first = true;
+        }
+    }
+
     pub(crate) fn on_connect(&mut self) -> bool {
         matches!(self.page, Some(Page::Connect(_)))
     }
@@ -501,6 +513,9 @@ impl App {
                     && matches!(s.step, Step::List)
                 {
                     s.tab = Tab::Accounts;
+                } else if s.first && !s.moved && matches!(s.step, Step::List) {
+                    // Somebody new who has a model on this machine only has to press enter.
+                    s.tab = Tab::Models;
                 }
             }
             Answer::Link { link, help, opened } => {
@@ -1007,6 +1022,14 @@ fn paint_list(app: &App, s: &mut Screen, buf: &mut Buffer, page: Rect) -> Positi
     }
     if !s.looked {
         put_right(buf, page, page.y, "looking around", t.faint());
+    } else if s.first {
+        put_right(
+            buf,
+            page,
+            page.y,
+            "Welcome. Where should the model come from?",
+            t.hot(),
+        );
     }
     let field = rect(page.x, page.y + 2, page.width, 1);
     let cursor = put_field(app, s, buf, field, "Type to search");

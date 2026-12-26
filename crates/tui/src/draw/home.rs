@@ -316,6 +316,10 @@ fn under(app: &App, w: usize, t: &Theme) -> Row {
             Tone::Bad => Style::new().fg(t.gone),
         };
         said.push((fit(text, w.saturating_sub(width(mode) + 2)), color));
+    } else if app.editor.raw().starts_with('!') {
+        said.push(("enter runs it as a step of yours".into(), t.faint()));
+    } else if app.editor.raw().starts_with("# ") {
+        said.push(("enter keeps it as a note for later".into(), t.faint()));
     } else if app.welcome && app.editor.is_empty() {
         let n = gallery::ids().count() - 1;
         let name = app

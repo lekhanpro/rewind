@@ -2,7 +2,7 @@
 
 use crate::{
     diff::{DiffFile, DiffLine, Mark},
-    row::{Join, Row, Styled, chop, seen, spans},
+    row::{Join, Row, Styled, folded, seen},
     theme::Theme,
 };
 use ratatui::{style::Style, text::Span};
@@ -112,8 +112,8 @@ fn line(l: &DiffLine, digits: usize, w: usize, t: &Theme) -> Vec<Row> {
     // Tabs are measured within each piece, which is close enough for a line that was split by a change.
     text.extend(seen(&l.text[from..], base, t));
     let gutter = digits + 3;
-    chop(&text, w.saturating_sub(gutter))
-        .iter()
+    folded(&text, w.saturating_sub(gutter))
+        .into_iter()
         .enumerate()
         .map(|(i, part)| {
             let number = if i == 0 {
@@ -126,9 +126,10 @@ fn line(l: &DiffLine, digits: usize, w: usize, t: &Theme) -> Vec<Row> {
                 Span::styled(format!("{number:>digits$} "), Style::new().fg(t.trace)),
                 Span::styled(format!("{sign} "), Style::new().fg(color)),
             ];
-            all.extend(spans(part));
+            let lead = part.lead;
+            all.extend(part.spans);
             let mut row = Row::new(all);
-            row.lead = gutter as u16;
+            row.lead = gutter as u16 + lead;
             row.join = if i == 0 { Join::Line } else { Join::Glue };
             row.fill = back.map(|b| (b, digits as u16 + 1));
             row

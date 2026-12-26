@@ -432,8 +432,14 @@ fn title(step: &Step) -> String {
         Message::Assistant { calls, .. } => calls.as_slice(),
         _ => &[],
     });
-    let calls: Vec<&ToolCall> = calls.collect();
-    if let Some(c) = calls.iter().find(|c| verbs::quiet(c).is_none()) {
+    let mut calls: Vec<&ToolCall> = calls.collect();
+    // What changed files says more than what ran, and a list of things to do says least.
+    let loud = |c: &&&ToolCall| verbs::quiet(c).is_none() && c.name != "todo";
+    let wrote = calls
+        .iter()
+        .filter(loud)
+        .find(|c| !step.changes.is_empty() && matches!(c.name.as_str(), "write" | "edit"));
+    if let Some(c) = wrote.or(calls.iter().find(loud)) {
         let (_, did, what) = verbs::words(c);
         let refused = step.messages.iter().any(|m| {
             matches!(m, Message::Tool { call_id, ok: false, output }
@@ -442,6 +448,7 @@ fn title(step: &Step) -> String {
         let did = if refused { verbs::undone(c) } else { did };
         return format!("{did} {what}").trim_end().into();
     }
+    calls.retain(|c| c.name != "todo");
     if !calls.is_empty() {
         return verbs::merged(&calls);
     }
@@ -1077,6 +1084,11 @@ fn labels(
     for (y, row) in by_row(pieces, |_| true) {
         for (p, x, room) in share(tracks, row, joints, y + 1) {
             let chosen = p.i == here;
+            // Its block is tinted, so its words end with it.
+            let room = match chosen {
+                true => room.min((p.x1 - x as i32).max(3) as usize),
+                false => room,
+            };
             let shade = |c: Color| mix(t.ground, c, 0.35 + 0.65 * p.lit);
             let on = app.cells.get(p.i).is_none_or(|c| c.lit.to >= 1.0);
             let ink = if chosen {

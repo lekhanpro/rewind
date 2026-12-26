@@ -285,6 +285,20 @@ impl Run {
 
     /// The reason a run ended early, with how to go on unless it says so.
     fn next_step(&self, why: String) -> String {
+        if self.engine.opts.interactive && self.agent.is_none() {
+            // Trying the same again would only fail again.
+            let way = match why.get(..4).unwrap_or("") {
+                "401:" | "403:" => "/connect changes the key.",
+                "402:" => "/model chooses another model, or add credit there.",
+                "404:" => "/model chooses another model.",
+                "413:" => "/compact makes room, and /model has larger models.",
+                _ => "",
+            };
+            if !way.is_empty() {
+                let why = why.replace(" (check the API key)", "");
+                return format!("{}. {way}", why.trim_end_matches(['.', ' ']));
+            }
+        }
         if self.agent.is_some() || why.contains("go on") || why.contains("go back") {
             return why;
         }
@@ -1609,7 +1623,7 @@ impl Run {
             && !self.engine.any_network.load(Ordering::Relaxed)
         {
             const QUESTION: &str = "Allow network access for this command?";
-            const ALWAYS: &str = "the network for all commands until you quit";
+            const ALWAYS: &str = "network for all commands until I quit";
             match self
                 .ask_always(QUESTION, bash.command.clone(), ALWAYS)
                 .await

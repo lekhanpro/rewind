@@ -158,6 +158,8 @@ pub struct UiOptions {
     pub look: HomeLook,
     /// This is the first start, so the home screen says how to change it.
     pub welcome: bool,
+    /// There is no model to work with, so the ways to get one are shown at once.
+    pub unconnected: bool,
     pub name: String,
     /// Shown until the engine says so itself.
     pub project: Option<std::path::PathBuf>,
@@ -201,6 +203,7 @@ impl Default for UiOptions {
             home: true,
             look: HomeLook::default(),
             welcome: false,
+            unconnected: false,
             name: "rewind".into(),
             project: None,
             model: String::new(),

@@ -180,6 +180,54 @@ pub fn chop(text: &[(char, Style)], max: usize) -> Vec<Styled> {
     out
 }
 
+/// A line of code or output over as many rows as it needs: broken after a word where that is near, with the rest set in. Copied, it is
+/// one line again.
+pub fn folded(text: &[(char, Style)], max: usize) -> Vec<Row> {
+    let max = max.max(2);
+    let before = text.iter().take_while(|c| c.0 == ' ').count();
+    let hang = if max >= 24 {
+        (before + 2).min(max / 3)
+    } else {
+        0
+    };
+    let mut out: Vec<Row> = vec![];
+    let mut from = 0;
+    while from < text.len() || out.is_empty() {
+        let inset = if out.is_empty() { 0 } else { hang };
+        let room = max - inset;
+        let (mut used, mut to) = (0, from);
+        while to < text.len() && used + char_width(text[to].0) <= room {
+            used += char_width(text[to].0);
+            to += 1;
+        }
+        if to < text.len() {
+            // Only as far back as is not a waste of the row.
+            let (mut back, mut at) = (0, to);
+            while at > from + 1 && back <= room / 3 {
+                let (last, next) = (text[at - 1].0, text[at].0);
+                if last == ' ' && next != ' ' || ",;)]}/|&".contains(last) && next != last {
+                    to = at;
+                    break;
+                }
+                back += char_width(last);
+                at -= 1;
+            }
+        }
+        let to = to.max(from + 1).min(text.len());
+        let mut row = Row::new(spans(&text[from..to]));
+        if !out.is_empty() {
+            row = row.indent(inset as u16);
+            row.join = Join::Glue;
+        }
+        out.push(row);
+        from = to;
+        if text.is_empty() {
+            break;
+        }
+    }
+    out
+}
+
 pub fn wrap_plain(s: &str, max: usize, style: Style) -> Vec<Row> {
     s.lines()
         .flat_map(|l| wrap(&styled(l, style), max, "", "", style))

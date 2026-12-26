@@ -49,9 +49,9 @@ pub fn one_line(s: &str, max: usize) -> String {
     if flat.chars().count() <= max {
         return flat;
     }
-    let mut out: String = flat.chars().take(max.saturating_sub(3)).collect();
+    let mut out: String = flat.chars().take(max.saturating_sub(1)).collect();
     out.truncate(out.trim_end().len());
-    out + "..."
+    out + "…"
 }
 
 /// The last lines that say something, whole and joined into one line of about `max` characters.
@@ -100,7 +100,7 @@ mod tests {
         assert_eq!(tail("éa", 2), "a");
         assert!(cut_middle("é".repeat(100), 21).contains("bytes cut"));
         assert_eq!(one_line("a\n\tb\x1b[31m  c", 60), "a b [31m c");
-        assert_eq!(one_line("hello world", 9), "hello...");
+        assert_eq!(one_line("hello world", 9), "hello wo…");
     }
 
     #[test]
@@ -112,7 +112,7 @@ mod tests {
         );
         assert_eq!(last_lines(s, 40), "assert 1 == 2 | FAILED (1 failure)");
         assert_eq!(last_lines("10%\r99%\r\nok\r\n", 40), "99% | ok");
-        assert_eq!(last_lines(&"x".repeat(50), 10), "xxxxxxx...");
+        assert_eq!(last_lines(&"x".repeat(50), 10), "xxxxxxxxx…");
         assert_eq!(last_lines("\n \n", 10), "");
     }
 }

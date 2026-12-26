@@ -7,7 +7,7 @@ use crate::{
     clean::{clean, fit, fit_end, one_line, visible_name, width},
     diff::DiffFile,
     md,
-    row::{Act, Row, chop, seen, spans, styled, wrap, wrap_plain},
+    row::{Act, Row, folded, seen, spans, styled, wrap, wrap_plain},
     theme::{Theme, mix},
     verdict::Verdict,
 };
@@ -298,11 +298,7 @@ fn items(app: &App) -> Vec<Item<'_>> {
             out.push(Item::Loose(id));
         }
         for &i in extras.get(&id).into_iter().flatten() {
-            // A helper at work is shown with the live end instead.
-            if !matches!(app.extras[i].1, Extra::Agent(r) if app.runs.get(&r).is_some_and(Run::active))
-            {
-                out.push(Item::Extra(i));
-            }
+            out.push(Item::Extra(i));
         }
         let next = path.get(n + 1).map(|&s| app.tree.steps[s as usize].run);
         for (rid, r) in app
@@ -386,10 +382,7 @@ fn identity(app: &App, item: &Item) -> (u64, u64, Option<StepId>) {
             (key((6, s)), has as u64, wants)
         }
         Item::Extra(i) => {
-            let state = match &app.extras[*i].1 {
-                Extra::Agent(r) => app.runs.get(r).map_or(0, |r| key(format!("{:?}", r.state))),
-                _ => key(app.extras.len()),
-            };
+            let state = key(app.extras.len());
             (key((7, i, app.extras[*i].0)), state, None)
         }
         Item::Race(r) => (key((8, r)), app.version, None),
@@ -612,9 +605,9 @@ fn tail_rows(text: &str, max: usize, w: usize, style: Style, t: &Theme) -> Vec<R
     let says = |l: &&str| max >= OPEN_ROWS || l.chars().any(|c| !" -=_~^*#+".contains(c));
     let lines: Vec<&str> = text.split('\n').filter(says).collect();
     for (i, l) in lines.iter().enumerate().rev() {
-        let mut parts: Vec<Row> = chop(&styled(l, style), w.saturating_sub(2))
-            .iter()
-            .map(|p| Row::new(spans(p)).indent(2))
+        let mut parts: Vec<Row> = folded(&styled(l, style), w.saturating_sub(2))
+            .into_iter()
+            .map(|r| r.indent(2))
             .collect();
         parts.reverse();
         // Never the end of a line without its beginning, unless that is all there is.
@@ -810,8 +803,8 @@ fn content_rows(text: &str, max: usize, w: usize, t: &Theme) -> Vec<Row> {
     let mut out: Vec<Row> = lines
         .iter()
         .take(max)
-        .flat_map(|l| chop(&seen(l, t.dim(), t), w.saturating_sub(4)))
-        .map(|p| Row::new(spans(&p)).indent(4))
+        .flat_map(|l| folded(&seen(l, t.dim(), t), w.saturating_sub(4)))
+        .map(|r| r.indent(4))
         .collect();
     if lines.len() > max {
         out.push(more(lines.len() - max, "line", t).indent(2));
@@ -900,14 +893,11 @@ fn tool_rows(
     if let Some(cmd) = verbs::command(call) {
         let output = clean(output);
         let (text, code) = without_code(&output);
-        out.push(line(
-            did,
-            &what,
-            false,
-            verdict(ok, verbs::tells(call), code, t),
-            w,
-            t,
-        ));
+        let mut tail = verdict(ok, verbs::tells(call), code, t);
+        if ok && !open {
+            tail.extend(how_much(text, t));
+        }
+        out.push(line(did, &what, false, tail, w, t));
         if open {
             if width(&what) + 5 > w || cmd.contains('\n') {
                 out.extend(
@@ -935,6 +925,13 @@ fn tool_rows(
         }
         return out;
     }
+    if ok
+        && !open
+        && call.name == "task"
+        && let Some((how, act)) = helper(app, call)
+    {
+        return vec![line(did, &what, false, how, w, t).act(act)];
+    }
     let change = step.changes.iter().find(|c| owns(call, c));
     match change {
         Some(c) if ok => {
@@ -953,6 +950,16 @@ fn tool_rows(
             }
         }
         _ => {
+            let text = clean(output);
+            if let Some(did) = verbs::failed(call).filter(|_| !ok && !open) {
+                out.push(line(did, &what, false, vec![], w, t));
+                let why = Row::text(
+                    fit(&first_reason(&near(app, &text)), w.saturating_sub(2)),
+                    t.dim(),
+                );
+                out.push(why.indent(2));
+                return out;
+            }
             out.push(line(
                 did,
                 &what,
@@ -961,7 +968,6 @@ fn tool_rows(
                 w,
                 t,
             ));
-            let text = clean(output);
             if open {
                 out.extend(tail_rows(&text, OPEN_ROWS, w, t.dim(), t));
             } else if !ok {
@@ -970,6 +976,19 @@ fn tool_rows(
         }
     }
     out
+}
+
+/// How much a command printed, as nothing of it is shown.
+fn how_much(text: &str, t: &Theme) -> Option<Span<'static>> {
+    let n = text.lines().filter(|l| !l.trim().is_empty()).count();
+    (n > 1).then(|| Span::styled(format!("  {n} lines"), t.faint()))
+}
+
+/// What a person needs of a message that was written for the model: its first sentence.
+fn first_reason(text: &str) -> String {
+    let first = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+    let end = first.find(". ").unwrap_or(first.len());
+    one_line(first[..end].trim_end_matches('.')).replace('`', "")
 }
 
 fn file_of<'a>(files: &'a [DiffFile], c: &Change) -> Option<&'a DiffFile> {
@@ -1177,18 +1196,32 @@ fn extra_rows(app: &App, e: &Extra, open: bool, w: usize) -> Vec<Row> {
             wrap_plain(&line, w, t.dim())
         }
         Extra::Found(items) => found_rows(items, open, w, t),
-        Extra::Agent(id) => {
-            let Some(r) = app.runs.get(id) else {
-                return vec![];
-            };
-            let how = match r.state {
-                RunState::Failed => Span::styled("  broke off", t.gone),
-                RunState::Cancelled => Span::styled("  stopped", t.dim()),
-                _ => Span::styled(format!("  {}", super::clock(r.seconds(app.now))), t.faint()),
-            };
-            vec![line("Helper", &r.title, false, vec![how], w, t).act(Act::Go(At::Step(r.last)))]
-        }
+        Extra::Stopped => vec![Row::text("Stopped", t.dim())],
     }
+}
+
+/// The helper that a call handed work to, how it is doing, and the way to it.
+fn helper(app: &App, call: &ToolCall) -> Option<(Vec<Span<'static>>, Act)> {
+    let t = &app.theme;
+    let (_, _, title) = verbs::words(call);
+    let found = app
+        .runs
+        .values()
+        .filter(|r| r.parent.is_some() && r.title == title);
+    let r = found.max_by_key(|r| r.id)?;
+    let time = Span::styled(format!("  {}", super::clock(r.seconds(app.now))), t.faint());
+    let how = match r.state {
+        RunState::Failed => vec![Span::styled("  broke off", t.gone)],
+        RunState::Cancelled => vec![Span::styled("  stopped", t.dim())],
+        RunState::Done { .. } => vec![time],
+        _ => vec![Span::styled(format!("  {}", phrase(r)), t.faint()), time],
+    };
+    let at = if r.active() {
+        At::Live(r.id)
+    } else {
+        At::Step(r.last)
+    };
+    Some((how, Act::Go(at)))
 }
 
 // ---------------------------------------------------------------- the moving end
@@ -1246,7 +1279,8 @@ pub fn live_rows(app: &App, w: usize) -> Vec<Row> {
     }
     let mut tight = false;
     for tool in &r.tools {
-        let rows = live_tool(app, tool, w);
+        let waits = r.state == RunState::Waiting && tool.ended.is_none();
+        let rows = live_tool(app, tool, waits, w);
         let now = rows.len() == 1;
         if !(tight && now) {
             gap(&mut out);
@@ -1254,19 +1288,20 @@ pub fn live_rows(app: &App, w: usize) -> Vec<Row> {
         tight = now;
         out.extend(rows);
     }
-    // Those of a workflow are in the line about the crew.
-    let helper = |h: &&Run| h.parent == Some(r.id) && !app.desk.in_flow(h.id);
-    let helpers: Vec<&Run> = app.live().filter(helper).collect();
-    if !helpers.is_empty() {
-        gap(&mut out);
-        for h in helpers {
-            let doing = Span::styled(format!("  {}", phrase(h)), t.faint());
-            let time = Span::styled(format!("  {}", super::clock(h.seconds(app.now))), t.faint());
-            out.push(
-                line("Helper", &h.title, false, vec![doing, time], w, t)
-                    .act(Act::Go(At::Live(h.id))),
-            );
+    // Those that no line above speaks of. The agents of a workflow are in the line about the crew.
+    let told = |h: &Run| r.tools.iter().any(|c| verbs::words(&c.call).2 == h.title);
+    let others = app
+        .live()
+        .filter(|h| h.parent == Some(r.id) && !told(h) && !app.desk.in_flow(h.id));
+    for (i, h) in others.enumerate() {
+        if i == 0 {
+            gap(&mut out);
         }
+        let doing = Span::styled(format!("  {}", phrase(h)), t.faint());
+        let time = Span::styled(format!("  {}", super::clock(h.seconds(app.now))), t.faint());
+        out.push(
+            line("Helper", &h.title, false, vec![doing, time], w, t).act(Act::Go(At::Live(h.id))),
+        );
     }
     out
 }
@@ -1299,7 +1334,8 @@ fn fade_end(rows: &mut [Row], t: &Theme) {
     row.spans = spans(&soft);
 }
 
-fn live_tool(app: &App, tool: &LiveTool, w: usize) -> Vec<Row> {
+/// `waits`: the user has to say yes first.
+fn live_tool(app: &App, tool: &LiveTool, waits: bool, w: usize) -> Vec<Row> {
     let t = &app.theme;
     let (doing, did, what) = verbs::words(&tool.call);
     let command = verbs::command(&tool.call).is_some();
@@ -1308,15 +1344,24 @@ fn live_tool(app: &App, tool: &LiveTool, w: usize) -> Vec<Row> {
     {
         return vec![row];
     }
+    if let Some((how, act)) = helper(app, &tool.call).filter(|_| tool.call.name == "task") {
+        let verb = if tool.ended.is_some() { did } else { doing };
+        return vec![line(verb, &what, false, how, w, t).act(act)];
+    }
     let (text, code) = without_code(&tool.out);
     let mut out = vec![match tool.ended {
+        None if waits => line(verbs::wants(&tool.call), &what, !command, vec![], w, t),
         None => line(doing, &what, !command, vec![], w, t),
         Some(ok) => {
             let test = verbs::tells(&tool.call);
             if ok && verbs::quiet(&tool.call).is_some() {
                 Row::text(fit(&verbs::merged(&[&tool.call]), w), t.dim())
             } else {
-                line(did, &what, !command, verdict(ok, test, code, t), w, t)
+                let mut tail = verdict(ok, test, code, t);
+                if ok && command {
+                    tail.extend(how_much(text, t));
+                }
+                line(did, &what, !command, tail, w, t)
             }
         }
     }];
@@ -1347,10 +1392,15 @@ pub fn phrase(r: &Run) -> String {
         } else {
             why.as_str()
         };
+        // The time first, so that it stays when the rest is cut. The number of the error helps nobody here.
+        let why = why
+            .split_once(": ")
+            .filter(|w| w.0 == "429")
+            .map_or(why, |w| w.1);
         return if left > 0 {
-            format!("{why}, again in {}", super::clock(left))
+            format!("Goes on in {}: {why}", super::clock(left))
         } else {
-            format!("{why}, trying again")
+            format!("Trying again: {why}")
         };
     }
     match r.state {

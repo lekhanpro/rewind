@@ -198,9 +198,8 @@ fn placeholder(app: &App) -> String {
     if app.forks() {
         return "Try something else from here".into();
     }
-    const LESSONS: [&str; 6] = [
+    const LESSONS: [&str; 5] = [
         "What next?",
-        "What next? left goes back in time",
         "What next? @ names a file",
         "What next? ! runs a command of your own",
         "What next? /race tries it several times at once",
@@ -268,11 +267,14 @@ fn kept(app: &App, w: usize) -> Vec<Row> {
 fn ask_keys(app: &App) -> Vec<(&'static str, &'static str)> {
     let choose = ("↑ ↓", "choose");
     let q = app.asks.front();
+    // Enter only does something once an answer is marked.
+    let marked = app.mark.is_some();
     if q.is_some() && app.hits.ask_more {
         return vec![("space", "read on"), ("esc", "no")];
     }
     match q.and_then(|q| q.open.as_ref()) {
-        None => vec![choose, ("enter", "answer"), ("esc", "no")],
+        None if marked => vec![choose, ("enter", "answer"), ("esc", "no")],
+        None => vec![("↑ ↓", "or a number to choose"), ("esc", "no")],
         Some(o) if o.text.is_some() && !o.choices.is_empty() => {
             vec![("enter", "send"), ("esc", "back to the answers")]
         }
@@ -721,7 +723,13 @@ fn status_line(app: &App, buf: &mut Buffer, area: Rect) -> Option<Rect> {
         }
         return None;
     };
-    let mut tail = format!("{crowd}  {}", clock(since));
+    let waiting = matches!(app.at, At::Live(id) if race.is_none() && app.runs.get(&id).is_some_and(|r| r.wait.is_some()));
+    // One time at a time: the one that is left.
+    let mut tail = if waiting {
+        crowd
+    } else {
+        format!("{crowd}  {}", clock(since))
+    };
     if tokens > 0 {
         tail += &format!("  {} tokens", short(tokens));
     }
@@ -856,7 +864,11 @@ fn hint(app: &App) -> (&'static str, &'static str) {
         };
     }
     if let At::Live(_) = app.at {
-        return ("ctrl+o", "show more");
+        let folded = |a: &(Rect, crate::row::Act)| matches!(a.1, crate::row::Act::Toggle(_));
+        return match app.hits.acts.iter().any(folded) {
+            true => ("ctrl+o", "show more"),
+            false => ("/", "commands"),
+        };
     }
     let applied = app.applied.as_ref().map(|a| a.0);
     // Nobody should be talked into copying files whose test has just failed.
@@ -874,7 +886,7 @@ pub fn footer(app: &App, buf: &mut Buffer, area: Rect) {
     let t = &app.theme;
     let mut left = area.x;
     if app.plan {
-        left = put(buf, area, left, area.y, "plan", t.hot()) + 2;
+        left = put(buf, area, left, area.y, "Plan", t.hot()) + 2;
     }
     let right = if let Some((text, tone, until)) = &app.notice {
         let age = 5.0 - until.saturating_sub(app.now).as_secs_f32();
@@ -901,9 +913,12 @@ pub fn footer(app: &App, buf: &mut Buffer, area: Rect) {
         let keys = match racing(app) {
             _ if asked => ask_keys(app),
             true => race_keys(app),
+            false if app.popup.is_some() => {
+                vec![("↑ ↓", "choose"), ("enter", "select"), ("esc", "close")]
+            }
             false => travel_keys(app),
         };
-        if (app.travel.is_some() || racing(app) || asked)
+        if (app.travel.is_some() || racing(app) || asked || app.popup.is_some())
             && keys
                 .iter()
                 .map(|(k, v)| width(k) + width(v) + 4)
@@ -1006,6 +1021,8 @@ pub fn popup(app: &mut App, buf: &mut Buffer, band: Rect, all: Rect, beside: u16
     // The home screen has no line for the keys.
     let keys = (racing(app) && home).then(|| race_keys(app));
     let unchecked = app.armed.as_ref().is_some_and(|a| a.check.is_none());
+    let typed = app.editor.text();
+    let asking = app.models.is_none() && app.host.is_some() && typed.trim().is_empty();
     let p = app.popup.as_mut()?;
     let race = p.kind == Kind::Race;
     // At home the list takes the place of the line about mode and model. With the themes that line is about them.
@@ -1038,12 +1055,10 @@ pub fn popup(app: &mut App, buf: &mut Buffer, band: Rect, all: Rect, beside: u16
         return None;
     }
     // The themes have a last line about where the marked one comes from.
-    let credit = if p.kind != Kind::Theme || room < 4 {
-        0
-    } else if room < 5 || band.width > 140 {
-        1
-    } else {
-        2
+    let credit = match p.kind {
+        Kind::Theme if room >= 11 => 3,
+        Kind::Theme if room >= 8 => 2,
+        _ => 0,
     };
     // Whoever sees a full list has to know that it goes on.
     let more = (credit == 0 && p.list.len() > room && room >= 4) as usize;
@@ -1115,9 +1130,10 @@ pub fn popup(app: &mut App, buf: &mut Buffer, band: Rect, all: Rect, beside: u16
         let about = p.list.get(p.at).map_or("", |i| &i.args);
         let line = rect(
             area.x + 2 + 2 * glass as u16,
-            area.bottom(),
+            // Air before it, or it would look like one more to choose.
+            area.bottom() + 1,
             w.saturating_sub(4 + 4 * glass as u16),
-            credit as u16,
+            credit as u16 - 1,
         );
         let rows = wrap(
             &styled(about, t.faint()),
@@ -1126,7 +1142,7 @@ pub fn popup(app: &mut App, buf: &mut Buffer, band: Rect, all: Rect, beside: u16
             "",
             t.faint(),
         );
-        for (i, r) in rows.iter().take(credit).enumerate() {
+        for (i, r) in rows.iter().take(credit - 1).enumerate() {
             put_row(buf, line, line, line.y + i as u16, r);
         }
     }
@@ -1139,11 +1155,14 @@ pub fn popup(app: &mut App, buf: &mut Buffer, band: Rect, all: Rect, beside: u16
         area.width.saturating_sub(2 + inset + edge),
         area.height,
     );
+    let theme = p.kind == Kind::Theme;
     if p.list.is_empty() {
         let what = match p.kind {
-            Kind::Model | Kind::Runner => "No model has that name",
-            _ => "Nothing like that",
+            Kind::Find if typed.trim().is_empty() => "Type a word to look for".into(),
+            _ if asking => "Asking what there is".into(),
+            _ => format!("Nothing found for {}", one_line(&typed)),
         };
+        let what = &what;
         put(buf, inner, inner.x, inner.y, what, t.faint());
         return Some(sheet);
     }
@@ -1154,7 +1173,7 @@ pub fn popup(app: &mut App, buf: &mut Buffer, band: Rect, all: Rect, beside: u16
         .iter()
         .map(|i| {
             width(&i.label)
-                + if i.args.is_empty() || credit > 0 || narrow {
+                + if i.args.is_empty() || theme || narrow {
                     0
                 } else {
                     width(&i.args) + 1
@@ -1197,7 +1216,7 @@ pub fn popup(app: &mut App, buf: &mut Buffer, band: Rect, all: Rect, beside: u16
             x = put(buf, inner, x, y, c.encode_utf8(&mut [0; 4]), style);
             used += char_width(c);
         }
-        if !pick.args.is_empty() && credit == 0 && !narrow && used + 2 < col {
+        if !pick.args.is_empty() && !theme && !narrow && used + 2 < col {
             put(
                 buf,
                 inner,

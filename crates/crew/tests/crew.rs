@@ -540,7 +540,7 @@ fn going_back_shows_how_it_was_and_puts_the_crew_there() {
     for _ in 0..200 {
         d.key(KeyCode::Left);
     }
-    assert!(d.text().contains("At 0:00"));
+    assert!(d.text().contains("At 0s"));
     // Nothing can be answered or stopped in the past.
     assert_eq!(d.press("yxsp"), []);
     d.key(KeyCode::Esc);
@@ -674,14 +674,14 @@ fn the_tape_can_be_dragged() {
         at(MouseEventKind::Down(MouseButton::Left), 50),
         d.now,
     );
-    assert!(d.text().contains("At 1:"), "{}", d.text());
+    assert!(d.text().contains("At 1m "), "{}", d.text());
     // The track has moved under the pointer, which still holds it.
     d.view.mouse(
         &d.crew,
         at(MouseEventKind::Drag(MouseButton::Left), 30),
         d.now,
     );
-    assert!(d.text().contains("At 0:"), "{}", d.text());
+    assert!(d.text().contains("s: "), "{}", d.text());
     d.view.mouse(
         &d.crew,
         at(MouseEventKind::Drag(MouseButton::Left), 119),

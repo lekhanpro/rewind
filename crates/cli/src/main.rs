@@ -115,7 +115,9 @@ fn dispatch(cli: Cli) -> Result<u8> {
             }
             // An earlier session knows its model, and can be looked at without any.
             let earlier = cli.resume || cli.session.is_some();
-            if !earlier && setup::is_first_time(common) && !setup(setup::run(true))? {
+            // Without a sandbox nothing works, and that is easier to explain in plain text.
+            let text = || setup::is_first_time(common) && !setup::sandbox_works();
+            if !earlier && text() && !setup(setup::run(true))? {
                 return Ok(run::FAILED);
             }
             let (job, first) = setup(prepare_ui(&cli))?;
@@ -329,16 +331,23 @@ impl Job {
             match real() {
                 Ok(model) => model,
                 // Going through what was done needs no model.
-                Err(e) if id.is_some() && !common.headless => {
+                Err(e) if !common.headless && (id.is_some() || std::io::stdout().is_terminal()) => {
                     let e = format!("{e:#}");
                     let why = match &settings.user.model {
                         Some(_) => e.lines().next().unwrap_or_default().trim_end_matches('.'),
                         None => "no model is set up",
                     };
-                    let why = format!(
-                        "You can look at this session, but nobody can work in it yet: {why}. /model chooses a model."
-                    );
-                    news.push(why.clone());
+                    let why = match &id {
+                        Some(_) => format!(
+                            "You can look at this session, but nobody can work in it yet: {why}. /model chooses a model."
+                        ),
+                        None => {
+                            format!("Nobody can work here yet: {why}. /connect shows the ways.")
+                        }
+                    };
+                    if id.is_some() {
+                        news.push(why.clone());
+                    }
                     Arc::new(models::NoModel(why))
                 }
                 Err(e) => return Err(e),

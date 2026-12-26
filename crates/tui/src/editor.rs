@@ -459,6 +459,15 @@ impl Editor {
             };
             for p in piece {
                 let w = char_width(p.0);
+                if p.0 == ' '
+                    && col + w > width
+                    && rows.last().is_some_and(|r| r.last() != Some(&(' ', false)))
+                {
+                    // It stays at the end of the full row, where nobody sees it, or the next one would begin with it.
+                    rows.last_mut().expect("never empty").push(p);
+                    col = width;
+                    continue;
+                }
                 if col + w > width {
                     let row = rows.last_mut().expect("never empty");
                     let space = row.iter().rposition(|c| c.0 == ' ');
@@ -486,7 +495,7 @@ impl Editor {
             held = Some((rows.len() - 1, rows[rows.len() - 1].len()));
         }
         if let Some((r, i)) = held {
-            cursor = (wide(&rows[r][..i]), r);
+            cursor = (wide(&rows[r][..i]).min(width), r);
         }
         (rows, cursor)
     }

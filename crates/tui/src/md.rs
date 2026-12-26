@@ -1,8 +1,8 @@
 //! Light markdown and code colouring. Input is already cleaned.
 
 use crate::{
-    clean::char_width,
-    row::{Join, Row, Styled, chop, spans, styled, wrap},
+    clean::{char_width, width},
+    row::{Row, Styled, folded, styled, wrap},
     theme::Theme,
 };
 use ratatui::{
@@ -18,6 +18,7 @@ fn inline(s: &str, base: Style, t: &Theme) -> Styled {
         for (mark, style) in [
             ("`", base.fg(t.warm)),
             ("**", base.add_modifier(Modifier::BOLD)),
+            ("~~", base.add_modifier(Modifier::CROSSED_OUT)),
             ("*", base.add_modifier(Modifier::ITALIC)),
             ("_", base.add_modifier(Modifier::ITALIC)),
         ] {
@@ -108,11 +109,8 @@ pub fn render(text: &str, max: usize, t: &Theme) -> Vec<Row> {
                 .iter()
                 .flat_map(|s| styled(&s.content, s.style))
                 .collect();
-            for (i, part) in chop(&line, max.saturating_sub(2)).into_iter().enumerate() {
-                let mut row = Row::new(spans(&part)).indent(2);
-                row.join = if i == 0 { Join::Line } else { Join::Glue };
-                out.push(row);
-            }
+            let rows = folded(&line, max.saturating_sub(2));
+            out.extend(rows.into_iter().map(|r| r.indent(2)));
             continue;
         }
         let indent = " ".repeat((raw.len() - body.len()).min(8));
@@ -167,7 +165,8 @@ pub fn render(text: &str, max: usize, t: &Theme) -> Vec<Row> {
     out
 }
 
-/// A table as aligned columns under a quiet header. One that does not fit is wrapped as plain text.
+/// A table as aligned columns under a quiet header. Where it is too wide, the widest columns give way and wrap; with too many of them,
+/// each row becomes a small list.
 fn grid(lines: &[&str], max: usize, t: &Theme) -> Vec<Row> {
     let cells = |l: &str| -> Vec<String> {
         let l = l.trim().trim_start_matches('|');
@@ -183,6 +182,15 @@ fn grid(lines: &[&str], max: usize, t: &Theme) -> Vec<Row> {
     };
     let all: Vec<Vec<String>> = lines.iter().map(|l| cells(l)).collect();
     let headed = all.get(1).is_some_and(|c| rule(c));
+    // 0 left, 1 centre, 2 right.
+    let side = |k: usize| {
+        let mark = all.get(1).filter(|_| headed).and_then(|r| r.get(k));
+        mark.map_or(0, |m| match (m.starts_with(':'), m.ends_with(':')) {
+            (true, true) => 1,
+            (false, true) => 2,
+            _ => 0,
+        })
+    };
     let rows: Vec<Vec<Styled>> = all
         .iter()
         .filter(|c| !rule(c))
@@ -194,7 +202,7 @@ fn grid(lines: &[&str], max: usize, t: &Theme) -> Vec<Row> {
         .collect();
     let wide = |c: &Styled| c.iter().map(|c| char_width(c.0)).sum::<usize>();
     let n = rows.iter().map(Vec::len).max().unwrap_or(0);
-    let cols: Vec<usize> = (0..n)
+    let mut cols: Vec<usize> = (0..n)
         .map(|i| {
             rows.iter()
                 .filter_map(|r| r.get(i))
@@ -203,25 +211,67 @@ fn grid(lines: &[&str], max: usize, t: &Theme) -> Vec<Row> {
                 .unwrap_or(0)
         })
         .collect();
-    let total = cols.iter().sum::<usize>() + n.saturating_sub(1) * 3;
-    if total > max {
-        return lines
-            .iter()
-            .flat_map(|l| wrap(&styled(l, t.text()), max, "", "  ", t.text()))
-            .collect();
+    let gaps = n.saturating_sub(1) * 3;
+    let sum = |c: &[usize]| c.iter().sum::<usize>() + gaps;
+    const LEAST: usize = 8;
+    while sum(&cols) > max {
+        let Some(widest) = (0..n).max_by_key(|&k| cols[k]).filter(|&k| cols[k] > LEAST) else {
+            return listed(&rows, headed, max, t);
+        };
+        cols[widest] -= 1;
     }
+    let total = sum(&cols);
     let mut out = vec![];
     for (i, r) in rows.iter().enumerate() {
-        let mut line: Styled = vec![];
-        for (k, c) in r.iter().enumerate() {
-            line.extend_from_slice(c);
-            if k + 1 < r.len() {
-                line.extend(styled(&" ".repeat(cols[k] - wide(c) + 3), t.text()));
+        let cells: Vec<Vec<Row>> = r
+            .iter()
+            .enumerate()
+            .map(|(k, c)| wrap(c, cols[k].max(2), "", "", t.text()))
+            .collect();
+        let high = cells.iter().map(Vec::len).max().unwrap_or(0);
+        for y in 0..high {
+            let mut line: Vec<Span<'static>> = vec![];
+            for (k, c) in cells.iter().enumerate() {
+                let part = c.get(y).map(|r| r.spans.clone()).unwrap_or_default();
+                let used: usize = part.iter().map(|s| width(&s.content)).sum();
+                let left = cols[k].saturating_sub(used);
+                let before = [0, left / 2, left][side(k)];
+                line.push(Span::raw(" ".repeat(before)));
+                line.extend(part);
+                if k + 1 < cells.len() {
+                    line.push(Span::raw(" ".repeat(left - before + 3)));
+                }
             }
+            line.retain(|s| !s.content.is_empty());
+            out.push(Row::new(line));
         }
-        out.push(Row::new(spans(&line)));
         if headed && i == 0 {
             out.push(Row::text("─".repeat(total), Style::new().fg(t.rule)));
+        } else if high > 1 && i + 1 < rows.len() {
+            out.push(Row::default());
+        }
+    }
+    out
+}
+
+/// A table with too many columns: a small list for each of its rows.
+fn listed(rows: &[Vec<Styled>], headed: bool, max: usize, t: &Theme) -> Vec<Row> {
+    let (head, body) = match rows.split_first() {
+        Some((head, body)) if headed => (Some(head), body),
+        _ => (None, rows),
+    };
+    let mut out = vec![];
+    for (i, r) in body.iter().enumerate() {
+        if i > 0 {
+            out.push(Row::default());
+        }
+        for (k, c) in r.iter().enumerate().filter(|c| !c.1.is_empty()) {
+            let mut line = head.and_then(|h| h.get(k)).cloned().unwrap_or_default();
+            if !line.is_empty() {
+                line.extend(styled("  ", t.dim()));
+            }
+            line.extend_from_slice(c);
+            out.extend(wrap(&line, max, "", "  ", t.text()));
         }
     }
     out
@@ -347,5 +397,51 @@ mod tests {
                 .iter()
                 .all(|l| width(l) <= 8)
         );
+    }
+}
+
+#[cfg(test)]
+mod wide {
+    use super::*;
+    use crate::{Colors, Mode};
+
+    #[test]
+    fn a_table_that_does_not_fit_stays_a_table() {
+        let t = Theme::new(Mode::Dark, Colors::True);
+        let text = "| File | What it does | Lines |\n|:--|:--|--:|\n| `a.py` | Checks both of them with prices of whole cents | 120 |\n| b.py | Prints | 7 |";
+        let rows: Vec<String> = render(text, 40, &t).iter().map(Row::plain).collect();
+        assert!(rows.iter().all(|r| width(r) <= 40), "{rows:#?}");
+        assert!(
+            !rows.iter().any(|r| r.contains('|') || r.contains('`')),
+            "{rows:#?}"
+        );
+        // Numbers stand at the right.
+        assert!(
+            rows.last().unwrap().trim_end().ends_with("    7"),
+            "{rows:#?}"
+        );
+        let many = format!(
+            "|{}\n|{}\n|{}",
+            " head |".repeat(12),
+            "--|".repeat(12),
+            " cell |".repeat(12)
+        );
+        let rows: Vec<String> = render(&many, 40, &t).iter().map(Row::plain).collect();
+        assert_eq!(rows.len(), 12);
+        assert_eq!(rows[0], "head  cell");
+    }
+
+    #[test]
+    fn long_code_breaks_after_a_word_and_copies_whole() {
+        let t = Theme::new(Mode::Dark, Colors::True);
+        let code = "    total = price * quantity if quantity > minimum else 0";
+        let rows = render(&format!("```py\n{code}\n```"), 40, &t);
+        assert!(rows.len() > 1 && rows.iter().all(|r| r.width() <= 40));
+        let whole: String = rows
+            .iter()
+            .map(|r| r.plain().chars().skip(r.lead as usize).collect::<String>())
+            .collect();
+        assert_eq!(whole, code);
+        assert!(rows[0].plain().ends_with(' '), "{:?}", rows[0].plain());
     }
 }

@@ -176,6 +176,35 @@ fn first_line(text: &str) -> String {
     one_line(text.lines().next().unwrap_or(""))
 }
 
+/// The same while the user is asked whether it may.
+pub fn wants(call: &ToolCall) -> &'static str {
+    match call.name.as_str() {
+        "read" => "Wants to read",
+        "write" => "Wants to write",
+        "edit" => "Wants to edit",
+        "bash" => "Wants to run",
+        "check" => "Wants to check with",
+        "fetch" => "Wants to fetch",
+        "task" => "Wants to hand over",
+        "workflow" => "Wants to run the workflow",
+        "remember" => "Wants to remember",
+        "job" => "Wants to keep running",
+        _ => "Wants to use",
+    }
+}
+
+/// A call that was made and did not work.
+pub fn failed(call: &ToolCall) -> Option<&'static str> {
+    Some(match call.name.as_str() {
+        "read" => "Could not read",
+        "write" => "Could not write",
+        "edit" => "Could not edit",
+        "ls" => "Could not list",
+        "fetch" => "Could not fetch",
+        _ => return None,
+    })
+}
+
 /// What a refused call would have done.
 pub fn undone(call: &ToolCall) -> &'static str {
     match call.name.as_str() {

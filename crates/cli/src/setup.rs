@@ -549,6 +549,10 @@ pub fn run(first_time: bool) -> Result<bool> {
     Ok(true)
 }
 
+pub fn sandbox_works() -> bool {
+    rw_layers::doctor().iter().all(|c| c.1.is_ok())
+}
+
 fn sandbox(talk: &Talk) -> bool {
     let checks = rw_layers::doctor();
     let Some((name, Err(error))) = checks.iter().find(|(_, r)| r.is_err()) else {

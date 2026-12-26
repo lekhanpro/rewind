@@ -294,15 +294,12 @@ fn openrouter_gives_a_key_of_its_own() {
 fn a_model_on_this_machine_is_one_enter_away() {
     let w = World::new(ollama());
     let (_, text) = w.terminal(
-        &[],
+        &["setup"],
         json!([
-            ["Welcome", ""],
             // Not the poet, who cannot call tools.
             ["There is a model on this machine: coder:30b (Ollama", ""],
             ["Use it? There is one more here. [Y/n]", "\n"],
             ["Ready, with ollama/coder:30b", ""],
-            // The interface.
-            ["\u{1b}[?1049h", null],
         ]),
     );
     assert!(text.contains("nothing leaves this machine"), "{text}");
@@ -321,6 +318,26 @@ fn a_model_on_this_machine_is_one_enter_away() {
     assert!(
         text.contains(&format!("coder:30b at http://127.0.0.1:{}/v1", w.local)),
         "{text}"
+    );
+}
+
+/// Without a model the interface opens all the same, and shows the ways to get one.
+#[test]
+fn the_first_start_shows_where_models_come_from() {
+    let w = World::new(ollama());
+    w.terminal(
+        &[],
+        json!([
+            ["\u{1b}[?1049h", ""],
+            ["Where should the model come from?", ""],
+            ["coder:30b", "\r"],
+            ["What should we change?", null],
+        ]),
+    );
+    let config = w.config();
+    assert!(
+        config.contains("\nmodel = \"ollama/coder:30b\"\n"),
+        "{config}"
     );
 }
 

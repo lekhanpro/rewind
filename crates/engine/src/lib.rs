@@ -324,6 +324,8 @@ struct Learned {
     sees: Option<Sees>,
     /// Real tokens for each one guessed.
     scale: Option<f64>,
+    /// The most tokens that go into a request, once the server refused one as too long.
+    most: Option<usize>,
 }
 
 impl Choice {
@@ -903,6 +905,10 @@ impl Engine {
             let model = models.connect(asked.as_deref(), effort.as_deref())?;
             let limit = models.context_tokens(asked.as_deref());
             let sees = models.sees(asked.as_deref());
+            // Chosen again, it may have been given more.
+            if let Some(known) = lock(&self.learned).get_mut(&model.name()) {
+                known.most = None;
+            }
             *now = Choice {
                 sees,
                 context_tokens: limit.unwrap_or(self.opts.context_tokens),

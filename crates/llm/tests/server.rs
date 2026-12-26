@@ -357,6 +357,31 @@ async fn openai_odd_endings() {
 }
 
 #[tokio::test]
+async fn a_conversation_that_does_not_fit_is_an_error_of_its_own() {
+    let said = |m: &str| Status(400, "", json!({"error": {"message": m}}).to_string());
+    let coded = json!({"error": {"code": "context_length_exceeded", "message": "Too much."}});
+    let server = server(
+        Kind::OpenAi,
+        "m",
+        vec![
+            said("prompt is too long: 208310 tokens > 200000 maximum"),
+            Status(400, "", coded.to_string()),
+            Stream(data(&[coded]), 50),
+            said("something else is wrong"),
+        ],
+    )
+    .await;
+    for limit in [Some(200_000), None, None] {
+        let error = server.ask(hello()).await.0.unwrap_err();
+        assert!(format!("{error:#}").contains("compact it"), "{error:#}");
+        let long = error.downcast_ref::<rw_llm::TooLong>();
+        assert_eq!(long.expect("it does not fit").limit, limit);
+    }
+    let error = server.ask(hello()).await.0.unwrap_err();
+    assert!(error.downcast_ref::<rw_llm::TooLong>().is_none());
+}
+
+#[tokio::test]
 async fn openai_learns_what_a_server_refuses() {
     let good = || Stream(data(&[delta(json!({"content": "ok"})), end("stop")]), 50);
     let refuse = |m: &str| Status(400, "", json!({"error": {"message": m}}).to_string());

@@ -30,7 +30,7 @@ use serde_json::{Value, json};
 use std::{fmt, sync::Arc};
 
 pub use env::{from_env, from_lookup};
-pub use http::{Interrupted, NO_LIST, Timing};
+pub use http::{Interrupted, NO_LIST, Timing, TooLong};
 pub use login::{Login, NoToken};
 pub use models::{ModelInfo, Price, Rates, model_info};
 

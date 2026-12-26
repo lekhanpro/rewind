@@ -363,6 +363,8 @@ pub enum Act {
     /// Says it, but hits the output limit.
     Truncate(&'static str),
     Fail(&'static str),
+    /// The server says that the conversation does not fit, and how much would.
+    TooLong(Option<usize>),
     /// Streams the first text, then fails with the second.
     Break(&'static str, &'static str),
     /// Streams it, then the connection is gone.
@@ -476,6 +478,10 @@ impl Provider for FakeModel {
                 reply.usage.input = input;
             }
             Act::Fail(text) => bail!(text),
+            Act::TooLong(limit) => {
+                let reason = "400: prompt is too long".into();
+                bail!(rw_llm::TooLong { reason, limit })
+            }
             Act::Break(text, why) => {
                 out.send(Delta::Text(text.into())).await?;
                 bail!(why)

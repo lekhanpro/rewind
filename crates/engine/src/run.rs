@@ -61,6 +61,10 @@ pub struct Run {
     pub sees: Sees,
     pub max_turns: u32,
     pub context_tokens: usize,
+    /// The next request must be smaller than that, as the last one was refused.
+    tight: Option<usize>,
+    /// How many tokens the last request had, by our guess.
+    sent: usize,
     /// What the user has just said, for the hooks on it.
     pub prompt: Option<String>,
     /// What was found in files when this run began.
@@ -180,7 +184,9 @@ impl Run {
             let wish = (now.asked.clone(), now.effort.clone());
             (now.model.clone(), now.context_tokens, now.sees, guest, wish)
         };
-        let sees = engine.learned(&*model).sees.unwrap_or(sees);
+        let learned = engine.learned(&*model);
+        let sees = learned.sees.unwrap_or(sees);
+        let context_tokens = learned.at_most(context_tokens);
         let max_turns = engine.opts.max_turns;
         Self {
             engine,
@@ -193,6 +199,8 @@ impl Run {
             sees,
             max_turns,
             context_tokens,
+            tight: None,
+            sent: 0,
             prompt: None,
             follows: false,
             wish,
@@ -225,7 +233,9 @@ impl Run {
     }
 
     pub fn set_model(&mut self, model: Arc<dyn Provider>) {
-        self.sees = self.engine.learned(&*model).sees.unwrap_or(self.sees);
+        let learned = self.engine.learned(&*model);
+        self.sees = learned.sees.unwrap_or(self.sees);
+        self.context_tokens = learned.at_most(self.context_tokens);
         self.model = model;
     }
 
@@ -534,8 +544,9 @@ impl Run {
         }
         let now = lock(&self.engine.model);
         if Arc::ptr_eq(&now.model, &self.model) {
-            self.context_tokens = now.context_tokens;
-            self.sees = self.engine.learned(&*self.model).sees.unwrap_or(now.sees);
+            let learned = self.engine.learned(&*self.model);
+            self.context_tokens = learned.at_most(now.context_tokens);
+            self.sees = learned.sees.unwrap_or(now.sees);
         }
     }
 
@@ -903,6 +914,19 @@ impl Run {
             Err(e) if self.unsaved.is_empty() => e,
             other => return other,
         };
+        if let Some(long) = error.downcast_ref::<rw_llm::TooLong>() {
+            let limit = long.limit;
+            return match self.make_room(parts, limit).await? {
+                None => Ok(None),
+                Some(false) => Err(error),
+                // Once. When that is refused as well, the user has to decide.
+                Some(true) => {
+                    let reply = self.request(layer, parts).await;
+                    self.tight = None;
+                    reply
+                }
+            };
+        }
         // Some models cannot look at files, and only an error tells. Without another way, every later request would
         // fail in the same place.
         let Some(sees) = turned_down(parts, &error) else {
@@ -931,6 +955,50 @@ impl Run {
         });
         let parts = self.present(parts.collect());
         self.request(layer, &parts).await
+    }
+
+    /// The server says that the last request was too long: makes the conversation shorter than we thought it had to be.
+    /// False when that is not possible, None when cancelled.
+    async fn make_room(
+        &mut self,
+        parts: &[Part],
+        limit: Option<usize>,
+    ) -> anyhow::Result<Option<bool>> {
+        let engine = self.engine.clone();
+        let system = self.system.as_ref().map_or(0, |s| s.len());
+        let fixed = context::estimate(system) + context::specs_size(&self.tools);
+        if !engine.opts.compaction.auto || self.sent <= fixed {
+            return Ok(Some(false));
+        }
+        let name = self.model.name();
+        let scale = engine.learned(&*self.model).scale.unwrap_or(1.0);
+        let sent = (self.sent as f64 * scale) as usize;
+        // The reply needs room, too, and all of this is a guess.
+        let most = limit.map_or(usize::MAX, |l| l / 10 * 9).min(sent / 10 * 9);
+        let old = self.context_tokens;
+        self.context_tokens = most.min(old);
+        self.tight = Some(match limit {
+            Some(_) => most.min(sent / 4 * 3),
+            // Half of what can be made shorter.
+            None => ((fixed + self.sent) as f64 / 2.0 * scale) as usize,
+        });
+        let Some(messages) = self.fitting(parts, fixed).await? else {
+            return Ok(None);
+        };
+        if fixed + context::size(&messages) >= self.sent {
+            // The last message alone is too long.
+            (self.context_tokens, self.tight) = (old, None);
+            return Ok(Some(false));
+        }
+        lock(&engine.learned).entry(name.clone()).or_default().most = Some(self.context_tokens);
+        engine.notice(
+            "Made room",
+            format!(
+                "The conversation was too long for {name}, so its older parts were shortened, and it is asked again. The \
+                 session keeps all of it."
+            ),
+        );
+        Ok(Some(true))
     }
 
     /// Tells who is answering, so that a wait can be cut short there.
@@ -982,6 +1050,7 @@ impl Run {
             return Ok(None);
         };
         let estimate = fixed + context::size(&messages);
+        self.sent = estimate;
         let request = Request {
             system,
             messages,
@@ -1093,7 +1162,10 @@ impl Run {
             );
             return Ok(Some(messages));
         }
-        let share = self.context_tokens as f64 * compaction.at_percent as f64 / 100.0;
+        let share = match self.tight {
+            Some(tight) => tight as f64,
+            None => self.context_tokens as f64 * compaction.at_percent as f64 / 100.0,
+        };
         let limit = (share / scale) as usize;
         let budget = limit.saturating_sub(fixed) / 100 * compaction.keep_percent as usize;
         let mut before = None;
@@ -1859,6 +1931,12 @@ fn turned_down(parts: &[Part], error: &anyhow::Error) -> Option<Sees> {
         pictures: Some(false),
         pdfs: Some(false),
     })
+}
+
+impl crate::Learned {
+    fn at_most(&self, tokens: usize) -> usize {
+        self.most.map_or(tokens, |most| most.min(tokens))
+    }
 }
 
 impl Engine {

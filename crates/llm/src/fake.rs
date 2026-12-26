@@ -120,6 +120,8 @@ pub struct Options {
     pub calls: Calls,
     /// Behave like Ollama that gives its models this much context.
     pub ollama_context: Option<u64>,
+    /// Refuse requests with more than this many tokens, at four bytes each.
+    pub context: Option<usize>,
     /// Refuse requests without this key.
     pub key: Option<String>,
 }
@@ -387,7 +389,18 @@ async fn serve(mut socket: TcpStream, state: &State) -> anyhow::Result<()> {
                 let (status, body) = refuse(status, "This error was asked for.");
                 Some((status, String::new(), body))
             }
-            _ => None,
+            _ => match state.options.context {
+                Some(most) if got.body.len() / 4 > most => {
+                    let message = format!(
+                        "This model's maximum context length is {most} tokens. However, your messages resulted in {} \
+                         tokens.",
+                        got.body.len() / 4
+                    );
+                    let (status, body) = refuse(400, &message);
+                    Some((status, String::new(), body))
+                }
+                _ => None,
+            },
         };
         if let Some((status, extra, body)) = trouble {
             answer(&mut socket, status, &extra, &body).await?;

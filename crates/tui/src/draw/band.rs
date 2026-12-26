@@ -287,7 +287,11 @@ fn ask_keys(app: &App) -> Vec<(&'static str, &'static str)> {
     let folded = q.is_some_and(|q| !q.unfolded && !q.more.is_empty());
     match q.and_then(|q| q.open.as_ref()) {
         None if folded && !marked => {
-            vec![choose, ("space", "shows more"), ("esc", "no")]
+            vec![
+                ("↑ ↓", "or a number to choose"),
+                ("space", "shows more"),
+                ("esc", "no"),
+            ]
         }
         None if marked => vec![choose, ("enter", "answer"), ("esc", "no")],
         None => vec![("↑ ↓", "or a number to choose"), ("esc", "no")],

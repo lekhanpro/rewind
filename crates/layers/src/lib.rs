@@ -35,6 +35,22 @@ pub use doctor::{doctor, doctor_in};
 pub use limits::Limits;
 pub use service::{Host, Job, Moved, Net, Opened, Service, Stay};
 
+/// Removes a folder of ours with all that is in it. Links in it are removed and never followed. Copes with folders that
+/// nobody may list, such as the kernel leaves behind.
+pub fn remove_folder(dir: &std::path::Path) -> anyhow::Result<()> {
+    // Links on the way to it are the user's own.
+    let place = match (dir.parent(), dir.file_name()) {
+        (Some(parent), Some(name)) => parent.canonicalize()?.join(name),
+        _ => anyhow::bail!("{} is not a folder", dir.display()),
+    };
+    anyhow::ensure!(
+        place.symlink_metadata()?.is_dir(),
+        "{} is not a folder",
+        dir.display()
+    );
+    fsx::remove(&place)
+}
+
 use anyhow::{Context, Result, bail, ensure};
 use apply::{Backups, Entry, Planned, Side};
 use async_trait::async_trait;

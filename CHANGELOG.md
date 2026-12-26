@@ -2,6 +2,10 @@
 
 Notable changes for people who use Rewind. Versions follow [Semantic Versioning](https://semver.org); before 1.0 a new minor version may change settings and commands.
 
+## Unreleased
+
+- `/rename` gives a session a name of your own, ctrl+x in the list of `/sessions` deletes one, and both lists say how much room each takes. `rewind sessions` has `--rename`, `--delete` and `--clean` for the same.
+
 ## 0.1.0 (2026-12-26)
 
 The first version.

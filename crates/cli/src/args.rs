@@ -69,12 +69,8 @@ pub enum Cmd {
   4    finished, but the result could not be applied
   130  interrupted")]
     Run(RunArgs),
-    /// List the sessions of this project.
-    Sessions {
-        /// This project was in another folder before, which is gone. Take its sessions over.
-        #[arg(long, value_name = "OLD_FOLDER")]
-        from: Option<PathBuf>,
-    },
+    /// List the sessions of this project, rename one, or delete some.
+    Sessions(SessionsArgs),
     /// Write a session as readable markdown.
     Export(ExportArgs),
     /// Show the MCP servers in your config, and agree to new ones.
@@ -137,6 +133,23 @@ pub enum Cmd {
     Completions { shell: clap_complete::Shell },
     /// Show the manual.
     Man,
+}
+
+#[derive(Args, Debug, Clone, Default)]
+#[group(multiple = false)]
+pub struct SessionsArgs {
+    /// This project was in another folder before, which is gone. Take its sessions over.
+    #[arg(long, value_name = "OLD_FOLDER")]
+    pub from: Option<PathBuf>,
+    /// Call a session something else. An empty name brings the first one back.
+    #[arg(long, num_args = 2, value_names = ["ID", "NAME"])]
+    pub rename: Option<Vec<String>>,
+    /// Delete a session with everything in it. Your folder stays as it is.
+    #[arg(long, value_name = "ID")]
+    pub delete: Option<String>,
+    /// Show the sessions that nobody used for some days, 30 if you do not say, and delete them after a yes.
+    #[arg(long, value_name = "DAYS", num_args = 0..=1, default_missing_value = "30")]
+    pub clean: Option<u32>,
 }
 
 #[derive(Args, Debug, Clone)]

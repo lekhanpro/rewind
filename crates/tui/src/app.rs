@@ -8,7 +8,7 @@ use crate::{
     draw::{Hits, talk::Talk},
     editor::{Editor, Vim},
     lanes::{Lanes, place},
-    popup::Popup,
+    popup::{Kind, Popup},
     row::Row,
     theme::{Mode, Theme},
 };
@@ -192,6 +192,11 @@ pub enum Confirm {
         id: String,
         files: u32,
     },
+    /// An earlier session.
+    Delete {
+        id: String,
+        title: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -275,6 +280,10 @@ pub enum Effect {
     ListModels,
     /// And for earlier sessions.
     ListSessions,
+    /// And for what they take on the disk.
+    WeighSessions,
+    /// The user has agreed to it.
+    DeleteSession(String),
     /// Something about models and accounts.
     Connect(crate::connect::Ask),
     /// Ask the host about plugins and MCP servers.
@@ -339,6 +348,10 @@ pub struct App {
     pub popup: Option<Popup>,
     pub actions: Vec<Action>,
     pub sessions: Vec<SessionInfo>,
+    /// What they take on the disk, by their ids.
+    pub(crate) sizes: HashMap<String, String>,
+    /// Those being deleted, with their places in the list, in case that does not work.
+    pub(crate) going: Vec<(usize, SessionInfo)>,
     pub can_switch: bool,
     /// None until the user first asks for them.
     pub models: Option<Vec<ModelChoice>>,
@@ -506,6 +519,8 @@ impl App {
             popup: None,
             actions: vec![],
             sessions: vec![],
+            sizes: HashMap::new(),
+            going: vec![],
             can_switch: opts.can_switch,
             models: None,
             guests: None,
@@ -1755,6 +1770,37 @@ impl App {
         self.editor.remember_older(&asked);
         self.sessions = list;
         self.dirty = true;
+    }
+
+    pub fn set_sizes(&mut self, sizes: Vec<(String, String)>) {
+        let clean = |(id, size): (String, String)| (id, one_line(&size));
+        self.sizes = sizes.into_iter().map(clean).collect();
+        if let Some(p) = self.popup.as_ref().filter(|p| p.kind == Kind::Session) {
+            let (at, top, moved) = (p.at, p.top, p.moved);
+            self.refresh_popup();
+            if let Some(p) = &mut self.popup {
+                (p.at, p.top, p.moved) = (at, top, moved);
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// A session the user wanted gone, with the room that made or why it is still there.
+    pub fn deleted(&mut self, id: &str, result: Result<String, String>) {
+        let at = self.going.iter().position(|g| g.1.id == id);
+        let old = at.map(|at| self.going.remove(at));
+        match result {
+            Ok(room) => self.say(
+                format!("Deleted. {} are free again", one_line(&room)),
+                Tone::Good,
+            ),
+            Err(e) => {
+                self.say(one_line(&e), Tone::Bad);
+                if let Some((at, old)) = old {
+                    self.sessions.insert(at.min(self.sessions.len()), old);
+                }
+            }
+        }
     }
 
     pub fn set_models(&mut self, found: Result<Vec<ModelChoice>, String>) {

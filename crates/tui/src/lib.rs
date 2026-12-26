@@ -38,6 +38,9 @@ pub use theme::{Colors, Mode, Theme};
 use rw_core::Usage;
 use std::{fmt, future::Future, pin::Pin, sync::Arc};
 
+/// An answer that takes a moment.
+pub type Later<T> = Pin<Box<dyn Future<Output = T> + Send>>;
+
 /// What the interface can ask of the program around it.
 pub trait Host: Send + Sync {
     /// The models to choose from. Only called when the user opens that list, since it may go over the network.
@@ -45,6 +48,18 @@ pub trait Host: Send + Sync {
     /// Earlier sessions of the project, newest first. Read in the background, since they can be long.
     fn past(&self) -> Pin<Box<dyn Future<Output = Vec<SessionInfo>> + Send>> {
         Box::pin(async { vec![] })
+    }
+    /// What sessions take on the disk, by their ids. Only called when the user opens the list of them.
+    fn sizes(&self) -> Later<Vec<(String, String)>> {
+        Box::pin(async { vec![] })
+    }
+    /// Gives the open session a name, and says what it is called now. An empty name takes the user's own away.
+    fn rename(&self, _name: &str) -> Result<String, String> {
+        Err("Sessions cannot be renamed here".into())
+    }
+    /// Deletes an earlier session for good. Says how much room that made.
+    fn delete(&self, _id: &str) -> Later<Result<String, String>> {
+        Box::pin(async { Err("Sessions cannot be deleted here".into()) })
     }
     /// Dollars for one reply, where the price is known. `model` is None for the one the session started with.
     fn cost(&self, model: Option<&str>, usage: &Usage) -> Option<f64>;

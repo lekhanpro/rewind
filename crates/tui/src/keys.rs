@@ -189,8 +189,13 @@ impl App {
                     return self.effects.push(Effect::Clipboard);
                 }
                 KeyCode::Char('z') => return self.effects.push(Effect::Suspend),
-                // In the list of programs it stops one.
-                KeyCode::Char('x') if self.popup.as_ref().is_none_or(|p| p.kind != Kind::Jobs) => {
+                // In the list of programs it stops one, and in that of sessions it deletes one.
+                KeyCode::Char('x')
+                    if self
+                        .popup
+                        .as_ref()
+                        .is_none_or(|p| !matches!(p.kind, Kind::Jobs | Kind::Session)) =>
+                {
                     self.chord = true;
                     return self.say("ctrl+e now opens your editor", Tone::Plain);
                 }
@@ -673,7 +678,33 @@ impl App {
                 Tone::Bad,
             ),
             Confirm::Unapply { .. } => {}
+            Confirm::Delete { id, .. } => {
+                if yes && let Some(at) = self.sessions.iter().position(|s| s.id == id) {
+                    self.going.push((at, self.sessions.remove(at)));
+                    self.effects.push(Effect::DeleteSession(id));
+                }
+                // Where the user was, for the next one.
+                if !self.sessions.is_empty() {
+                    self.choose(Kind::Session);
+                }
+            }
         }
+    }
+
+    /// The marked session is to go, if the user says so once more.
+    fn ask_delete(&mut self) {
+        let marked = self.popup.as_ref().and_then(|p| p.list.get(p.at));
+        let Some((id, title)) = marked.map(|p| (p.value.clone(), p.label.clone())) else {
+            return;
+        };
+        if self.host.is_none() || !self.can_switch {
+            return self.say("Sessions cannot be deleted here", Tone::Plain);
+        }
+        self.close_popup();
+        self.confirm = Some(Confirm::Delete { id, title });
+        self.ask_anew();
+        self.notice = None;
+        self.moving(ms(200));
     }
 
     fn page_key(&mut self, code: KeyCode, ctrl: bool) {
@@ -914,6 +945,7 @@ impl App {
             }
             KeyCode::Delete if kind == Some(Kind::Jobs) => self.stop_job(),
             KeyCode::Char('x') if ctrl && kind == Some(Kind::Jobs) => self.stop_job(),
+            KeyCode::Char('x') if ctrl && kind == Some(Kind::Session) => self.ask_delete(),
             KeyCode::Up => self.popup_move(-1),
             KeyCode::Down => self.popup_move(1),
             KeyCode::Char('p') if ctrl => self.popup_move(-1),
@@ -1356,7 +1388,23 @@ impl App {
             "sessions" if self.sessions.is_empty() => {
                 self.say("This is the first session here", Tone::Plain);
             }
-            "sessions" => self.choose(Kind::Session),
+            "sessions" => {
+                if self.host.is_some() {
+                    self.effects.push(Effect::WeighSessions);
+                }
+                self.choose(Kind::Session);
+            }
+            "rename" if args.is_empty() => {
+                self.say("Say the name, such as /rename the new parser", Tone::Plain);
+            }
+            "rename" => match self.host.as_ref().map(|h| h.rename(args)) {
+                Some(Ok(name)) => self.say(
+                    format!("This session is called \"{}\" now", one_line(&name)),
+                    Tone::Good,
+                ),
+                Some(Err(e)) => self.say(one_line(&e), Tone::Bad),
+                None => self.say(DEMO_ONLY, Tone::Plain),
+            },
             "plan" if args.is_empty() => {
                 self.plan = !self.plan;
                 self.say(

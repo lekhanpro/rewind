@@ -38,7 +38,12 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
     ),
     ("bisect", "<command>", "Find the step that broke it"),
     ("compact", "", "Make room by summarising what came before"),
-    ("sessions", "", "Earlier sessions of this project"),
+    (
+        "sessions",
+        "",
+        "Earlier sessions of this project, to open or delete",
+    ),
+    ("rename", "<name>", "Give this session a name of your own"),
     ("new", "", "Start over; what you have stays on the tape"),
     ("export", "[file]", "Write this conversation to a file"),
     ("copy", "", "Copy the last answer"),
@@ -540,12 +545,15 @@ impl App {
             }
             Kind::Jobs => filter(query, self.job_picks().into_iter(), 50),
             Kind::Session => {
-                let all = self.sessions.iter().map(|s| Pick {
-                    value: s.id.clone(),
-                    ..pick(
-                        &one_line(&s.title),
-                        &format!("{}, {} steps", s.when, s.steps),
-                    )
+                let all = self.sessions.iter().map(|s| {
+                    let mut about = format!("{}, {} steps", s.when, s.steps);
+                    if let Some(size) = self.sizes.get(&s.id) {
+                        about += &format!(", {size}");
+                    }
+                    Pick {
+                        value: s.id.clone(),
+                        ..pick(&one_line(&s.title), &about)
+                    }
                 });
                 filter(query, all, 200)
             }

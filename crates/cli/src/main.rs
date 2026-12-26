@@ -26,6 +26,7 @@ mod servers;
 mod setup;
 mod shelf;
 mod teams;
+mod tidy;
 mod update;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -143,11 +144,14 @@ fn dispatch(cli: Cli) -> Result<u8> {
             let (job, work) = setup(prepare_run(&common, args))?;
             headless(job, work)
         }
-        Some(Cmd::Sessions { ref from }) => {
+        Some(Cmd::Sessions(ref args)) => {
             let project = setup(place::project(common.project.as_deref()))?;
-            if let Some(old) = from {
+            if let Some(old) = &args.from {
                 let store = Store::of(&project)?;
                 setup(store.take_from(&config::data_dir()?, old, &project))?;
+            }
+            if let Some(code) = tidy::tidy(&project, args)? {
+                return Ok(code);
             }
             sessions(&project)?;
             Ok(run::OK)
@@ -738,9 +742,13 @@ fn sessions(project: &Path) -> Result<()> {
             if store.is_open(&id) { "  (open)" } else { "" },
         );
         let word = if steps == 1 { "step " } else { "steps" };
-        writeln!(out, "{id:<17}  {age:>9}  {steps:>4} {word}  {title}{open}")?;
+        let size = tidy::bytes(place::size(&store.sessions.join(&id)));
+        writeln!(
+            out,
+            "{id:<17}  {age:>9}  {size:>7}  {steps:>4} {word}  {title}{open}"
+        )?;
         for other in also {
-            writeln!(out, "{:<42}  also: {}", "", line(&other))?;
+            writeln!(out, "{:<51}  also: {}", "", line(&other))?;
         }
     }
     writeln!(out, "\nOpen one with: rewind --session <id>")?;

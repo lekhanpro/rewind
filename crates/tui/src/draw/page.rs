@@ -69,7 +69,7 @@ fn report(head: &str, text: &str, w: usize, t: &Theme) -> Vec<Row> {
             let lead = l.len() - is.trim_start().len();
             let (first, rest) = (&l[..lead], " ".repeat(lead.min(w / 2)));
             out.extend(wrap(
-                &styled(is.trim(), t.text()),
+                &coded(is.trim(), t.text(), t),
                 w,
                 first,
                 &rest,
@@ -81,12 +81,24 @@ fn report(head: &str, text: &str, w: usize, t: &Theme) -> Vec<Row> {
         let by = l.len() - l.trim_start().len();
         let by = by.min(w / 2);
         out.extend(
-            wrap(&styled(l.trim_start(), style), w - by, "", "", style)
+            wrap(&coded(l.trim_start(), style, t), w - by, "", "", style)
                 .into_iter()
                 .map(|r| r.indent(by as u16)),
         );
     }
     out
+}
+
+/// A line in which `code` has its colour and not its marks.
+pub fn coded(line: &str, style: Style, t: &Theme) -> crate::row::Styled {
+    let parts: Vec<&str> = line.split('`').collect();
+    if parts.len().is_multiple_of(2) {
+        return styled(line, style);
+    }
+    let parts = parts.into_iter().enumerate();
+    parts
+        .flat_map(|(i, part)| styled(part, if i % 2 == 1 { t.text() } else { style }))
+        .collect()
 }
 
 /// A side question, its answer as far as it has come, and that it stays apart.
@@ -417,7 +429,7 @@ fn review(
 }
 
 /// How wide the names stand before what they mean.
-const NAMES: usize = 21;
+const NAMES: usize = 22;
 
 const KEYS: &[(&str, &[(&str, &str)])] = &[
     (
@@ -486,7 +498,14 @@ fn named_with(name: &str, args: &str) -> String {
 const GROUPS: &[(&str, &[&str])] = &[
     (
         "Changes",
-        &["diff", "apply", "unapply", "check", "autocheck"],
+        &[
+            "diff",
+            "apply",
+            "apply-only",
+            "unapply",
+            "check",
+            "autocheck",
+        ],
     ),
     (
         "Time and attempts",
@@ -500,7 +519,7 @@ const GROUPS: &[(&str, &[&str])] = &[
         "Session",
         &[
             "new", "sessions", "rename", "find", "history", "compact", "copy", "export", "context",
-            "cost", "status", "btw",
+            "cost", "status", "btw", "help", "quit",
         ],
     ),
     (
@@ -530,7 +549,7 @@ fn help(app: &App, w: usize) -> Vec<Row> {
         for (k, what) in list {
             rows.push(Row::new(vec![
                 Span::styled(format!("{k:<NAMES$}"), t.text()),
-                Span::styled(what, t.dim()),
+                Span::styled(fit(&what, w.saturating_sub(NAMES)), t.dim()),
             ]));
         }
         rows

@@ -163,7 +163,7 @@ impl Engine {
             more.push(action(
                 "workflow",
                 "[name or what to do]",
-                "Have a script direct many agents, or show the workflows there are",
+                "Have a script direct many agents, or list the workflows",
             ));
             more.extend(self.flows.actions());
         }
@@ -171,7 +171,7 @@ impl Engine {
             more.push(action(
                 "guests",
                 "[name|off]",
-                "Show the other agents installed here, such as Claude Code, or let one do the work",
+                "Let another agent do the work, such as Claude Code",
             ));
         }
         for a in more {

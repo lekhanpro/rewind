@@ -305,7 +305,7 @@ fn ask_keys(app: &App) -> Vec<(&'static str, &'static str)> {
 }
 
 /// The answers to choose from, or what is being typed.
-fn answers(app: &App, open: &crate::crew::Open, w: usize, armed: bool) -> Vec<Row> {
+fn answers(app: &App, open: &crate::crew::Open, w: usize, room: usize, armed: bool) -> Vec<Row> {
     let t = &app.theme;
     let (key, word) = if armed {
         (t.hot(), t.text())
@@ -313,24 +313,56 @@ fn answers(app: &App, open: &crate::crew::Open, w: usize, armed: bool) -> Vec<Ro
         (t.faint(), t.faint())
     };
     let mut out = vec![];
-    for (n, c) in open.choices.iter().enumerate().take(9) {
-        let mark = match open.several {
-            true if open.picked.contains(&n) => "● ",
-            true => "○ ",
-            false => "",
+    let list: Vec<_> = open.choices.iter().take(9).collect();
+    let label = |c: &Choice| match open.several {
+        true => format!("○ {}", visible_name(&c.label)),
+        false => visible_name(&c.label),
+    };
+    // What they mean stands in a column of its own, and whole when there is room for all of it.
+    let told = list.iter().filter(|c| !c.about.trim().is_empty());
+    let col = told.map(|c| width(&label(c))).max().unwrap_or(0);
+    let col = col.min(w * 2 / 5);
+    let beside = w.saturating_sub(col + 6);
+    let abouts = list.iter().map(|c| {
+        wrap(
+            &styled(c.about.trim(), t.faint()),
+            beside,
+            "",
+            "",
+            t.faint(),
+        )
+    });
+    let mut abouts: Vec<Vec<Row>> = abouts.collect();
+    let high: usize = abouts.iter().map(|a| a.len().max(1)).sum();
+    if high + open.typed as usize > room {
+        for (a, c) in abouts.iter_mut().zip(&list) {
+            *a = vec![Row::text(fit(c.about.trim(), beside), t.faint())];
+        }
+    }
+    for (n, (c, about)) in list.into_iter().zip(abouts).enumerate() {
+        let mut label = label(c);
+        if open.picked.contains(&n) {
+            label = label.replacen('○', "●", 1);
+        }
+        // Without a word about it the label may use the whole line.
+        let most = match c.about.trim().is_empty() {
+            true => w.saturating_sub(4),
+            false => col,
         };
-        let label = fit(
-            &format!("{mark}{}", visible_name(&c.label)),
-            w.saturating_sub(4),
-        );
-        let about = fit(&c.about, w.saturating_sub(width(&label) + 6));
+        let label = fit(&label, most);
         let on = app.mark == Some(n) && open.text.is_none();
-        let row = Row::new(vec![
+        let gap = " ".repeat((col + 2).saturating_sub(width(&label)));
+        let mut row = Row::new(vec![
             Span::styled(format!("{}  ", n + 1), key),
             Span::styled(label, if on { t.strong() } else { word }),
-            Span::styled(format!("  {about}"), t.faint()),
         ]);
+        let mut rest = about.into_iter();
+        if let Some(first) = rest.next().filter(|_| !c.about.trim().is_empty()) {
+            row.spans.push(Span::raw(gap));
+            row.spans.extend(first.spans);
+        }
         out.push(if on { row.mark('▸', t.hot()) } else { row });
+        out.extend(rest.map(|r| r.indent(col as u16 + 5)));
     }
     match (&open.text, open.choices.is_empty()) {
         (None, false) if open.typed => {
@@ -383,7 +415,10 @@ fn question(app: &App, q: &Question, w: usize, most: usize) -> (Vec<Row>, bool, 
         .flat_map(|l| wrap(&styled(l, t.dim()), w, "", "", t.dim()))
         .collect();
     let given = match &q.open {
-        Some(open) => answers(app, open, w, armed),
+        Some(open) => {
+            let room = most.saturating_sub(out.len() + detail.len() + 1);
+            answers(app, open, w, room, armed)
+        }
         None => {
             // Both ways to agree stand together, and the last answer is always the no.
             let list: Vec<String> = ["Yes".to_string()]
@@ -1090,7 +1125,8 @@ pub fn popup(app: &mut App, buf: &mut Buffer, band: Rect, all: Rect, beside: u16
     }
     // The themes have a last line about where the marked one comes from.
     let credit = match p.kind {
-        Kind::Theme if room >= 11 => 3,
+        // Two lines for it, or the end of the longest would be missing.
+        Kind::Theme if room >= 9 => 3,
         Kind::Theme if room >= 8 => 2,
         _ => 0,
     };
@@ -1162,7 +1198,7 @@ pub fn popup(app: &mut App, buf: &mut Buffer, band: Rect, all: Rect, beside: u16
     }
     if credit > 0 && p.list.len() > rows {
         let text = format!("{} more", p.list.len() - rows);
-        let edge = 2 + 2 * glass as u16;
+        let edge = 2 + 3 * glass as u16;
         let line = rect(area.x, area.bottom(), w.saturating_sub(edge), 1);
         put_right(buf, line, line.y, &text, t.faint());
     }
@@ -1185,6 +1221,18 @@ pub fn popup(app: &mut App, buf: &mut Buffer, band: Rect, all: Rect, beside: u16
         for (i, r) in rows.iter().take(credit - 1).enumerate() {
             put_row(buf, line, line, line.y + i as u16, r);
         }
+        if let Some(next) = rows.get(credit - 1) {
+            let y = line.y + credit as u16 - 2;
+            let text = format!("{} {}", rows[credit - 2].plain(), next.plain());
+            put(
+                buf,
+                line,
+                line.x,
+                y,
+                &fit(&text, line.width as usize),
+                t.faint(),
+            );
+        }
     }
     app.hits.popup = area;
     let inset = home as u16 + glass as u16;
@@ -1200,6 +1248,9 @@ pub fn popup(app: &mut App, buf: &mut Buffer, band: Rect, all: Rect, beside: u16
         let what = match p.kind {
             Kind::Find if typed.trim().is_empty() => "Type a word to look for".into(),
             _ if asking => "Asking what there is".into(),
+            Kind::Fallback | Kind::Helpers if typed.trim().is_empty() => {
+                "There is no other model yet. /connect adds some".into()
+            }
             _ => format!("Nothing found for {}", one_line(&typed)),
         };
         let what = &what;

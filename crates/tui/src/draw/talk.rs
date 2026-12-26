@@ -930,6 +930,17 @@ fn tool_rows(
         }
         return out;
     }
+    let halted = verbs::stopped(output).filter(|_| !ok);
+    if let Some(text) = halted {
+        // The user did that, so it is no failure.
+        let tail = vec![Span::styled("  stopped", t.faint())];
+        let mut out = vec![line(did, &what, false, tail, w, t)];
+        if !text.is_empty() {
+            let most = if open { OPEN_ROWS } else { LIVE_ROWS };
+            out.extend(tail_rows(&clean(text), most, w, t.dim(), t));
+        }
+        return out;
+    }
     let mut out = vec![];
     if let Some(cmd) = verbs::command(call) {
         let output = clean(output);
@@ -1013,7 +1024,7 @@ fn tool_rows(
                 out.extend(tail_rows(&text, OPEN_ROWS, w, t.dim(), t));
             } else if ok && call.name == "ask" {
                 // What was decided is worth more than that it was asked.
-                out.extend(tail_rows(&text, 3, w, t.dim(), t));
+                out.extend(tail_rows(&verbs::answer(&text), 3, w, t.dim(), t));
             } else if !ok {
                 out.extend(failure(&near(app, &text), w, t));
             }
@@ -1145,7 +1156,7 @@ fn extra_rows(app: &App, e: &Extra, open: bool, w: usize) -> Vec<Row> {
             let mut body: Vec<Row> = text
                 .trim_end()
                 .lines()
-                .flat_map(|l| wrap(&styled(l, t.dim()), w, "", "", t.dim()))
+                .flat_map(|l| wrap(&super::page::coded(l, t.dim(), t), w, "", "", t.dim()))
                 .collect();
             let cut = body
                 .len()

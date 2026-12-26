@@ -13,7 +13,7 @@ const BUILT_IN: [(&str, &str, &str); 17] = [
     (
         "goal",
         "[text|check: <command>|off]",
-        "Work until this is reached, or until the command succeeds",
+        "Work until this is reached, or a command succeeds",
     ),
     (
         "init",
@@ -38,7 +38,7 @@ const BUILT_IN: [(&str, &str, &str); 17] = [
     (
         crate::part::NAME,
         "[files]",
-        "Copy only these files to your folder, or all but those you changed too",
+        "Copy only these files, or all but those you changed",
     ),
     (
         "jobs",

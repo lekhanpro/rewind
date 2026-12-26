@@ -296,7 +296,7 @@ fn what_was_answered_stays_in_view() {
         .push(step(3, Some(2), StepKind::Model, vec![said, answer], &[]));
     let ui = Ui::new(tree);
     ui.sees("Asked Which database?");
-    ui.sees("The user chose: SQLite");
+    ui.sees("You chose SQLite");
 }
 
 #[test]
@@ -337,6 +337,33 @@ fn what_the_engine_tells_the_model_is_no_prompt() {
     ui.lacks("You stopped too early.");
     ui.press(KeyCode::Char('o'), CTRL);
     ui.sees("You stopped too early.");
+}
+
+#[test]
+fn what_the_user_stopped_did_not_fail() {
+    let mut tree = worked();
+    let call = ToolCall {
+        id: "s".into(),
+        name: "bash".into(),
+        args: json!({"command": "sleep 9"}),
+    };
+    let stopped = Message::Tool {
+        call_id: call.id.clone(),
+        output: "halfway\n[cancelled by user]".into(),
+        ok: false,
+    };
+    let said = Message::Assistant {
+        text: String::new(),
+        calls: vec![call],
+        opaque: None,
+    };
+    tree.steps
+        .push(step(3, Some(2), StepKind::Model, vec![said, stopped], &[]));
+    let ui = Ui::new(tree);
+    ui.sees("Ran sleep 9  stopped");
+    ui.sees("halfway");
+    ui.lacks("failed");
+    ui.lacks("cancelled");
 }
 
 #[test]

@@ -308,7 +308,7 @@ fn count(old: &str, new: &str) -> (u32, u32) {
 }
 
 /// The project's .gitignore files as they are in one view.
-struct Ignores<'a> {
+pub(crate) struct Ignores<'a> {
     view: &'a View,
     exclude: Option<Gitignore>,
     cache: HashMap<PathBuf, Option<Gitignore>>,
@@ -317,7 +317,7 @@ struct Ignores<'a> {
 }
 
 impl<'a> Ignores<'a> {
-    fn new(view: &'a View) -> Self {
+    pub fn new(view: &'a View) -> Self {
         let exclude = rules(view, Path::new(""), ".git/info/exclude").unwrap_or(None);
         Ignores {
             view,
@@ -328,7 +328,7 @@ impl<'a> Ignores<'a> {
     }
 
     /// Whether git tracks `rel`, or something in it. The agent's own index does not count.
-    fn tracks(&mut self, rel: &Path, is_dir: bool) -> bool {
+    pub fn tracks(&mut self, rel: &Path, is_dir: bool) -> bool {
         let index = self
             .index
             .get_or_insert_with(|| Index::load(&self.view.project));
@@ -336,7 +336,7 @@ impl<'a> Ignores<'a> {
     }
 
     /// Whether `rel` itself is matched. The walk never goes below an ignored folder, so its parents are not.
-    fn ignored(&mut self, rel: &Path, is_dir: bool) -> Result<bool> {
+    pub fn ignored(&mut self, rel: &Path, is_dir: bool) -> Result<bool> {
         let full = Path::new("/").join(rel);
         for dir in rel.ancestors().skip(1) {
             if !self.cache.contains_key(dir) {

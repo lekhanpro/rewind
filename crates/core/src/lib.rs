@@ -865,6 +865,31 @@ pub struct Diagnostic {
     pub source: String,
 }
 
+/// A question about the code of the project.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CodeAsk {
+    pub want: CodeWant,
+    /// The name of a function, type and so on.
+    pub symbol: Option<String>,
+    /// A file, or a folder for a map. Relative to the project.
+    pub path: Option<PathBuf>,
+    /// Of `path`, 1-based.
+    pub line: Option<u32>,
+    /// About how long a map may be.
+    pub tokens: Option<usize>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CodeWant {
+    /// Files with their definitions. The only one that needs no language server.
+    #[default]
+    Map,
+    Definition,
+    Uses,
+    Hover,
+    Symbols,
+}
+
 /// What a run is sent back to work for, as set with `/goal`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GoalInfo {

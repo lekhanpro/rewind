@@ -99,6 +99,10 @@ pub fn begin(run: RunId, call: &ToolCall, project: &Path) -> Value {
         "ls" => ("read", format!("List {place}")),
         "grep" => ("search", format!("Search {place} for {}", pattern())),
         "glob" => ("search", format!("Find {} in {place}", pattern())),
+        "code" => (
+            "search",
+            format!("Look up {}", one_line(args.str(&["symbol", "path"]), 300)),
+        ),
         "bash" | "check" => ("execute", one_line(args.str(&["command"]), 500)),
         "task" => (
             "think",

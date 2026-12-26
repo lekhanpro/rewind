@@ -115,6 +115,10 @@ fn of_call(call: &ToolCall) -> String {
         "ls" => format!("List {file}"),
         "grep" => format!("Search {}", arg(&["pattern"])),
         "glob" => format!("Find {}", arg(&["pattern"])),
+        "code" => match arg(&["symbol", "path"]) {
+            "" => "Look at the map of the code".into(),
+            what => format!("Look up {what}"),
+        },
         "todo" => "Update the list".into(),
         "task" => format!("Ask an agent: {}", arg(&["title", "description"])),
         "ask" => format!("Ask you: {}", arg(&["question"])),

@@ -185,6 +185,20 @@ What this does not cover: only files that a command names are part of the finger
 
 Rewind guesses a check command from the files at the top of a project: a `check` or `test` target in a justfile or makefile first, then what is usual for Rust, Go, Node, Deno, Python, Java, Elixir, Dart, Swift, Zig, OCaml, Haskell, Ruby, PHP, CMake and .NET. If there is none, it looks one folder down. It also finds formatters that the project is set up for. These commands come from the project, so they belong in the sandbox.
 
+## Finding the way in the code
+
+The model has one tool, `code`, that knows the project as the current step has it, with changes you have not applied.
+
+| Asks for | Answer |
+|---|---|
+| `map` | Files with what they define at the top level, those first that the others refer to most, in about 1,500 tokens. With `path` one folder, or everything in one file. |
+| `definition`, `uses`, `hover` | Where a symbol is defined, who uses it, what it is |
+| `symbols` | What one file contains, or everything in the project with a name like this |
+
+`map` needs nothing installed. It looks for the usual beginnings of definitions, such as `fn`, `class` or `export function`, in Rust, Python, JavaScript, TypeScript, Go, Java, Kotlin, C#, Scala, Swift, Dart, PHP, Ruby, Elixir, Lua, Zig, C and C++. That is a good guess and no more: a function that a macro makes is not in it.
+
+The other four are only offered when a language server for the project's language is installed. They are the same servers that look for problems after a step (rust-analyzer, vtsls, typescript-language-server, basedpyright, pyright, gopls, clangd, zls and others), in the same sandbox without network. One starts with the first question, which can take up to a minute in a large project; if it is not ready then, the model is told to use `grep` meanwhile. `skip` under `[diagnostics]` in the config leaves one alone, and `enabled = false` leaves only the map. Files outside the project, such as those of a library, are named and not read.
+
 ## For the engine
 
 ```rust

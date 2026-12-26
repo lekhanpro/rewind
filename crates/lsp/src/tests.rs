@@ -1,7 +1,7 @@
 //! The whole way, with a server made for the purpose. See `fake/server.py` for what it understands.
 
 use super::*;
-use rw_core::Files;
+use rw_core::{CodeAsk, CodeWant, Files};
 use tempfile::TempDir;
 
 const LONG: Duration = Duration::from_secs(20);
@@ -465,6 +465,197 @@ fn a_report_reads_well() {
     assert_eq!(Report::default().text(), "");
 }
 
+fn ask(want: CodeWant, symbol: &str, path: &str, line: u32) -> CodeAsk {
+    CodeAsk {
+        want,
+        symbol: Some(symbol.into()).filter(|s: &String| !s.is_empty()),
+        path: (!path.is_empty()).then(|| path.into()),
+        line: Some(line).filter(|l| *l > 0),
+        tokens: None,
+    }
+}
+
+#[tokio::test]
+async fn questions_are_answered_on_the_files_of_the_layer() {
+    use CodeWant::*;
+    for args in ["", "pull retry", "whole nosearch"] {
+        let b = bench(args);
+        b.change(
+            1,
+            &[],
+            &[("sub/b.fk", "USE one\nWARN old\nUSE one\nDEF two\n")],
+        )
+        .await;
+        assert_eq!(b.checks.spoken(1).await.unwrap(), ["Fake"]);
+        let say = async |layer, want, symbol: &str, path: &str, line| match b
+            .checks
+            .ask(layer, ask(want, symbol, path, line))
+            .await
+        {
+            Ok(text) => text,
+            Err(e) => format!("no: {e:#}"),
+        };
+        let uses = "2 uses in one file\nsub/b.fk:1: USE one\nsub/b.fk:3: USE one\n";
+        assert_eq!(
+            say(1, Definition, "one", "sub/b.fk", 1).await,
+            "a.fk:1: DEF one\n",
+            "{args}"
+        );
+        assert_eq!(say(1, Uses, "one", "a.fk", 0).await, uses);
+        // One line off, as models are.
+        assert_eq!(say(1, Uses, "one", "sub/b.fk", 2).await, uses);
+        assert_eq!(say(1, Hover, "one", "a.fk", 1).await, "the thing one");
+        assert_eq!(
+            say(1, Symbols, "", "sub/b.fk", 0).await,
+            "sub/b.fk:4: DEF two\n"
+        );
+        if args.contains("nosearch") {
+            let no = say(1, Definition, "one", "", 0).await;
+            assert_eq!(no, "no: Fake gave no answer: it cannot do that.");
+            assert_eq!(b.checks.status()[0].state, State::Ready);
+        } else {
+            assert_eq!(
+                say(1, Definition, "x::one", "", 0).await,
+                "a.fk:1: DEF one\n"
+            );
+            assert_eq!(say(1, Uses, "one", "", 0).await, uses);
+            assert_eq!(
+                say(1, Symbols, "o", "", 0).await,
+                "a.fk:1: DEF one\nsub/b.fk:4: DEF two\n"
+            );
+        }
+        // The open layer changes, and nothing has to be told.
+        b.write(
+            1,
+            &[
+                ("a.fk", "BAD old\nDEF one\n"),
+                ("c.fk", "DEF one\nUSE far\n"),
+            ],
+        )
+        .await;
+        let both = "a.fk:2: DEF one\nc.fk:1: DEF one\n";
+        assert_eq!(say(1, Definition, "one", "sub/b.fk", 1).await, both);
+        if !args.contains("nosearch") {
+            let which = say(1, Hover, "one", "", 0).await;
+            assert_eq!(
+                which,
+                format!(
+                    "There are 2 things called `one`. Ask again with `path` and `line` of the one you mean:\n{both}"
+                )
+            );
+        }
+        assert_eq!(
+            say(1, Definition, "far", "c.fk", 2).await,
+            "/usr/lib/x.fk:5 (outside of the project)\n"
+        );
+        b.files.commit(1).await.unwrap();
+        // Another way from the start: the project as it is.
+        b.change(2, &[], &[]).await;
+        assert_eq!(
+            say(2, Uses, "one", "a.fk", 0).await,
+            "sub/b.fk:1: USE one\n"
+        );
+        for (want, symbol, path, line, why) in [
+            (Uses, "", "", 0, "Give `symbol`"),
+            (Hover, "gone", "a.fk", 0, "`gone` is not in a.fk"),
+            (
+                Hover,
+                "one",
+                "a.fk",
+                9,
+                "`one` is not at a.fk:9, which is: not there",
+            ),
+            (Hover, "one", "zz.fk", 0, "There is no text file zz.fk"),
+            (
+                Hover,
+                "urllib",
+                "server.py",
+                0,
+                "No language server for server.py is installed",
+            ),
+            (
+                Definition,
+                "",
+                "a.fk",
+                1,
+                "No definition is known for what stands at a.fk:1.",
+            ),
+        ] {
+            let no = say(2, want, symbol, path, line).await;
+            assert!(no.starts_with("no: ") && no.contains(why), "{no}");
+        }
+        // What the questions had open is not taken for a file that the model works on.
+        b.change(3, &[], &[("sub/b.fk", "BAD new\n")]).await;
+        assert_eq!(
+            b.after(3, &["sub/b.fk"]).await,
+            ["E sub/b.fk:1 new [BAD]"],
+            "{args}"
+        );
+        b.checks.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn the_map_needs_no_server() {
+    let b = bench_with(vec![], |o| o.off = vec!["*".into()]);
+    b.change(
+        1,
+        &[],
+        &[
+            ("lib.py", "def helper():\n    pass\n"),
+            ("app.py", "import lib\nlib.helper()\n"),
+        ],
+    )
+    .await;
+    assert_eq!(b.checks.spoken(1).await.unwrap(), [""; 0]);
+    let map = b.checks.ask(1, CodeAsk::default()).await.unwrap();
+    assert!(map.starts_with("lib.py\n    1  def helper():\n"), "{map}");
+    // From the same layer after a change.
+    b.write(1, &[("lib.py", "\ndef other():\n    pass\n")])
+        .await;
+    let one = b
+        .checks
+        .ask(1, ask(CodeWant::Map, "", "lib.py", 0))
+        .await
+        .unwrap();
+    assert_eq!(one, "lib.py\n    2  def other():\n");
+    let no = b
+        .checks
+        .ask(1, ask(CodeWant::Uses, "other", "lib.py", 0))
+        .await;
+    assert!(no.unwrap_err().to_string().contains("Use `grep`, or `map`"));
+    assert!(b.checks.status().is_empty());
+
+    let nothing = tempfile::tempdir().unwrap();
+    fs::create_dir(nothing.path().join("p")).unwrap();
+    fs::write(nothing.path().join("p/notes.md"), "x").unwrap();
+    let files = Layers::open(
+        &nothing.path().join("p"),
+        &nothing.path().join("d"),
+        rw_layers::Options::default(),
+    )
+    .unwrap();
+    files.begin(1, &[]).await.unwrap();
+    assert_eq!(
+        Diagnostics::new(files, Options::default()).spoken(1).await,
+        None
+    );
+}
+
+#[tokio::test]
+async fn a_server_that_does_not_work_is_not_offered_again() {
+    let b = bench("refuse");
+    b.change(1, &[], &[]).await;
+    assert_eq!(b.checks.spoken(1).await.unwrap(), ["Fake"]);
+    let no = b.checks.ask(1, ask(CodeWant::Uses, "one", "a.fk", 0)).await;
+    let no = no.unwrap_err().to_string();
+    assert!(
+        no.starts_with("No language server for Fake works here") && no.contains("Unknown binary"),
+        "{no}"
+    );
+    assert_eq!(b.checks.spoken(1).await.unwrap(), [""; 0]);
+}
+
 /// Real tools, as far as this machine has them. To try others without installing them, put them in a folder, that in
 /// the PATH, and name it in REWIND_TEST_TOOLS. With `--nocapture` it tells how long everything took.
 mod real {
@@ -665,6 +856,50 @@ mod real {
             ..GO
         })
         .await;
+    }
+
+    #[tokio::test]
+    async fn clangd_answers() {
+        let path = env::var_os("PATH").unwrap_or_default();
+        if !env::split_paths(&path).any(|p| p.join("clangd").exists()) {
+            return eprintln!("clangd: not installed, skipped");
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().join("project");
+        fs::create_dir(&project).unwrap();
+        fs::write(
+            project.join("b.h"),
+            "/// Doubles it.\ninline int twice(int x) { return 2 * x; }\n",
+        )
+        .unwrap();
+        fs::write(
+            project.join("a.cpp"),
+            "#include \"b.h\"\nint main() {\n  return /* é */ twice(4);\n}\n",
+        )
+        .unwrap();
+        let files = Layers::open(
+            &project,
+            &temp.path().join("data"),
+            rw_layers::Options::default(),
+        )
+        .unwrap();
+        files.begin(1, &[]).await.unwrap();
+        let checks = Diagnostics::new(files, Options::default());
+        let say = async |want, symbol, path, line| {
+            checks.ask(1, ask(want, symbol, path, line)).await.unwrap()
+        };
+        let there = say(CodeWant::Definition, "twice", "a.cpp", 3).await;
+        assert_eq!(there, "b.h:2: inline int twice(int x) { return 2 * x; }\n");
+        let what = say(CodeWant::Hover, "twice", "a.cpp", 3).await;
+        assert!(
+            what.contains("twice") && what.contains("Doubles it"),
+            "{what}"
+        );
+        assert_eq!(
+            say(CodeWant::Symbols, "", "a.cpp", 0).await,
+            "a.cpp:2: int main()\n"
+        );
+        checks.shutdown().await;
     }
 
     #[tokio::test]

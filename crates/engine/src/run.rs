@@ -4,6 +4,7 @@
 use crate::agents::Brief;
 use crate::answers::{self, Said};
 use crate::check::Checked;
+use crate::code;
 use crate::compact::{self, Note, Part};
 use crate::goal;
 use crate::guests::Seat;
@@ -892,6 +893,7 @@ impl Run {
         if opts.web_search.is_some() {
             self.tools.push(web::spec());
         }
+        self.offer_code(layer).await;
         self.offer_ask();
         self.offer_goal();
         self.plan = self.agent.is_none() && {
@@ -1505,6 +1507,7 @@ impl Run {
         match call.name.as_str() {
             "skill" => return self.skill(tools::args(call, truncated)?).await,
             "remember" => return self.remember(&tools::args(call, truncated)?).await,
+            code::TOOL => return self.code(layer, tools::args(call, truncated)?).await,
             goal::TOOL => return self.say_goal(call, truncated),
             answers::TOOL => return self.ask_user(call, truncated).await,
             programs::TOOL => {
@@ -1637,6 +1640,7 @@ impl Run {
             || name == web::TOOL && self.engine.opts.web_search.is_some()
             || name == answers::TOOL && self.may_ask()
             || name == goal::TOOL && self.judges
+            || name == code::TOOL && self.engine.opts.code.is_some()
             || tools::specs().iter().any(|t| t.name == name);
         if self.tools.iter().any(|t| t.name == name) {
             let extra = self.engine.opts.extra_tools.clone();

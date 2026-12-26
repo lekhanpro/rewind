@@ -11,7 +11,7 @@ use crate::{
     news::{fresh, tidy},
     table::{Kind, Tool},
 };
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use rw_core::{CancellationToken, Diagnostic, LayerId, Severity};
 use rw_layers::{Layers, Moved, Service};
 use std::{
@@ -196,6 +196,71 @@ impl Work {
             running.tick();
         }
         lock(&self.view).used = Some(std::time::Instant::now());
+    }
+
+    /// Whether a language server and not only a checker may be among its tools, as far as they were tried.
+    pub fn may_answer(&self, failed: &[(String, String)]) -> bool {
+        let left = self
+            .tools
+            .iter()
+            .filter(|t| !failed.iter().any(|(name, _)| *name == t.name));
+        left.take(1).any(|t| matches!(t.kind, Kind::Server(_)))
+    }
+
+    /// Has the server see the files as `layer` does, and lets `question` ask it something. `path` is open meanwhile.
+    pub async fn ask<T>(
+        &self,
+        cx: &Cx,
+        layer: LayerId,
+        path: Option<&Path>,
+        until: Instant,
+        question: impl AsyncFnOnce(&Client) -> Result<T>,
+    ) -> Result<T> {
+        let mut inner = self.inner.lock().await;
+        lock(&self.view).used = Some(std::time::Instant::now());
+        let here = Some(layer);
+        let (parents, committed) = cx.files.position(layer).await?;
+        let start = if committed {
+            here
+        } else {
+            parents.last().copied()
+        };
+        let there = inner.reach(self, cx, here, start).await?;
+        let running = inner.running.clone().filter(|_| there);
+        let Some(running) = running else {
+            let (name, _, note, failed) = self.status();
+            let why = failed
+                .last()
+                .map_or(note, |(name, why)| format!("{name}: {why}"));
+            bail!(
+                "no language server for {} works here ({name}, {why})",
+                self.language
+            )
+        };
+        let name = &running.tool.name;
+        let Talk::Server(client) = &running.kind else {
+            bail!(
+                "no language server for {} works here, only {name}",
+                self.language
+            )
+        };
+        ensure!(
+            client.ready(until).await,
+            "{name} is still getting to know the project. Ask again later, and use `grep` meanwhile"
+        );
+        let opened = match path {
+            Some(path) if !client.is_open(path) => {
+                running.open(cx, here, path).await;
+                Some(path)
+            }
+            _ => None,
+        };
+        let answer = question(client).await;
+        // It would count as a file that the model works on.
+        if let Some(path) = opened {
+            client.close(path);
+        }
+        answer.with_context(|| format!("{name} gave no answer"))
     }
 
     /// `tell` may be closed by the time there is an answer. Then nothing counts as told.

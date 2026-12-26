@@ -6,6 +6,7 @@ mod agents;
 mod answers;
 mod aside;
 mod check;
+mod code;
 mod commits;
 mod compact;
 mod context;
@@ -49,7 +50,7 @@ use std::time::Duration;
 use tokio::sync::{Semaphore, mpsc, oneshot};
 use tokio::task::JoinSet;
 
-pub use extra::{Approval, Diagnose, ExtraTools, Findings, Models, Repair, Sees};
+pub use extra::{Approval, Code, Diagnose, ExtraTools, Findings, Models, Repair, Sees};
 pub use flows::Workflows;
 pub use guests::Guests;
 pub use programs::{Place, Program, Programs};
@@ -110,6 +111,8 @@ pub struct Options {
     pub diagnose: Option<Arc<dyn Diagnose>>,
     /// How long that may hold up the next request to the model.
     pub diagnose_for: Duration,
+    /// Answers questions about the code of the project. Without it there is no tool for that.
+    pub code: Option<Arc<dyn Code>>,
     /// Scripts that direct many agents. Without it there is no tool for them.
     pub workflows: Option<Workflows>,
     /// Other agents that can work here, such as Claude Code.
@@ -142,6 +145,7 @@ impl Options {
             repair: None,
             diagnose: None,
             diagnose_for: Duration::from_secs(3),
+            code: None,
             workflows: None,
             guests: None,
             guest: None,

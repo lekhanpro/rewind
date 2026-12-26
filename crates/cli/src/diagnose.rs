@@ -2,20 +2,24 @@
 
 use crate::config::Diagnostics as Wish;
 use async_trait::async_trait;
-use rw_core::LayerId;
-use rw_engine::{Diagnose, Findings};
+use rw_core::{CodeAsk, LayerId};
+use rw_engine::{Code, Diagnose, Findings};
 use rw_layers::Layers;
 use rw_lsp::{Diagnostics, Options, State, Status};
 use rw_tui::clean;
 use std::{path::PathBuf, time::Duration};
 
+#[derive(Clone)]
 pub struct Tools(Diagnostics);
 
 impl Tools {
-    /// Starts nothing yet.
+    /// Starts nothing yet. Turned off, it starts nothing at all and can only draw a map of the code.
     pub fn new(files: Layers, wish: &Wish) -> Self {
         let options = Options {
-            off: wish.skip.clone(),
+            off: match wish.enabled {
+                true => wish.skip.clone(),
+                false => vec!["*".into()],
+            },
             ..Options::default()
         };
         Self(Diagnostics::new(files, options))
@@ -45,6 +49,17 @@ impl Diagnose for Tools {
 
     async fn shutdown(&self) {
         self.0.shutdown().await;
+    }
+}
+
+#[async_trait]
+impl Code for Tools {
+    async fn languages(&self, layer: LayerId) -> Option<Vec<String>> {
+        self.0.spoken(layer).await
+    }
+
+    async fn ask(&self, layer: LayerId, ask: CodeAsk) -> anyhow::Result<String> {
+        self.0.ask(layer, ask).await.map(|text| clean(&text))
     }
 }
 

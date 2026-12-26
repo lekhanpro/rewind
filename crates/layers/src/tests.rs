@@ -652,6 +652,38 @@ async fn ignored_files_are_kept_but_not_listed() {
 }
 
 #[tokio::test]
+async fn a_walk_sees_the_files_of_its_layer() {
+    let b = bench();
+    fs::write(b.real(".gitignore"), "/target\n").unwrap();
+    b.step(1, &[], "mkdir -p target node_modules/x n; echo 1 > target/x; echo 1 > node_modules/x/i.js; rm a.txt; echo new > n/z; ln -s z n/link")
+        .await;
+    let walk = async |layer, most: usize| {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
+        let log = seen.clone();
+        let each = move |f: &Found| {
+            let mut log = log.lock().unwrap();
+            let text = String::from_utf8(f.read().unwrap()).unwrap();
+            assert_eq!(f.size(), text.len() as u64);
+            log.push((f.path.to_string_lossy().into_owned(), text));
+            log.len() < most
+        };
+        let all = b.layers.walk(layer, PATIENCE, each).await.unwrap();
+        (all, seen.lock().unwrap().clone())
+    };
+    let (all, now) = walk(Some(1), 99).await;
+    let names: Vec<_> = now.iter().map(|f| f.0.as_str()).collect();
+    assert!(all && names.is_sorted(), "{names:?}");
+    assert!(now.contains(&("n/z".into(), "new\n".into())), "{now:?}");
+    for not in ["a.txt", "target/x", "node_modules/x/i.js", "n/link"] {
+        assert!(!names.contains(&not), "{names:?}");
+    }
+    let (_, before) = walk(None, 99).await;
+    assert!(before.iter().any(|f| f.0 == "a.txt") && !before.iter().any(|f| f.0 == "n/z"));
+    let (all, one) = walk(None, 1).await;
+    assert!(!all && one.len() == 1);
+}
+
+#[tokio::test]
 async fn apply_and_unapply_round_trip() {
     let b = bench();
     symlink("docs", b.real("doclink")).unwrap();

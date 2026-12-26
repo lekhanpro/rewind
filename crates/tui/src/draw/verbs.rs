@@ -61,6 +61,18 @@ pub fn words(call: &ToolCall) -> (&'static str, &'static str, String) {
             };
             ("Searching for", "Searched for", what)
         }
+        "code" => {
+            let what = one_line(arg(call, &["symbol", "path"]));
+            match arg(call, &["action"]) {
+                "uses" => ("Looking for uses of", "Looked for uses of", what),
+                "map" => (
+                    "Looking at the map of the code",
+                    "Looked at the map of the code",
+                    what,
+                ),
+                _ => ("Looking up", "Looked up", what),
+            }
+        }
         "fetch" => ("Fetching", "Fetched", one_line(arg(call, &["url"]))),
         "web_search" => (
             "Searching the web for",

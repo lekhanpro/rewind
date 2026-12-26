@@ -63,6 +63,7 @@ pub(crate) fn names(tool: &str) -> &'static [&'static str] {
         "glob" => &["Glob"],
         "skill" => &["Skill"],
         "web_search" => &["WebSearch"],
+        "code" => &["LSP"],
         _ => &[],
     }
 }

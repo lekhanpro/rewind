@@ -118,7 +118,8 @@
 #address = "http://localhost:8888"
 
 # After a step that changes files, installed language servers and compilers look at them, and the model hears of new
-# problems. They run in a sandbox without network. /diagnostics shows them.
+# problems. The model can also ask them where things are in the code. They run in a sandbox without network. /diagnostics
+# shows them.
 #[diagnostics]
 #enabled = true
 # How long the model waits for them after a step, 0 for not at all. What is found later comes with a later step. When it

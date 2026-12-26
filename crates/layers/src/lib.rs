@@ -25,6 +25,7 @@ mod process;
 mod repo;
 mod sandbox;
 mod service;
+mod sources;
 #[cfg(test)]
 mod tests;
 mod three;
@@ -35,6 +36,7 @@ mod yours;
 pub use doctor::{doctor, doctor_in};
 pub use limits::Limits;
 pub use service::{Host, Job, Moved, Net, Opened, Service, Stay};
+pub use sources::Found;
 
 /// Removes a folder of ours with all that is in it. Links in it are removed and never followed. Copes with folders that
 /// nobody may list, such as the kernel leaves behind.

@@ -585,7 +585,9 @@ impl App {
             KeyCode::Enter if !armed => (self.mark, self.digit) = (None, None),
             _ if !armed => {}
             KeyCode::Esc => return Meant::No,
-            KeyCode::Up if more => self.ask_scroll = self.ask_scroll.saturating_sub(self.ask_step()),
+            KeyCode::Up if more => {
+                self.ask_scroll = self.ask_scroll.saturating_sub(self.ask_step())
+            }
             KeyCode::Down if more => self.ask_scroll += self.ask_step(),
             KeyCode::Down | KeyCode::Tab => {
                 self.mark = Some(self.mark.map_or(0, |m| (m + 1) % n));

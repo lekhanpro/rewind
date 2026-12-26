@@ -1,6 +1,10 @@
 //! The page of `/pets`: the companions as a slider, each with its trick.
 
-use super::{BOLD, band::{hints, notice}, put, rect};
+use super::{
+    BOLD,
+    band::{hints, notice},
+    put, rect,
+};
 use crate::{
     app::App,
     clean::{fit, width},

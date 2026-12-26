@@ -62,6 +62,7 @@ fn step(id: StepId, parent: Option<StepId>, kind: StepKind) -> Step {
         usage: Usage::default(),
         at: 0,
         took_ms: 0,
+        typed: None,
     }
 }
 

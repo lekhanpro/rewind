@@ -1106,6 +1106,7 @@ fn the_user_works_a_terminal_of_the_agent_and_hands_it_back() {
         run: 1,
         question: "Allow it?".into(),
         detail: String::new(),
+        more: String::new(),
     });
     ui.rest();
     ui.sees("Allow it?");

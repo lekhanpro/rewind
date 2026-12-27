@@ -886,7 +886,7 @@ impl Theme for Port {
             let (x, y) = (x as f64, y as f64 / 2.0 - 1.0);
             let e = sm(0.0, 1.0, k * 1.7 - 0.7 * x / COLUMNS);
             let r = LRAD[(n & 7) as usize] * GR * e;
-            (r > 0.05).then_some( LogoDot {
+            (r > 0.05).then_some(LogoDot {
                 x: ((x + 0.5 - COLUMNS / 2.0) * GR) as f32,
                 y: (-(y + 0.5) * GR) as f32,
                 r: r as f32,

@@ -449,6 +449,11 @@ impl Job {
         let files = self.open_files()?;
         let mut opts = rw_engine::Options::new(&self.project, self.session.steps());
         let s = &self.settings;
+        // The companion of the user directs, and the others lead.
+        let own = s.user.companion.as_deref().and_then(rw_tui::Pet::find);
+        let own = own.unwrap_or_default();
+        let others = rw_tui::Pet::ALL.into_iter().filter(|p| *p != own);
+        opts.company = others.map(|p| p.name().into()).collect();
         opts.auto_network = s.user.allow_network;
         opts.auto = s.user.mode == config::Mode::Auto;
         opts.hosts = s.user.hosts()?;

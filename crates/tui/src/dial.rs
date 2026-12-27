@@ -14,7 +14,7 @@ pub(crate) enum What {
     Mode,
     /// How a plan is carried out.
     Build,
-    Lanes,
+    Team,
 }
 
 #[derive(Clone, Debug)]
@@ -42,7 +42,7 @@ impl Dial {
             What::Effort => "How hard should it think?",
             What::Mode => "How much may it do by itself?",
             What::Build => "The plan is there. How should it be built?",
-            What::Lanes => "How many at once?",
+            What::Team => "How many shall lead?",
         }
     }
 
@@ -68,7 +68,7 @@ impl Dial {
                 "edits" => Act::Type,
                 _ => Act::Run,
             },
-            What::Lanes => Act::Run,
+            What::Team => Act::Run,
             What::Effort if self.at == 0 => Act::Idle,
             What::Effort => match part {
                 p if p < 0.35 => Act::Coffee,
@@ -137,6 +137,31 @@ impl App {
         true
     }
 
+    /// `/team` without a word: how many of the companions lead.
+    pub(crate) fn dial_team(&mut self) {
+        let others: Vec<&str> = rw_buddy::Pet::ALL
+            .into_iter()
+            .filter(|p| *p != self.pet)
+            .map(|p| p.name())
+            .collect();
+        let first = Stop {
+            id: "auto".into(),
+            name: "auto".into(),
+            about: "As many as the work has parts. Each lead has helpers of its own".into(),
+        };
+        let some = (2..=5).map(|n| Stop {
+            id: n.to_string(),
+            name: n.to_string(),
+            about: format!(
+                "{} and {} lead. More leads cost more tokens",
+                others[..n - 1].join(", "),
+                others[n - 1]
+            ),
+        });
+        let stops = std::iter::once(first).chain(some).collect();
+        self.open_dial(What::Team, stops, 0);
+    }
+
     /// The marks move, the companion follows.
     pub(crate) fn dial_to(&mut self, at: usize) {
         let now = self.now;
@@ -190,7 +215,14 @@ impl App {
             }
             What::Mode => self.take_mode(&stop.id),
             What::Build => self.build_plan(&stop.id),
-            What::Lanes => {}
+            What::Team => {
+                let n = match stop.id.as_str() {
+                    "auto" => String::new(),
+                    n => format!("{n} "),
+                };
+                self.editor.set(&format!("/team {n}"));
+                self.say("Now say what the team should do", Tone::Plain);
+            }
         }
     }
 }

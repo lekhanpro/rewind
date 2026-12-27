@@ -1512,6 +1512,12 @@ impl App {
                 None => self.say("The modes are plan, ask, edits and auto", Tone::Plain),
             },
             "plan" if matches!(self.at, At::Step(_)) => self.prompt(format!("/plan {args}")),
+            "team" if self.plan() => self.say(
+                "A team builds, and the mode is plan. shift+tab leaves it",
+                Tone::Plain,
+            ),
+            "team" if args.is_empty() => self.dial_team(),
+            "team" if matches!(self.at, At::Step(_)) => self.prompt(format!("/team {args}")),
             "diff" | "apply" => match self.layer_step() {
                 // The step the user is at is the one that counts and the one that is named, even when its files
                 // come from an earlier one.

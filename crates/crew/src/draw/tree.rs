@@ -244,7 +244,7 @@ impl Paint<'_> {
             _ => t.text(),
         };
         let room = (r.x + 2 + names).saturating_sub(x + 2) as usize;
-        put(self.buf, r, x + 2, r.y, &fit(&a.title, room), name);
+        put(self.buf, r, x + 2, r.y, &fit(&called(a), room), name);
         let took = a.took(self.now).map(clock).unwrap_or_default();
         put_right(self.buf, r, r.y, &took, t.faint());
         let from = r.x + 2 + names + 2;
@@ -291,10 +291,18 @@ impl Paint<'_> {
     }
 }
 
+/// A lead by its name, everybody else by what they do.
+fn called(a: &Agent) -> String {
+    match a.lead.as_str() {
+        "" => a.title.clone(),
+        lead => format!("{lead}, {}", a.title),
+    }
+}
+
 /// As wide as the longest name needs, but the rest of the row must have room as well.
 pub(super) fn name_width(rows: &[&Row], w: u16) -> u16 {
     let longest = rows.iter().filter_map(|r| match r {
-        Row::Agent(a, d) => Some(width(&a.title) as u16 + d * 2),
+        Row::Agent(a, d) => Some(width(&called(a)) as u16 + d * 2),
         _ => None,
     });
     longest

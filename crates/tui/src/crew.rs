@@ -212,8 +212,20 @@ impl App {
 
     pub(crate) fn draw_crew(&mut self, area: Rect, buf: &mut Buffer) -> Option<Position> {
         self.crew_look();
+        // A terminal without pictures has them in characters, which need more room than they are worth.
+        let pet = self.buddy.as_ref().filter(|_| self.cell.is_some());
+        self.desk.view.seat = pet.map(|b| b.size(self.cell));
         let now = self.desk.ms(self.now);
-        self.desk.view.draw(&self.desk.crew, area, buf, now)
+        let cursor = self.desk.view.draw(&self.desk.crew, area, buf, now);
+        for (agent, at) in self.desk.view.seats() {
+            let run = self.desk.crew.agent(*agent).and_then(|a| a.run);
+            // Those from before the program was opened again are only names.
+            if let Some(run) = run.filter(|r| self.runs.get(r).is_some_and(|r| r.buddy.is_some())) {
+                self.hits.copies.push(run);
+                self.pictures.copies.push((run, *at));
+            }
+        }
+        cursor
     }
 
     pub(crate) fn draw_strip(&mut self, area: Rect, buf: &mut Buffer) {

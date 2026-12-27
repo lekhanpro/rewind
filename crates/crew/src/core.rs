@@ -143,6 +143,12 @@ impl Crew {
                     }
                 }
             }
+            E::Lead { run, name } => {
+                if let Some(agent) = self.whose(*run) {
+                    let name = name.clone();
+                    self.apply(at, Event::Lead { agent, name });
+                }
+            }
             E::RunChanged { run, state, note } => {
                 let state = match state {
                     RunState::Thinking => State::Thinking,

@@ -22,6 +22,11 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
         "[lanes] [check]",
         "Try the next prompt several times at once",
     ),
+    (
+        "team",
+        "[leads] <work>",
+        "Your companions lead a group of helpers each",
+    ),
     ("model", "[name]", "Which model does the work"),
     (
         "fallback",
@@ -103,6 +108,8 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
 /// Names that people know from elsewhere, and what they are called here.
 pub(crate) const ALIASES: &[(&str, &str)] = &[
     ("permissions", "mode"),
+    ("swarm", "team"),
+    ("orchestrate", "team"),
     ("clear", "new"),
     ("resume", "sessions"),
     ("exit", "quit"),

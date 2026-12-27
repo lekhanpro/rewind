@@ -74,7 +74,7 @@ general advice. If AGENTS.md exists, improve it and keep what is still right.";
 fn command(text: &str) -> Option<(&str, &str)> {
     let text = text.trim();
     let (name, rest) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
-    ["/plan", "/init", "/goal"]
+    ["/plan", "/init", "/goal", "/team"]
         .contains(&name)
         .then_some((name, rest.trim()))
 }
@@ -93,6 +93,41 @@ pub fn bare_plan(text: &str) -> bool {
     command(text) == Some(("/plan", ""))
 }
 
+/// How many leads were asked for, and for what.
+fn team_of(what: &str) -> (Option<usize>, &str) {
+    let (first, rest) = what.split_once(char::is_whitespace).unwrap_or((what, ""));
+    match first.parse::<usize>() {
+        Ok(n @ 2..=6) => (Some(n), rest.trim()),
+        _ => (None, what),
+    }
+}
+
+/// `/team` without work for it.
+pub fn bare_team(text: &str) -> bool {
+    command(text).is_some_and(|(name, what)| name == "/team" && team_of(what).1.is_empty())
+}
+
+fn team(what: &str) -> String {
+    let (n, what) = team_of(what);
+    let n = n.map_or("two to four".to_string(), |n| n.to_string());
+    format!(
+        "Direct a team that does the following. You coordinate and do not write the code yourself.
+
+1. Look around only as far as you need to divide the work into {n} parts that touch different files. Every file has one \
+owner. If the work cannot be divided like that, say so in a sentence and do it without a team.
+2. Start a `task` with the agent `lead` for each part, all in one reply. Each prompt says what the goal is, which files \
+the part owns and must not touch, what the parts agreed on, such as names and signatures, and what counts as done.
+3. When all have reported, put right what does not fit together, and run the tests.
+4. Start one `worker` that wrote none of it. It compares the result with what the user asked for, tries it out, changes \
+nothing and reports what is wrong. Have that put right.
+5. End with a short report: what each lead did, by name, how it was checked, and what is still open.
+
+The work:
+
+{what}"
+    )
+}
+
 /// What the model gets instead of a command. The tree keeps what the user typed.
 fn expand(text: String) -> String {
     match command(&text) {
@@ -100,6 +135,7 @@ fn expand(text: String) -> String {
             format!("Make a plan for the following, without changing anything yet:\n\n{what}")
         }
         Some(("/goal", what)) => crate::goal::for_model(what),
+        Some(("/team", what)) => team(what),
         Some((_, "")) => INIT.into(),
         Some((_, more)) => format!("{INIT}\n\n{more}"),
         None => text,

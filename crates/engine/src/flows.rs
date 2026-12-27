@@ -1187,6 +1187,7 @@ impl Staff {
             .map(str::trim)
             .filter(|k| !k.is_empty());
         let Part {
+            leads,
             worker,
             about,
             own,
@@ -1194,12 +1195,17 @@ impl Staff {
         } = match kind {
             Some(kind) => engine.part(kind, false)?,
             None => Part {
+                leads: false,
                 worker: true,
                 about: WORKER.into(),
                 own: None,
                 guest: None,
             },
         };
+        ensure!(
+            !leads,
+            "A workflow directs its agents itself, so it has no `lead`. Use `worker`."
+        );
         let effort = task.effort.as_deref();
         let own_model = own
             .as_ref()
@@ -1267,6 +1273,7 @@ impl Staff {
             base,
             shared: None,
             looks: !worker,
+            leads: false,
             say: Some(say),
             about,
             own,

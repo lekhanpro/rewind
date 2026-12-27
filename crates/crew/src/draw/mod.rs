@@ -5,6 +5,7 @@ pub(crate) mod inbox;
 mod pair;
 mod pane;
 mod score;
+mod stage;
 mod strip;
 mod tree;
 
@@ -44,6 +45,7 @@ pub(crate) enum Hit {
 pub(crate) struct Hits {
     spots: Vec<(Rect, Hit)>,
     pub list: Rect,
+    pub seats: Vec<(AgentId, Rect)>,
     pub pane: Rect,
     pub track: Rect,
     pub list_top: usize,
@@ -212,6 +214,9 @@ pub(crate) fn paint(crew: &Crew, view: &View, all: Rect, buf: &mut Buffer, now: 
     if band > 0 {
         p.inbox(all, y, band);
         y += band + 1;
+    }
+    if view.time.is_none() && view.pair.is_none() && !view.open {
+        y += p.stage(all, y, end);
     }
     let tape = view.time.is_none() && view.pair.is_none() && !view.open && roomy && end >= y + 12;
     if tape

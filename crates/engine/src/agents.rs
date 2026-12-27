@@ -15,6 +15,7 @@ use rw_core::*;
 use rw_ext::{Agent, Origin};
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use tokio::task::JoinSet;
 
@@ -22,6 +23,31 @@ use tokio::task::JoinSet;
 const MAX_CALLS: usize = 32;
 const MAX_REPORT: usize = 24_000;
 const MAX_CONFLICT: usize = 6_000;
+
+/// What leads are called, unless the program has other names for them.
+pub const COMPANY: [&str; 6] = ["Mochi", "Biscuit", "Pip", "Tako", "Axo", "Boo"];
+
+/// The name of a lead, which is free again when it is done.
+struct Name(Arc<Engine>, String);
+
+impl Drop for Name {
+    fn drop(&mut self) {
+        lock(&self.0.leads).retain(|n| *n != self.1);
+    }
+}
+
+impl Engine {
+    fn name_lead(self: &Arc<Self>) -> anyhow::Result<Name> {
+        let mut busy = lock(&self.leads);
+        let free = self.opts.company.iter().find(|n| !busy.contains(n));
+        let name = free.with_context(|| {
+            let n = busy.len();
+            format!("There are {n} leads at work, and there cannot be more. Give this to one of them or to a worker.")
+        })?;
+        busy.push(name.clone());
+        Ok(Name(self.clone(), name.clone()))
+    }
+}
 
 /// What makes a run an agent of another run.
 pub struct Brief {
@@ -31,6 +57,8 @@ pub struct Brief {
     pub shared: Option<LayerId>,
     /// It only looks around, in the files of `shared` or of its own steps.
     pub looks: bool,
+    /// It may start explorers and workers.
+    pub leads: bool,
     /// Tells the workflow it belongs to how it is doing.
     pub say: Option<rw_flow::Say>,
     /// Added to its system prompt.
@@ -45,14 +73,15 @@ impl Brief {
         match &self.own {
             Some(own) => own.name.clone(),
             None if self.looks => "explorer".into(),
+            None if self.leads => "lead".into(),
             None => "worker".into(),
         }
     }
 
     pub fn limit(&self, tools: &mut Vec<ToolSpec>) {
-        // One level is enough, and an agent that starts others could go on for ever.
+        // Leads have helpers and helpers have none, so that it cannot go on for ever.
         tools.retain(|t| {
-            t.name != "task"
+            (t.name != "task" || self.leads)
                 && t.name != rw_flow::TOOL
                 && (!self.looks || tools::only_looks(&t.name) || t.name == "skill")
                 && self.own.as_ref().is_none_or(|a| a.allows(&t.name))
@@ -77,8 +106,27 @@ is merged into the other one's when you are done. Keep to the files your part ne
 same time. Nobody can answer questions. Your last reply is all the other agent gets: what you did, how you checked it, \
 and what it still has to know.";
 
+fn lead(name: &str) -> String {
+    format!(
+        "
+
+# Your part
+
+You are {name}, and you lead one part of a larger piece of work. Other leads work on other parts at the same time. You \
+have a copy of the project of your own, and what changes in it is merged with theirs when you are done. Keep to the files \
+that your part owns.
+
+Divide your part into pieces and start a `worker` for each with `task`, several in one reply, where the pieces touch \
+different files. Use an `explorer` to find something out. Four helpers at a time are plenty, and what is quickly done you \
+do yourself. Helpers know nothing of this conversation, so tell each its files, its goal and what counts as done. You \
+answer for the result: read what they changed, make it fit together and run the tests. Nobody can answer questions. Your \
+last reply is all the others get: what was done, how you checked it, and what they still have to know."
+    )
+}
+
 /// What an agent of this kind is.
 pub struct Part {
+    pub leads: bool,
     /// It changes files.
     pub worker: bool,
     pub about: String,
@@ -90,6 +138,7 @@ impl Engine {
     /// `plan` allows only those that leave everything as it is.
     pub fn part(&self, kind: &str, plan: bool) -> anyhow::Result<Part> {
         let part = |worker, about: &str| Part {
+            leads: false,
             worker,
             about: about.into(),
             own: None,
@@ -98,11 +147,17 @@ impl Engine {
         Ok(match kind {
             "explorer" | "explore" | "Explore" => part(false, EXPLORER),
             "worker" | "general-purpose" => part(true, WORKER),
+            // What it is told has its name in it.
+            "lead" => Part {
+                leads: true,
+                ..part(true, "")
+            },
             other => match self.own_agent(other) {
                 Ok(agent) => {
                     let changes = ["write", "edit", "bash"].iter().any(|t| agent.allows(t));
                     let worker = changes && !agent.plan && !plan;
                     Part {
+                        leads: false,
                         worker,
                         about: self.own_brief(&agent, worker)?,
                         own: Some(agent),
@@ -144,7 +199,14 @@ impl Engine {
 }
 
 /// One agent about to start, or why it cannot.
-type Started = anyhow::Result<(bool, BoxFuture<'static, Lane>)>;
+struct Begun {
+    worker: bool,
+    /// Of a lead.
+    name: Option<String>,
+    work: BoxFuture<'static, Lane>,
+}
+
+type Started = anyhow::Result<Begun>;
 
 impl Run {
     /// Runs all these `task` calls at the same time and merges the results in order.
@@ -178,9 +240,9 @@ impl Run {
         let mut working = JoinSet::new();
         let mut kinds = vec![];
         for (n, s) in started.into_iter().enumerate() {
-            kinds.push(s.map(|(worker, work)| {
+            kinds.push(s.map(|Begun { worker, name, work }| {
                 working.spawn(async move { (n, work.await) });
-                worker
+                (worker, name)
             }));
         }
         let mut lanes: HashMap<usize, Lane> = HashMap::new();
@@ -191,7 +253,13 @@ impl Run {
         for (n, (call, kind)) in calls.iter().zip(kinds).enumerate() {
             let result = match (kind, lanes.remove(&n)) {
                 (Err(e), _) => Err(e),
-                (Ok(worker), Some(lane)) => self.finish_agent(layer, lane, worker, touched).await,
+                (Ok((worker, name)), Some(lane)) => {
+                    let said = self.finish_agent(layer, lane, worker, touched).await;
+                    match name {
+                        Some(name) => said.map(|text| format!("{name} reports:\n\n{text}")),
+                        None => said,
+                    }
+                }
                 (Ok(_), None) => Err(anyhow::anyhow!("internal error: the agent is gone")),
             };
             // A guest sees the files as they are, and may repeat what it was given.
@@ -224,8 +292,9 @@ impl Run {
         };
         let agent = agent.as_deref().map(str::trim).filter(|a| !a.is_empty());
         let Part {
+            leads,
             worker,
-            about,
+            mut about,
             own,
             guest,
         } = engine.part(agent.unwrap_or("explorer"), self.plan)?;
@@ -233,11 +302,16 @@ impl Run {
             !(worker && self.plan),
             "In plan mode only agents that look around can be used."
         );
+        ensure!(
+            !leads || self.agent.is_none(),
+            "Only the one who directs the team can start leads. Use workers and explorers."
+        );
         // Its layers stand on finished steps.
         ensure!(
             !(worker && touched),
             "Not started: this reply already changed files, which a worker could not see. Start it in a reply of its own."
         );
+        let name = leads.then(|| engine.name_lead()).transpose()?;
         let id = engine.next_run.fetch_add(1, Ordering::Relaxed);
         // A slash at the start would be taken for a command.
         let prompt = prompt.trim();
@@ -252,6 +326,13 @@ impl Run {
             child: id,
             title: one_line(&title, 80),
         });
+        if let Some(Name(_, name)) = &name {
+            about = lead(name);
+            engine.emit(Event::Lead {
+                run: id,
+                name: name.clone(),
+            });
+        }
         let mut run = engine.launch(id, from, None, 0, &self.cancel);
         run.ext = self.ext.clone();
         run.told = self.told.clone();
@@ -267,6 +348,8 @@ impl Run {
             let wish = wish.filter(|m| m.contains(['/', '-']));
             let effort = mine.and_then(|a| a.effort.as_deref());
             let helper = match wish {
+                // A lead decides as much as the one who directs it, so it has the same model.
+                None if leads => None,
                 None => engine.helper_model(),
                 Some(_) => None,
             };
@@ -290,12 +373,18 @@ impl Run {
             base: self.tip,
             shared: (!worker).then_some(layer),
             looks: !worker,
+            leads,
             say: None,
             about,
             own,
         });
+        let called = name.as_ref().map(|n| n.1.clone());
         let work = async move {
             let engine = run.engine.clone();
+            if let Some(_name) = name {
+                // It mostly waits for its helpers. With a place of its own it could keep one from them for ever.
+                return run.finish(None).await;
+            }
             let free = engine.helpers.try_acquire();
             let _place = match free {
                 Ok(place) => Some(place),
@@ -310,7 +399,11 @@ impl Run {
             };
             run.finish(None).await
         };
-        Ok((worker, work.boxed()))
+        Ok(Begun {
+            worker,
+            name: called,
+            work: work.boxed(),
+        })
     }
 
     async fn finish_agent(

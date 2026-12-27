@@ -182,6 +182,8 @@ impl Paint<'_> {
             rect(x + 2, r.y, end.saturating_sub(x + 5).min(60), 1),
             &agents,
         );
+        // Everybody knows the leads by their names, so those say more than numbers.
+        let leads: Vec<&&Agent> = agents.iter().filter(|a| !a.lead.is_empty()).collect();
         let on = agents.iter().filter(|a| a.state.active()).count();
         let done = agents.iter().filter(|a| a.state.good()).count();
         let failed = agents.iter().filter(|a| a.state == State::Failed).count();
@@ -191,8 +193,17 @@ impl Paint<'_> {
             String::new()
         };
         let from = x + 2 + (agents.len() as u16).min(end.saturating_sub(x + 5).min(60)) + 2;
+        let who: Vec<&str> = leads
+            .iter()
+            .filter(|a| a.state.active())
+            .map(|a| a.lead.as_str())
+            .collect();
+        let who = match who.is_empty() {
+            true => String::new(),
+            false => format!("{}   ", who.join(", ")),
+        };
         let text = fit(
-            &format!("{on} at work, {done} done{failed}"),
+            &format!("{who}{on} at work, {done} done{failed}"),
             end.saturating_sub(from + 2) as usize,
         );
         put(self.buf, r, from, r.y, &text, t.dim());

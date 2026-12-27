@@ -260,12 +260,13 @@ pub fn specs_with(limits: &Limits) -> Vec<ToolSpec> {
             "Give a part of the work to another agent, which knows nothing of this conversation and answers with one report. \
              Several `task` calls in one reply run at the same time. An `explorer` only looks around, in the files as you have \
              them: for searches that would fill your own context. A `worker` changes files in a copy, which is merged into \
-             yours at the end; what both of you changed stays yours and is reported as a conflict.",
+             yours at the end; what both of you changed stays yours and is reported as a conflict. A `lead` is a \
+             worker that can start helpers of its own. Use leads only when the user wants a team.",
             &["title", "prompt"],
             json!({
                 "title": s("What it is about, in a few words."),
                 "prompt": s("The goal, the relevant paths, and what to report."),
-                "agent": s("explorer (the default), worker, or another listed here."),
+                "agent": s("explorer (the default), worker, lead, or another listed here."),
             }),
         ),
         spec(

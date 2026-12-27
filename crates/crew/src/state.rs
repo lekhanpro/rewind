@@ -145,6 +145,11 @@ pub enum Event {
         #[serde(default)]
         who: String,
     },
+    /// It leads a part of the work, and goes by this name.
+    Lead {
+        agent: AgentId,
+        name: String,
+    },
     /// From now on what the engine says about `run` is about this agent.
     Link {
         agent: AgentId,
@@ -310,6 +315,8 @@ pub struct Agent {
     /// Which phase of its job, if that has any.
     pub phase: Option<usize>,
     pub parent: Option<AgentId>,
+    /// The name it goes by when it leads a part of the work, else empty.
+    pub lead: String,
     pub run: Option<u32>,
     pub title: String,
     pub who: String,
@@ -591,6 +598,7 @@ impl Crew {
                     ..Default::default()
                 });
             }
+            Event::Lead { agent, name } => self.with(agent, |a| a.lead = one_line(&name)),
             Event::Link { agent, run } => {
                 if let Some(&i) = self.by_id.get(&agent) {
                     // Tried again: the old run says nothing more about it.

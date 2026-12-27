@@ -86,6 +86,8 @@ pub struct Options {
     pub session_file: PathBuf,
     /// Model replies allowed in one run.
     pub max_turns: u32,
+    /// What leads are called, in this order. There are never more of them than names.
+    pub company: Vec<String>,
     /// Added to the end of the system prompt. Empty for none.
     pub extra_instructions: String,
     /// Give commands network access without asking.
@@ -144,6 +146,7 @@ impl Options {
             project: project.into(),
             session_file: session_file.into(),
             max_turns: 100,
+            company: agents::COMPANY.map(String::from).to_vec(),
             extra_instructions: String::new(),
             auto_network: false,
             auto: false,
@@ -212,6 +215,7 @@ pub fn start(
         any_network: AtomicBool::new(false),
         auto: AtomicBool::new(opts.auto),
         given: Mutex::default(),
+        leads: Mutex::default(),
         sites: Mutex::default(),
         model: Mutex::new(Choice {
             model,
@@ -307,6 +311,8 @@ struct Engine {
     auto: AtomicBool,
     /// Prompts that an agent wrote for another one.
     given: Mutex<HashSet<StepId>>,
+    /// The names that leads at work go by.
+    leads: Mutex<Vec<String>>,
     /// The user has allowed the network for all commands until the engine stops.
     any_network: AtomicBool,
     /// Hosts that they have allowed for that long.
@@ -1004,6 +1010,10 @@ impl Engine {
             anyhow::ensure!(
                 !context::bare_plan(&text),
                 "Say what to plan, such as: /plan add a dark theme"
+            );
+            anyhow::ensure!(
+                !context::bare_team(&text),
+                "Say what the team should do, such as: /team 3 add accounts with a login page"
             );
         }
         let typed = made_from.map(|m| m.line());

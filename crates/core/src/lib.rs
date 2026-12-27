@@ -513,6 +513,11 @@ pub enum Event {
         run: RunId,
         items: Vec<Todo>,
     },
+    /// This run leads a part of the work, with helpers of its own, and goes by that name. Comes after its `Delegated`.
+    Lead {
+        run: RunId,
+        name: String,
+    },
     /// A run started another one to do part of its work. Sent just before the child's RunStarted.
     Delegated {
         parent: RunId,

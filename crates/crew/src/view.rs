@@ -92,6 +92,8 @@ pub struct View {
     pub still: bool,
     /// The program around can put a whole workflow back to an earlier moment. Off, one agent can still be opened there.
     pub rewinds: bool,
+    /// How much room a character takes. None: there are only words.
+    pub seat: Option<(u16, u16)>,
     pub(crate) chosen: Option<Key>,
     /// The chosen agent has the whole screen.
     pub(crate) open: bool,
@@ -133,6 +135,7 @@ impl View {
             theme,
             still: false,
             rewinds: false,
+            seat: None,
             chosen: None,
             open: false,
             diff: false,
@@ -202,6 +205,11 @@ impl View {
         self.list_top = self.hits.list_top;
         self.scroll = self.scroll.min(self.hits.most_scroll);
         self.hits.cursor
+    }
+
+    /// Where the characters of the leads belong, as of the last frame.
+    pub fn seats(&self) -> &[(AgentId, Rect)] {
+        &self.hits.seats
     }
 
     /// How long nothing will change by itself, in milliseconds. None: until the next event or key.

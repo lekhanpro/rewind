@@ -96,6 +96,8 @@ pub struct Run {
     /// The run that asked for this one, and what for.
     pub parent: Option<RunId>,
     pub title: String,
+    /// Who plays it, when it leads a part of the work.
+    pub lead: Option<Pet>,
     pub buddy: Option<Buddy>,
     posed: Option<Act>,
 }
@@ -1001,16 +1003,24 @@ impl App {
             b.set(act);
         }
         let racing = self.race_view.and_then(|r| self.races.get(&r));
-        for id in racing.map_or(vec![], |r| r.runs.clone()) {
+        let mut others = racing.map_or(vec![], |r| r.runs.clone());
+        // The leads of a team are there while somebody looks at them.
+        if self.desk.open {
+            let leads = self.runs.values().filter(|r| r.lead.is_some());
+            others.extend(leads.map(|r| r.id));
+        }
+        for id in others {
             if let Some(r) = self.runs.get_mut(&id) {
-                let act = run_act(r).unwrap_or(match r.passed() {
+                let done = (r.lead.is_some() && matches!(r.state, RunState::Done { .. }))
+                    .then_some(Act::Coffee);
+                let act = run_act(r).or(done).unwrap_or(match r.passed() {
                     Some(true) => Act::Pass,
                     Some(false) => Act::Fail,
                     None => Act::Idle,
                 });
                 let b = r
                     .buddy
-                    .get_or_insert_with(|| Buddy::new(pet, still, id as u64));
+                    .get_or_insert_with(|| Buddy::new(r.lead.unwrap_or(pet), still, id as u64));
                 b.on_light(light);
                 if r.posed != Some(act) {
                     r.posed = Some(act);
@@ -1534,6 +1544,11 @@ impl App {
                 (run.parent, run.title) = (Some(parent), one_line(&title));
                 self.runs.insert(child, run);
                 self.changed();
+            }
+            Event::Lead { run, name } => {
+                if let Some(r) = self.runs.get_mut(&run) {
+                    r.lead = Pet::find(&name);
+                }
             }
             Event::Queued { run, text, steered } => {
                 self.queued.retain(|q| *q != text);
@@ -2079,15 +2094,19 @@ impl App {
             broken: false,
             parent: None,
             title: String::new(),
+            lead: None,
             buddy: None,
             posed: None,
         }
     }
 
     fn run_started(&mut self, id: RunId, from: StepId, race: Option<u32>, lane: u32) {
-        let told = self.runs.get(&id).map(|r| (r.parent, r.title.clone()));
+        let told = self
+            .runs
+            .get(&id)
+            .map(|r| (r.parent, r.title.clone(), r.lead));
         let mut run = self.new_run(id, from, race, lane);
-        (run.parent, run.title) = told.unwrap_or_default();
+        (run.parent, run.title, run.lead) = told.unwrap_or_default();
         let helper = run.parent.is_some();
         self.runs.insert(id, run);
         let here = match self.at {

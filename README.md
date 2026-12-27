@@ -89,7 +89,7 @@ rewind            # the first time, it shows where a model can come from
 **And it is nice to be in.** Eleven living home screens that answer the mouse (`/theme`), and seven companions with a trick each (`/pets`).
 
 > [!NOTE]
-> This is a young program. It has over 1,500 tests, and has done small tasks with real models of Groq, Z.ai and Google. Signing in with ChatGPT, guests, and most other providers were only tried with stand-ins so far. If something goes wrong for you, [please say so](https://github.com/lekhanpro/rewind/issues).
+> This is a young program. It has over 1,500 tests, and has done small tasks with real models of Groq and Z.ai. Signing in with ChatGPT, guests, and most other providers were only tried with stand-ins so far. If something goes wrong for you, [please say so](https://github.com/lekhanpro/rewind/issues).
 
 ## Models
 

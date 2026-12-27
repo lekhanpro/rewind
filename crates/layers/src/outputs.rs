@@ -26,8 +26,7 @@ fn is_ours(name: &str) -> bool {
     let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     name.strip_prefix("output-")
         .and_then(|n| n.strip_suffix(".txt"))
-        .and_then(|n| n.split_once('-'))
-        .is_some_and(|(a, b)| number(a) && number(b))
+        .is_some_and(|n| n.split('-').all(number))
 }
 
 impl Inner {
@@ -128,7 +127,6 @@ fn only_files_of_the_engine_are_cleaned_up() {
     assert!(is_ours("output-12-3.txt"));
     for theirs in [
         "output-spec.txt",
-        "output-1.txt",
         "output--1.txt",
         "output-1-2.md",
         "x-1-2.txt",

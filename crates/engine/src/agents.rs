@@ -194,6 +194,11 @@ impl Run {
                 (Ok(worker), Some(lane)) => self.finish_agent(layer, lane, worker, touched).await,
                 (Ok(_), None) => Err(anyhow::anyhow!("internal error: the agent is gone")),
             };
+            // A guest sees the files as they are, and may repeat what it was given.
+            let engine = self.engine.clone();
+            let result = result
+                .map(|text| engine.unspoken(text))
+                .map_err(|e| anyhow::anyhow!(engine.unspoken(format!("{e:#}"))));
             out.push(self.settle(call, result));
         }
         out

@@ -412,6 +412,9 @@ impl Secrets {
                 if text.contains("HIDDEN_")
                     && let Ok(places) = self.places(text)
                 {
+                    // It may say them in its answer, which goes to the model.
+                    let values = places.iter().map(|p| p.1.clone());
+                    lock(&self.known).used.extend(values);
                     *text = put(text, &places, str::to_string);
                 }
             });

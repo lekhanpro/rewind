@@ -168,3 +168,8 @@ INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
 DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
+
+----
+
+The landing page in site/ uses parts of Google Sans Flex, Copyright 2015 Google LLC, and Adwaita Mono, Copyright 2015-2026 Renzhi Li
+(Belleve Invis), both under the SIL Open Font License 1.1. Its text is in site/type/OFL.txt.

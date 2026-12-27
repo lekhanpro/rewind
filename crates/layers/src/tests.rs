@@ -106,6 +106,11 @@ impl Bench {
         assert_eq!(r.code, Some(0), "{command}: {}", r.output);
         r.output
     }
+    /// The same for what takes minutes on a slow disk.
+    async fn slow(&self, layer: LayerId, command: &str) {
+        let r = self.exec(layer, command, 600, false).await;
+        assert_eq!(r.code, Some(0), "{command}: {}", r.output);
+    }
     /// A whole layer made by one command.
     async fn step(&self, id: LayerId, parents: &[LayerId], command: &str) -> Vec<Change> {
         self.layers.begin(id, parents).await.unwrap();
@@ -1631,7 +1636,7 @@ for i in range(3000):
     os.mkdir('some-folder'); os.chdir('some-folder')
 open('end', 'w')
 os.chmod('.', 0)\"";
-    b.sh(1, deep).await;
+    b.slow(1, deep).await;
     b.layers.abandon(1).await.unwrap();
     // Only one program at a time cleans up, so the first must be gone.
     b.layers = bench().layers.clone();
@@ -1639,7 +1644,7 @@ os.chmod('.', 0)\"";
     assert!(!b.temp.path().join("data/layers/1").exists());
     // And committed.
     b.layers.begin(1, &[]).await.unwrap();
-    b.sh(1, deep).await;
+    b.slow(1, deep).await;
     assert_eq!(b.layers.commit(1).await.unwrap().len(), 1);
     b.layers = reopen(&b.temp);
     let plan = b.layers.plan_apply(1).await.unwrap();
@@ -1759,11 +1764,14 @@ async fn skipped_names_can_be_sent_as_json() {
     b.step(
         1,
         &[],
-        "echo > $'ign\\xff'; mkfifo $'p\\xfe'; echo > $'f\\xfd'; ln -s /etc $'l\\xfc'",
+        // Not with mkfifo and ln, as those of some systems take no such names.
+        "python3 -c \"
+import os
+open(b'ign\\xff', 'w'); os.mkfifo(b'p\\xfe'); open(b'f\\xfd', 'w'); os.symlink('/etc', b'l\\xfc')\"",
     )
     .await;
     let plan = b.layers.plan_apply(1).await.unwrap();
-    assert_eq!(plan.skipped.len(), 4);
+    assert_eq!(plan.skipped.len(), 4, "{:?}", plan.skipped);
     serde_json::to_string(&plan).unwrap();
 }
 

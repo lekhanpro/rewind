@@ -22,7 +22,7 @@ jobs:
     if: ${{ !github.event.pull_request.draft }}
     # The first Ubuntu LTS whose bubblewrap has overlays.
     runs-on: ubuntu-26.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: 0
@@ -56,7 +56,7 @@ jobs:
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo test --workspace --locked
+      - run: cargo test --workspace --locked --no-fail-fast
 
       - name: Scripts
         run: |

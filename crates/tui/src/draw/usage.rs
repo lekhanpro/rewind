@@ -77,10 +77,15 @@ impl Sheet<'_> {
         let w = self.r.width as f32;
         let mut sum = 0u64;
         let mut x = self.r.x;
-        for (n, color) in pieces {
+        let there = pieces.iter().filter(|p| p.0 > 0).count();
+        let mut end = 0;
+        for (i, (n, color)) in pieces.iter().filter(|p| p.0 > 0).enumerate() {
             sum += n;
             // Whatever is there can be seen, also when it is little.
-            let to = (sum as f32 / whole.max(1) as f32 * w).ceil() as u16;
+            let left = (there - i - 1) as u16;
+            let to = (sum as f32 / whole.max(1) as f32 * w).round() as u16;
+            let to = to.max(end + 1).min(self.r.width.saturating_sub(left));
+            end = to;
             let to = self.r.x + ((to as f32) * grown) as u16;
             while x < to.min(self.r.right()) {
                 put(self.buf, self.r, x, self.y, "█", *color);

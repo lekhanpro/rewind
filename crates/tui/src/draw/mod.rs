@@ -426,12 +426,12 @@ fn conversation(app: &mut App, buf: &mut Buffer, all: Rect) -> Option<Position> 
 
     // Hue stands on whatever is on top: the composer, or the list that is open over it.
     let ground = band::popup(app, buf, p.band, all, 0).map_or(p.band.y, |l| l.y.min(p.band.y));
-    if let Some((pw, ph)) = pet
-        && app.hits.copies.is_empty()
-        && ground >= all.y + ph
-    {
-        let bar = app.hits.dial.as_ref().and_then(|d| d.stand);
-        let at = bar.unwrap_or(rect(all.right() - pw - 2, ground - ph, pw, ph));
+    let stand = app.hits.dial.as_ref().and_then(|d| d.stand);
+    // On a bar it stands also where a corner would have no room for it.
+    let corner = pet
+        .filter(|p| app.hits.copies.is_empty() && ground >= all.y + p.1)
+        .map(|(pw, ph)| rect(all.right() - pw - 2, ground - ph, pw, ph));
+    if let Some(at) = stand.or(corner) {
         app.hits.buddy = Some(at);
         if app.cell.is_some() {
             app.pictures.buddy = Some(at);

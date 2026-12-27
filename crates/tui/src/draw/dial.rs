@@ -208,6 +208,17 @@ pub(crate) fn draw(app: &mut App, buf: &mut Buffer, band: Rect, all: Rect) -> Op
             Style::new().fg(color),
         );
     }
+    let label = |i: usize| {
+        let w = width(&d.stops[i].name) as u16;
+        let x = at(i as f32).round() as u16;
+        let most = sheet.right().saturating_sub(w + 1);
+        (
+            x.saturating_sub(w / 2)
+                .clamp(sheet.x + 1, most.max(sheet.x + 1)),
+            w,
+        )
+    };
+    let fit_all = (1..n).all(|i| label(i - 1).0 + label(i - 1).1 < label(i).0);
     let mut spots = vec![];
     for (i, stop) in d.stops.iter().enumerate() {
         let x = at(i as f32).round() as u16;
@@ -222,14 +233,11 @@ pub(crate) fn draw(app: &mut App, buf: &mut Buffer, band: Rect, all: Rect) -> Op
         };
         put(buf, sheet, x, y, sign, style);
         let chosen = i == d.at;
-        let shown = names_fit(&d.stops, span) || chosen || i == 0 || i + 1 == n;
-        let far = (i as i32 - d.at as i32).abs();
-        let near = !names_fit(&d.stops, span) && !chosen && far == 1;
-        if shown && !near {
-            let w = width(&stop.name) as u16;
-            let lx = x
-                .saturating_sub(w / 2)
-                .clamp(sheet.x + 1, sheet.right().saturating_sub(w + 1));
+        // The chosen name is always there, and the others where they do not touch it.
+        let (lx, w) = label(i);
+        let (cx, cw) = label(d.at);
+        let apart = lx + w < cx || cx + cw < lx;
+        if chosen || (apart && (fit_all || i % 2 == 0 || i + 1 == n)) {
             let style = if chosen {
                 t.hot().add_modifier(BOLD)
             } else {
@@ -314,10 +322,4 @@ pub(crate) fn spectrum(at: f32, light: bool) -> Color {
     };
     let x = at.rem_euclid(1.0) * all.len() as f32;
     mix(of(x as usize), of(x as usize + 1), x.fract())
-}
-
-/// Whether all names stand beside each other.
-fn names_fit(stops: &[crate::dial::Stop], span: u16) -> bool {
-    let each = span as usize / stops.len().max(1);
-    stops.iter().all(|s| width(&s.name) + 2 <= each)
 }

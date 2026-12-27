@@ -160,7 +160,9 @@ impl Draw<'_> {
             };
             x = put(self.buf, self.r, x, y, name, word);
         }
-        put_right(self.buf, self.r, y, "← →", t.faint());
+        if x + 5 <= self.r.right() {
+            put_right(self.buf, self.r, y, "← →", t.faint());
+        }
     }
 
     /// The models in the order in which they go on. The marked one is where it would be.

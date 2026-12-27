@@ -51,11 +51,9 @@ impl Work {
     }
     pub(crate) fn about(self) -> &'static str {
         match self {
-            Work::Ask => "Works on a copy of your project. Nothing arrives before you say /apply",
-            Work::Edits => "Finished work goes into your folder by itself. /unapply takes it back",
-            Work::Auto => {
-                "The same, and a second look decides about the network. It asks when in doubt"
-            }
+            Work::Ask => "Works on a copy. Nothing arrives until you /apply",
+            Work::Edits => "Work arrives in your folder. /unapply undoes it",
+            Work::Auto => "That, and a check answers for you, asking in doubt",
             Work::Plan => "Only reads, and writes a plan for you to agree to",
         }
     }

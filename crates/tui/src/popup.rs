@@ -69,11 +69,7 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
         "<question>",
         "Ask something on the side, also while it works",
     ),
-    (
-        "cost",
-        "",
-        "Tokens and money so far, and what fills the memory",
-    ),
+    ("cost", "", "Tokens and money so far"),
     ("status", "", "Model, project and what is switched on"),
     ("find", "[word]", "Find something in this conversation"),
     ("history", "", "Your earlier prompts, to send one again"),
@@ -119,7 +115,6 @@ pub(crate) const ALIASES: &[(&str, &str)] = &[
     ("exit", "quit"),
     ("login", "connect"),
     ("usage", "cost"),
-    ("context", "cost"),
     ("keys", "help"),
     ("commands", "help"),
     ("themes", "theme"),
@@ -472,7 +467,17 @@ impl App {
                 }));
                 found.sort_by_key(|p| p.0);
                 found.truncate(200);
-                found.into_iter().map(|p| p.1).collect()
+                // The leads at work come first: what follows such a name goes to that one.
+                let leads = self.leads();
+                let leads = leads.iter().map(|(_, name, title)| Pick {
+                    label: name.to_string(),
+                    value: name.to_string(),
+                    about: format!("leads {}", one_line(title)),
+                    ..Default::default()
+                });
+                let mut all = filter(query, leads, 7);
+                all.extend(found.into_iter().map(|p| p.1));
+                all
             }
             Kind::Race => {
                 let Some(a) = &self.armed else { return vec![] };

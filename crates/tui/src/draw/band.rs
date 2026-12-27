@@ -131,6 +131,10 @@ impl Band {
         for (i, r) in self.rows.iter().enumerate() {
             put_row(buf, area, text, area.y + self.pad + i as u16, r);
         }
+        if asks && app.asks.len() > 1 {
+            let tally = format!("1 of {}", app.asks.len());
+            put_right(buf, text, area.y + self.pad, &tally, app.theme.faint());
+        }
         if let Some(u) = &self.under {
             let y = area.bottom().saturating_sub(1 + self.pad);
             if y > area.y + self.pad {
@@ -204,6 +208,9 @@ fn placeholder(app: &App) -> String {
         return "Type a follow-up for the winner".into();
     }
     if let At::Live(_) = app.at {
+        if let Some((_, name, _)) = app.leads().first().filter(|_| app.queued.is_empty()) {
+            return format!("Type a follow-up, or @{name} to speak to one of the leads");
+        }
         return if app.queued.is_empty() {
             "Type a follow-up, it will be queued"
         } else {
@@ -216,6 +223,9 @@ fn placeholder(app: &App) -> String {
     }
     if app.plan() {
         return "What should the plan be for?".into();
+    }
+    if app.stash.is_some() {
+        return "ctrl+s brings back what you put aside".into();
     }
     if app.blank() {
         return "What should we change?".into();
@@ -1055,7 +1065,7 @@ pub fn footer(app: &App, buf: &mut Buffer, area: Rect) {
         } else {
             (age / ms(200).as_secs_f32()).clamp(0.0, 1.0)
         };
-        let room = (area.right() - left) as usize;
+        let room = area.right().saturating_sub(left) as usize;
         put_right(
             buf,
             area,
@@ -1159,6 +1169,16 @@ fn model_line(app: &App, buf: &mut Buffer, area: Rect, left: u16, right: u16) {
         return;
     }
     let x = put(buf, area, left, area.y, &fit(&model, room), t.dim());
+    // The highest effort costs the most, so it is never out of sight.
+    if matches!(app.effort.as_deref(), Some("max" | "xhigh")) {
+        let from = left + width(&app.model) as u16 + 1;
+        for (i, at) in (from..from + width(effort.trim()) as u16).enumerate() {
+            if at < x && at < area.right() {
+                let color = super::dial::spectrum(i as f32 / 7.0, t.light);
+                buf[(at, area.y)].set_style(Style::new().fg(color));
+            }
+        }
+    }
     let room = room.saturating_sub(width(&model) + 3);
     if room >= 8 {
         // As long as the window allows, whatever else comes and goes in this line.
@@ -1240,6 +1260,10 @@ pub fn popup(app: &mut App, buf: &mut Buffer, band: Rect, all: Rect, beside: u16
         p.top = p.at + 1 - rows;
     }
     p.top = p.top.min(p.list.len().saturating_sub(rows));
+    // Marked by something else than an arrow key, so there is no way to glide.
+    if p.glide.to != p.at as f32 {
+        p.glide = crate::anim::Ease::at(p.at as f32);
+    }
     let w = band.width;
     let area = if down {
         rect(band.x, from + head, w, rows as u16)

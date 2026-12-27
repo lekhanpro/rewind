@@ -152,8 +152,10 @@ pub enum Page {
     Help,
     /// The companions, one after the other.
     Pets,
-    /// What fills the memory of the model, and what was used so far.
+    /// What was used so far.
     Usage,
+    /// What fills the memory of the model.
+    Memory(crate::Memory),
     /// Models and accounts.
     Connect(Box<crate::connect::Screen>),
     /// Plugins and MCP servers.
@@ -364,6 +366,8 @@ pub struct App {
     pub armed: Option<Armed>,
     /// How much it does by itself.
     pub work: crate::Work,
+    /// A draft that was put aside.
+    pub(crate) stash: Option<String>,
     /// Where a plan ended that nobody has answered yet.
     pub(crate) planned: Option<StepId>,
     pub(crate) landing: Option<crate::work::Landing>,
@@ -553,6 +557,7 @@ impl App {
             editor,
             armed: None,
             work: opts.work,
+            stash: None,
             planned: None,
             landing: None,
             queued: vec![],
@@ -1672,6 +1677,12 @@ impl App {
             Event::Notice { title, text } => {
                 self.forget_silent();
                 if std::mem::take(&mut self.asked_report) {
+                    let memory = crate::Memory::read(&text).filter(|_| title == "Context");
+                    if let Some(memory) = memory {
+                        self.open_page(Page::Memory(memory));
+                        self.moving(ms(1600));
+                        return;
+                    }
                     return self.report(one_line(&title), clean(&text));
                 }
                 let at = self.anchor();
@@ -2664,6 +2675,7 @@ impl App {
             if self.popup.is_some() {
                 self.close_popup();
             }
+            self.dial = None;
             self.notice = None;
             self.moving(GROW);
         }

@@ -29,7 +29,14 @@ pub fn rows(app: &App, w: usize) -> Vec<Row> {
             step, plan, error, ..
         }) => review(app, *step, plan.as_ref(), error.as_deref(), w),
         // It draws itself.
-        Some(Page::Pets | Page::Usage | Page::Connect(_) | Page::Shelf(_) | Page::Terminal(_))
+        Some(
+            Page::Pets
+            | Page::Usage
+            | Page::Memory(_)
+            | Page::Connect(_)
+            | Page::Shelf(_)
+            | Page::Terminal(_),
+        )
         | None => vec![],
     }
 }
@@ -444,6 +451,7 @@ const KEYS: &[(&str, &[(&str, &str)])] = &[
             ("/  @  !  #", "command, file, shell, memory"),
             ("ctrl+v", "paste, pictures too"),
             ("ctrl+x ctrl+e", "write in your own editor"),
+            ("ctrl+s", "put the draft aside, or bring it back"),
             ("ctrl+_", "undo typing"),
             ("shift+tab", "mode: ask, accept edits, auto, plan"),
         ],

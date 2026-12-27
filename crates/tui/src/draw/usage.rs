@@ -1,10 +1,11 @@
 //! The page of `/cost` and `/context`: what fills the memory of the model, and where the tokens went. Everything grows into place.
 
-use super::{BOLD, put, put_right, rect};
+use super::{put, put_right, put_row, rect};
 use crate::{
     anim::{out_cubic, progress},
     app::{App, ms},
-    clean::{fit, width},
+    clean::fit,
+    row::wrap_plain,
     theme::{Theme, mix},
 };
 use ratatui::{
@@ -12,69 +13,48 @@ use ratatui::{
     layout::Rect,
     style::{Color, Style},
 };
-use rw_core::{Message, Usage, number};
+use rw_core::{Usage, number};
 
-struct Part {
-    name: &'static str,
-    tokens: u64,
-    color: Color,
+/// What fills the memory of the model, read from the report of the engine.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Memory {
+    limit: u64,
+    /// The largest first.
+    parts: Vec<(u64, String)>,
+    /// What the report says after that.
+    more: String,
 }
 
-/// Roughly what everything takes up that is in the memory of the model now, the largest first. Empty when that cannot be said, as after a
-/// summary took the place of what the tree still has.
-fn parts(app: &App, used: u64) -> Vec<Part> {
-    let mut chars = [0usize; 4];
-    for m in app.tree.conversation(app.anchor()) {
-        match m {
-            Message::User { text } => chars[0] += text.len(),
-            Message::Assistant { text, calls, .. } => {
-                chars[1] += text.len();
-                chars[2] += calls
-                    .iter()
-                    .map(|c| c.args.to_string().len())
-                    .sum::<usize>();
+impl Memory {
+    /// "About 12,000 of 150,000 tokens", then a line for each part with its number in front. None for anything else.
+    pub fn read(text: &str) -> Option<Memory> {
+        let number = |w: &str| w.replace(',', "").parse::<u64>().ok();
+        let mut lines = text.lines();
+        let first: Vec<&str> = lines.next()?.split_whitespace().collect();
+        let limit = match first[..] {
+            ["About", _, "of", limit, "tokens,", ..] => number(limit).filter(|n| *n > 0)?,
+            _ => return None,
+        };
+        let mut out = Memory {
+            limit,
+            ..Default::default()
+        };
+        for line in lines.map(str::trim) {
+            let part = line.split_once("  ").filter(|_| out.more.is_empty());
+            match part.and_then(|(n, what)| Some((number(n)?, what.trim().to_string()))) {
+                Some(part) => out.parts.push(part),
+                None if line.is_empty() => {}
+                None => {
+                    if !out.more.is_empty() {
+                        out.more.push(' ');
+                    }
+                    out.more.push_str(line);
+                }
             }
-            Message::Tool { output, .. } => chars[3] += output.len(),
-            _ => {}
         }
+        out.parts.sort_by_key(|p| std::cmp::Reverse(p.0));
+        (!out.parts.is_empty()).then_some(out)
     }
-    let of = chars.map(|c| c as u64 / 4);
-    let sum: u64 = of.iter().sum();
-    if used == 0 || sum > used + used / 5 {
-        return vec![];
-    }
-    let t = &app.theme;
-    let color = |i: usize| super::dial::spectrum(i as f32 / 6.0, t.light);
-    let mut all = vec![
-        Part {
-            name: "your words",
-            tokens: of[0],
-            color: t.hot,
-        },
-        Part {
-            name: "its answers",
-            tokens: of[1],
-            color: color(0),
-        },
-        Part {
-            name: "what it did",
-            tokens: of[2],
-            color: color(5),
-        },
-        Part {
-            name: "what came back",
-            tokens: of[3],
-            color: color(4),
-        },
-        Part {
-            name: "instructions, tools and thoughts",
-            tokens: used.saturating_sub(sum),
-            color: t.trace,
-        },
-    ];
-    all.retain(|p| p.tokens > 0);
-    all.sort_by_key(|p| std::cmp::Reverse(p.tokens));
-    all
 }
 
 struct Sheet<'a> {
@@ -134,99 +114,142 @@ impl Sheet<'_> {
     }
 }
 
-pub(crate) fn draw(app: &mut App, buf: &mut Buffer, all: Rect) {
-    let t = app.theme;
-    let grow = |after: u64| match app.reduced {
+fn growing(app: &App, after: u64) -> f32 {
+    match app.reduced {
         true => 1.0,
         false => out_cubic(progress(app.now, app.page_opened + ms(after), ms(650))),
-    };
+    }
+}
+
+fn sheet<'a>(app: &App, buf: &'a mut Buffer, all: Rect) -> Sheet<'a> {
+    let h = all.height.saturating_sub(3);
     let r = rect(
         all.x + 2,
         all.y + 1,
         all.width.saturating_sub(4).min(100),
-        all.height.saturating_sub(3),
+        h,
     );
-    let mut s = Sheet { buf, t, r, y: r.y };
-    let end = r.bottom();
-    let (used, limit) = app.context.unwrap_or((0, 0));
-    let roomy = all.height >= 26;
-    if limit > 0 {
-        let of = format!(
-            "{} of {} tokens",
-            number((used as f32 * grow(0)) as u64),
-            number(limit)
+    Sheet {
+        buf,
+        t: app.theme,
+        r,
+        y: r.y,
+    }
+}
+
+fn foot(app: &App, buf: &mut Buffer, all: Rect) {
+    let foot = rect(all.x + 2, all.bottom() - 1, all.width.saturating_sub(4), 1);
+    if !super::band::notice(app, buf, foot) {
+        let x = put(buf, foot, foot.x, foot.y, "esc", app.theme.text());
+        put(buf, foot, x + 1, foot.y, "back", app.theme.faint());
+    }
+}
+
+/// `/context`
+pub(crate) fn memory(app: &App, m: &Memory, buf: &mut Buffer, all: Rect) {
+    let t = app.theme;
+    let mut s = sheet(app, buf, all);
+    let used: u64 = m.parts.iter().map(|p| p.0).sum();
+    let shown = number((used as f32 * growing(app, 0)) as u64);
+    s.head(
+        "Context",
+        &format!("about {shown} of {} tokens", number(m.limit)),
+    );
+    let color = |i: usize| super::dial::spectrum(i as f32 / 6.0, t.light);
+    let pieces = m.parts.iter().enumerate().map(|(i, p)| (p.0, color(i)));
+    s.bar(m.limit, &pieces.collect::<Vec<_>>(), growing(app, 0));
+    s.y += (all.height >= 20) as u16;
+    for (i, (n, name)) in m.parts.iter().enumerate() {
+        s.legend(
+            color(i),
+            name,
+            *n,
+            m.limit,
+            growing(app, 120 + 70 * i as u64),
         );
-        s.head("Memory", &of);
-        let parts = parts(app, used);
-        let mut pieces: Vec<(u64, Color)> = parts.iter().map(|p| (p.tokens, p.color)).collect();
-        if pieces.is_empty() {
-            pieces.push((used, t.hot));
-        }
-        s.bar(limit, &pieces, grow(0));
-        if roomy {
-            s.y += 1;
-            for (i, p) in parts.iter().enumerate() {
-                s.legend(p.color, p.name, p.tokens, limit, grow(120 + 70 * i as u64));
-            }
-            let free = limit.saturating_sub(used);
-            s.legend(
-                t.rule,
-                "free",
-                free,
-                limit,
-                grow(120 + 70 * parts.len() as u64),
-            );
-            if !parts.is_empty() {
-                let about = "About, counted from the letters. /compact makes room";
-                put(s.buf, r, r.x, s.y, about, t.faint());
-                s.y += 1;
-            }
-        }
+    }
+    let free = m.limit.saturating_sub(used);
+    s.legend(
+        t.rule,
+        "free",
+        free,
+        m.limit,
+        growing(app, 120 + 70 * m.parts.len() as u64),
+    );
+    s.y += 1;
+    let rows = wrap_plain(&m.more, s.r.width as usize, t.faint());
+    for row in rows.iter().take(s.r.bottom().saturating_sub(s.y) as usize) {
+        put_row(s.buf, s.r, s.r, s.y, row);
         s.y += 1;
     }
+    foot(app, buf, all);
+}
+
+/// `/cost`
+pub(crate) fn cost(app: &App, buf: &mut Buffer, all: Rect) {
+    let t = app.theme;
+    let mut s = sheet(app, buf, all);
     let mut sum = Usage::default();
     app.tree.steps.iter().for_each(|x| sum += x.usage);
     sum += app.asides.1;
     let whole = sum.input + sum.output;
-    if whole > 0 && s.y + 8 < end {
-        let price = match app.spent.0 > 0.0 {
-            true => format!("about {}", super::money(app.spent.0 * f64::from(grow(200)))),
-            false => String::new(),
-        };
-        s.head("Tokens so far", &price);
-        let cached = super::dial::spectrum(4.0 / 6.0, t.light);
-        let fresh = sum.input.saturating_sub(sum.cached);
+    let price = match app.spent.0 > 0.0 {
+        true => format!(
+            "about {}",
+            super::money(app.spent.0 * f64::from(growing(app, 0)))
+        ),
+        false => String::new(),
+    };
+    s.head("Cost", &price);
+    if whole > 0 && all.height >= 14 {
+        let color = |i: usize| super::dial::spectrum(i as f32 / 6.0, t.light);
         let pieces = [
-            ("from the cache, almost free", sum.cached, cached),
-            ("sent anew", fresh, t.hot),
-            ("received", sum.output, super::dial::spectrum(0.0, t.light)),
+            ("from the cache, almost free", sum.cached, color(4)),
+            ("sent anew", sum.input.saturating_sub(sum.cached), t.hot),
+            ("received", sum.output, color(0)),
         ];
-        s.bar(whole, &pieces.map(|p| (p.1, p.2)), grow(200));
-        if roomy {
+        s.bar(whole, &pieces.map(|p| (p.1, p.2)), growing(app, 0));
+        if all.height >= 20 {
             s.y += 1;
             for (i, (name, n, color)) in pieces.into_iter().enumerate() {
-                s.legend(color, name, n, whole, grow(320 + 70 * i as u64));
+                s.legend(color, name, n, whole, growing(app, 120 + 70 * i as u64));
             }
         }
-        s.y += 1;
     }
+    s.y += 1;
     // The same in words, exact and complete.
     for line in app.about_cost().lines() {
-        if s.y >= end {
-            break;
-        }
         let (name, rest) = line.split_at(line.find("  ").unwrap_or(0));
-        let x = put(s.buf, r, r.x, s.y, name, t.dim());
-        let rest = fit(rest.trim_start(), r.width as usize);
-        put(s.buf, r, r.x.max(x.min(r.x)) + 10, s.y, &rest, t.text());
+        put(s.buf, s.r, s.r.x, s.y, name, t.dim());
+        let room = s.r.width.saturating_sub(10) as usize;
+        put(
+            s.buf,
+            s.r,
+            s.r.x + 10,
+            s.y,
+            &fit(rest.trim_start(), room),
+            t.text(),
+        );
         s.y += 1;
     }
-    let foot = rect(all.x + 2, all.bottom() - 1, all.width.saturating_sub(4), 1);
-    if !super::band::notice(app, buf, foot) {
-        let title = "Cost";
-        let x = put(buf, foot, foot.x, foot.y, "esc", t.text());
-        put(buf, foot, x + 1, foot.y, "back", t.faint());
-        let x = foot.right().saturating_sub(width(title) as u16);
-        put(buf, foot, x, foot.y, title, t.faint().add_modifier(BOLD));
+    foot(app, buf, all);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_report_of_the_engine_is_read() {
+        let text = "About 12,340 of 150,000 tokens, 8% (estimated).\n\n   2,340  tools\n  10,000  what you said\n\nAt about \
+                    120,000 tokens old results are shortened.";
+        let m = Memory::read(text).unwrap();
+        assert_eq!(m.limit, 150_000);
+        assert_eq!(
+            m.parts,
+            [(10_000, "what you said".into()), (2_340, "tools".into())]
+        );
+        assert!(m.more.starts_with("At about 120,000"));
+        assert_eq!(Memory::read("Nothing is known."), None);
     }
 }

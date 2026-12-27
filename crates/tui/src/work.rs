@@ -153,6 +153,58 @@ impl App {
         self.prompt("Carry out the plan above.".into());
     }
 
+    /// ctrl+s: puts the draft aside, or brings back the one that was.
+    pub(crate) fn stash(&mut self) {
+        let here = !self.editor.is_empty();
+        let old = self.stash.take();
+        if here {
+            self.stash = Some(self.editor.take());
+        }
+        let said = match (here, old) {
+            (false, None) => "Nothing is put aside. ctrl+s does that with what you write",
+            (true, None) => "Put aside. ctrl+s brings it back",
+            (here, Some(old)) => {
+                self.editor.set(&old);
+                match here {
+                    true => "The two have changed places",
+                    false => "Here it is again",
+                }
+            }
+        };
+        self.refresh_popup();
+        self.say(said, Tone::Plain);
+    }
+
+    /// The leads at work, with their names.
+    pub(crate) fn leads(&self) -> Vec<(RunId, &'static str, &str)> {
+        let at_work = self.runs.values().filter(|r| r.active());
+        at_work
+            .filter_map(|r| Some((r.id, r.lead?.name(), r.title.as_str())))
+            .collect()
+    }
+
+    /// "@Mochi use the old names" goes to that lead alone. False when nobody at work has that name.
+    pub(crate) fn tell_lead(&mut self, line: &str) -> bool {
+        let Some((name, text)) = line
+            .strip_prefix('@')
+            .and_then(|l| l.split_once(char::is_whitespace))
+        else {
+            return false;
+        };
+        let name = name.trim_end_matches([':', ',']);
+        let leads = self.leads();
+        let Some(&(run, name, _)) = leads.iter().find(|l| l.1.eq_ignore_ascii_case(name)) else {
+            return false;
+        };
+        let text = text.trim().to_string();
+        if text.is_empty() {
+            return false;
+        }
+        self.outbox.push(Command::Steer { run, text });
+        self.say(format!("{name} reads it next"), Tone::Good);
+        true
+    }
+
     /// A turn of the user's own has ended well, at `last`.
     pub(crate) fn turn_ended(&mut self, last: StepId) {
         if self.plan() {

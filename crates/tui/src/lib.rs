@@ -36,6 +36,7 @@ pub use clean::clean;
 pub use clip::Clip;
 pub use crew::Open;
 pub use draw::draw;
+pub(crate) use draw::usage::Memory;
 pub use term::{Ui, run};
 pub use theme::{Colors, Mode, Theme};
 pub use work::Work;

@@ -466,7 +466,7 @@ fn what_was_said_before_does_not_hide_the_keys_of_a_page() {
     let mut ui = Ui::new(120, 40, worked());
     ui.say("/plan");
     ui.rest();
-    ui.sees("Plan mode");
+    ui.sees("writes a plan for you");
     ui.say("/status");
     ui.rest();
     ui.sees("esc back");

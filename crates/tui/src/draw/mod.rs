@@ -11,7 +11,7 @@ pub(crate) mod pets;
 mod race;
 pub mod talk;
 pub mod tape;
-mod usage;
+pub(crate) mod usage;
 pub mod verbs;
 
 use crate::{
@@ -222,12 +222,21 @@ pub fn draw(app: &mut App, frame: &mut Frame) {
         None
     } else if matches!(app.page, Some(Page::Usage)) && app.asks.is_empty() && app.confirm.is_none()
     {
-        usage::draw(app, buf, all);
+        usage::cost(app, buf, all);
+        None
+    } else if let Some(Page::Memory(m)) = &app.page
+        && app.asks.is_empty()
+        && app.confirm.is_none()
+    {
+        usage::memory(app, m, buf, all);
         None
     } else if app.sits() {
         crate::seat::draw(app, buf, all)
     } else if app.page_shows()
-        && !matches!(app.page, Some(Page::Pets | Page::Usage | Page::Terminal(_)))
+        && !matches!(
+            app.page,
+            Some(Page::Pets | Page::Usage | Page::Memory(_) | Page::Terminal(_))
+        )
         && !app.on_connect()
         && !app.on_shelf()
     {
@@ -760,6 +769,7 @@ impl Page {
             Page::Help
             | Page::Pets
             | Page::Usage
+            | Page::Memory(_)
             | Page::Connect(_)
             | Page::Shelf(_)
             | Page::Terminal(_) => (0, 0, false, None),

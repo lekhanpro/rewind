@@ -48,7 +48,20 @@ pub(crate) fn draw(app: &mut App, buf: &mut Buffer, band: Rect, all: Rect) -> Op
     };
     let high = 1 + tall + 2 + 2;
     if room < high + pad || band.width < 24 {
-        return None;
+        // No room for a bar: only what is chosen, and that there is more on both sides.
+        if room == 0 {
+            return None;
+        }
+        let sheet = rect(band.x, if down { from } else { band.y - 1 }, band.width, 1);
+        let line = rect(sheet.x + 2, sheet.y, sheet.width.saturating_sub(2), 1);
+        wipe(buf, sheet);
+        fill(buf, sheet, t.fill);
+        let stop = &d.stops[d.at];
+        let name = format!("‹ {} ›", stop.name);
+        let x = put(buf, line, line.x, line.y, &name, t.hot());
+        let about = fit(&stop.about, line.right().saturating_sub(x + 2) as usize);
+        put(buf, line, x + 2, line.y, &about, t.dim());
+        return Some(sheet);
     }
     let top = if down { from } else { band.y - high - pad };
     let sheet = rect(

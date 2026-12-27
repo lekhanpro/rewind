@@ -84,6 +84,10 @@ impl App {
     }
 
     pub fn on_paste(&mut self, text: &str) -> Vec<Command> {
+        // Like keys that mean nothing on a bar.
+        if self.dial.is_some() {
+            return vec![];
+        }
         self.wake();
         if self.answers_in_words() {
             let text = one_line(text);
@@ -263,6 +267,7 @@ impl App {
                     return self.apply_look();
                 }
                 KeyCode::Char('g') => return self.effects.push(Effect::Edit(self.editor.text())),
+                KeyCode::Char('s') if self.popup.is_none() => return self.stash(),
                 _ => {}
             }
         }
@@ -829,7 +834,11 @@ impl App {
             },
             // The next command, note, shell line or file can be typed at once.
             KeyCode::Char('/' | '#' | '!' | '@')
-                if !ctrl && matches!(self.page, Some(Page::Report { .. } | Page::Aside(_))) =>
+                if !ctrl
+                    && matches!(
+                        self.page,
+                        Some(Page::Report { .. } | Page::Aside(_) | Page::Usage | Page::Memory(_))
+                    ) =>
             {
                 self.close_page();
                 self.key(KeyEvent::new(code, KeyModifiers::NONE));
@@ -1216,6 +1225,11 @@ impl App {
                     Tone::Bad,
                 );
             }
+        }
+        if self.tell_lead(line) {
+            self.editor.take();
+            self.popup = None;
+            return;
         }
         let busy = self.race_view.is_some() || matches!(self.at, At::Live(_));
         if let Some(cmd) = line

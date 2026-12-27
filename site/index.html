@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Rewind, a coding agent you can rewind</title>
 <meta name="description" content="A coding agent for the Linux terminal. It works on a copy of your project, keeps every step, and goes back to any of them, files and conversation together.">
+<meta name="theme-color" content="#0a2126">
 <meta property="og:title" content="Rewind, a coding agent you can rewind">
 <meta property="og:description" content="It works on a copy of your project and keeps every step. Go back to any of them, files and conversation together.">
 <meta property="og:type" content="website">
@@ -12,163 +13,338 @@
 <meta property="og:image" content="https://lekhanpro.github.io/rewind/og.jpg">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230a2126'/%3E%3Cpath d='M16 8v16L5 16zM27 8v16L16 16z' fill='%23ff7a4d'/%3E%3C/svg%3E">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Familjen+Grotesk:wght@400;600;700&amp;family=JetBrains+Mono:wght@400;700&amp;display=swap">
+<link rel="preload" href="type/flex-display.woff2" as="font" type="font/woff2" crossorigin>
 <style>
-/* A pond at night: the art is the loudest thing, everything else is quiet and set on one left edge. */
-:root{color-scheme:dark;--page:#081214;--deep:#0c1b1f;--line:#1f3a3f;--ink:#e6efe6;--dim:#93a9a5;--koi:#ff7a4d;--water:#66b7a2;
- --body:'Familjen Grotesk',system-ui,sans-serif;--mono:'JetBrains Mono',ui-monospace,Menlo,Consolas,monospace}
+/* Scrolling is time. Each scene has one ground, one thing to look at, and words that are large enough to need no more. */
+@font-face{font-family:Flex;src:url(type/flex-display.woff2) format('woff2');font-weight:400 1000;font-stretch:25% 151%;font-display:swap}
+@font-face{font-family:Text;src:url(type/flex-text.woff2) format('woff2');font-weight:400 700;font-display:swap}
+@font-face{font-family:Mono;src:url(type/mono-regular.woff2) format('woff2');font-weight:400;font-display:swap}
+@font-face{font-family:Mono;src:url(type/mono-bold.woff2) format('woff2');font-weight:700;font-display:swap}
+:root{color-scheme:dark;--abyss:#071b1f;--pond:#0a2126;--mint:#bfe8d2;--foam:#eef7ec;--ink:#06211f;--koi:#ff5e2b;--gold:#ffc02e;--red:#ff4b33;--green:#1fbf74;--plum:#26123a;--night:#101010;--dim:#9db6b1;
+ --side:clamp(20px,3.4vw,64px)}
 *{box-sizing:border-box;min-width:0}
-html{scroll-behavior:smooth;scroll-padding-top:24px}
-body{margin:0;background:var(--page);color:var(--ink);font:400 18px/1.55 var(--body);overflow-x:clip}
-a{color:inherit;text-decoration-color:var(--koi);text-underline-offset:.2em}
-a:hover{color:var(--koi)}
-:focus-visible{outline:2px solid var(--koi);outline-offset:3px}
-button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
-img,video{display:block;max-width:100%;height:auto}
-code{font-family:var(--mono);font-size:.86em}
-.wrap{max-width:1240px;margin:0 auto;padding:0 max(20px,3vw)}
-h1,h2,h3,p{margin:0}
-h1{font-size:clamp(40px,6.4vw,84px);line-height:.98;letter-spacing:-.035em;font-weight:700;text-wrap:balance;max-width:13ch}
-h2{font-size:clamp(30px,3.8vw,48px);line-height:1.05;letter-spacing:-.025em;font-weight:700;text-wrap:balance}
-h3{font-size:23px;line-height:1.2;letter-spacing:-.01em;font-weight:600}
-.dim{color:var(--dim)}
-section{padding-top:clamp(72px,10vw,136px)}
-header.wrap{display:flex;justify-content:space-between;align-items:center;gap:24px;padding-block:24px}
-header strong{font-size:20px;letter-spacing:-.01em}
-nav{display:flex;gap:24px;font-size:16px}
-#top{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:28px 56px;align-items:end;padding-block:clamp(20px,4vw,56px) 36px}
-#top p{font-size:20px;max-width:38ch}
-.cmd{display:flex;align-items:stretch;margin-top:20px;border:1px solid var(--line);background:var(--deep);border-radius:6px}
-.cmd code{flex:1;padding:14px 16px;overflow-x:auto;white-space:nowrap;font-size:14px;scrollbar-width:thin}
-.cmd button{padding:0 18px;border-left:1px solid var(--line);font-size:15px;font-weight:600;color:var(--koi)}
-.cmd button:hover{background:var(--koi);color:var(--page)}
-.small,#top .small{font-size:15px;margin-top:10px}
-#stage{position:relative;overflow:hidden;aspect-ratio:16/9;max-height:86vh;width:100%;background:#0a2126 center/cover;touch-action:pan-y}
-#stage iframe{position:absolute;left:0;top:0;width:1536px;height:864px;border:0;transform-origin:0 0}
-#say{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 32px;padding-block:14px;font-size:16px}
-#row{display:grid;grid-template-columns:repeat(11,minmax(0,1fr));gap:8px}
-#row button{padding:0;border-bottom:3px solid transparent;padding-bottom:6px}
-#row img{width:100%;aspect-ratio:16/9;object-fit:cover;opacity:.72}
-#row button:hover img,#row [aria-pressed=true] img{opacity:1}
-#row [aria-pressed=true]{border-color:var(--koi)}
-#film video{width:100%;margin-top:32px;background:#101010}
-#tape{display:grid;align-items:start;grid-template-columns:repeat(6,minmax(0,1fr));margin-top:18px;position:relative}
-#tape::before{content:"";position:absolute;left:0;right:0;top:9px;height:2px;background:var(--line)}
-#tape button{position:relative;text-align:left;padding:30px 16px 6px 0;font-size:16px;line-height:1.35;color:var(--dim)}
-#tape button::before{content:"";position:absolute;left:0;top:4px;width:12px;height:12px;border-radius:50%;background:var(--page);border:2px solid var(--water)}
-#tape button b{display:block;color:var(--ink);font-weight:600}
-#tape button:hover b{color:var(--koi)}
-#tape [aria-current=true]::before{background:var(--koi);border-color:var(--koi)}
-.part{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.75fr);gap:24px 56px;align-items:start;padding-top:56px}
-.part p{margin-top:12px;max-width:44ch}
-.part img{width:100%;border:1px solid var(--line)}
-.part .cmdline{font-family:var(--mono);font-size:14px;color:var(--water);margin-top:16px;overflow-wrap:anywhere}
-dl{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:32px 56px;margin:40px 0 0}
-dt{font-weight:600;font-size:20px}dd{margin:6px 0 0;color:var(--dim);max-width:56ch}
-#limits ul{margin:28px 0 0;padding:0;list-style:none;max-width:76ch}
-#limits li{padding:14px 0;border-top:1px solid var(--line)}
-#install .cmd{max-width:900px}
-ol{margin:32px 0 0;padding-left:1.3em;max-width:70ch}li::marker{color:var(--koi)}ol li{padding:6px 0 6px 6px}
-footer{margin-top:clamp(72px,10vw,136px);border-top:1px solid var(--line);padding-block:28px 48px;font-size:15px;color:var(--dim)}
-footer p+p{margin-top:8px}
-@media(max-width:860px){#top,.part,dl{grid-template-columns:minmax(0,1fr)}#row{display:flex;overflow-x:auto;padding-bottom:6px}#row button{flex:0 0 112px}#tape{grid-template-columns:minmax(0,1fr)}#tape::before{left:5px;right:auto;top:12px;bottom:20px;width:2px;height:auto}#tape button{padding:0 0 14px 30px}.part{padding-top:40px}}
-@media(max-width:460px){nav .far{display:none}body{font-size:17px}}
-@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+html{scroll-padding-top:0;-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--abyss);color:var(--foam);font:400 19px/1.5 Text,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3,p,ol,ul,pre,figure{margin:0;padding:0}ol,ul{list-style:none}
+h1,h2,.huge{font-family:Flex,Text,system-ui,sans-serif;font-weight:900;line-height:.86;letter-spacing:-.045em;font-stretch:88%}
+h2{font-size:clamp(52px,10.4vw,210px)}
+a{color:inherit;text-decoration-thickness:.09em;text-underline-offset:.2em}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;padding:0}
+code,pre,kbd{font-family:Mono,ui-monospace,monospace;font-feature-settings:"calt" 0}
+img,video,canvas{display:block}
+img{max-width:100%;height:auto}
+:focus-visible{outline:3px solid currentColor;outline-offset:4px;border-radius:2px}
+section{position:relative;padding:0 var(--side)}
+.pin{position:sticky;top:0;height:100vh;height:100svh;overflow:hidden}
+.cmd{display:inline-flex;max-width:100%;align-items:stretch;background:#04100f;color:var(--foam);border-radius:4px;overflow:hidden}
+.cmd code{padding:17px 20px;font-size:15px;line-height:1.4;white-space:nowrap;overflow-x:auto;scrollbar-width:none}
+.cmd code::-webkit-scrollbar{display:none}
+.cmd button{flex:none;padding:0 22px;background:var(--koi);color:#1c0600;font-weight:700;min-width:96px}
+.cmd button:hover{background:#ff8258}.cmd button:focus-visible{outline-offset:-6px}
+.say{font-family:Mono,monospace;font-weight:700}
+
+/* 1. The pond */
+#top{height:100vh;height:100svh;min-height:600px;background:var(--pond) url(pond.webp) center/cover;display:flex;flex-direction:column;justify-content:space-between;overflow:hidden;touch-action:pan-y}
+#top canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+#top header{position:relative;z-index:3;display:flex;justify-content:space-between;align-items:center;padding-top:26px;font-weight:600}
+#top header strong{font-family:Flex;font-weight:900;font-size:26px;letter-spacing:-.03em}
+nav{display:flex;gap:clamp(18px,2.4vw,38px)}nav a{text-decoration:none;text-shadow:0 0 14px #0a2126,0 0 4px #0a2126}nav a:hover{text-decoration:underline}
+#top h1{position:relative;z-index:1;font-size:min(17.4vw,40svh);line-height:.84;letter-spacing:-.052em;word-spacing:.05em;font-stretch:78%;margin:auto 0;padding-bottom:.1em;color:#fff6e6}
+#top h1 span{display:block;white-space:nowrap}
+#top h1 span+span{text-align:right}
+#fish{z-index:2}
+#top .low{position:relative;z-index:3;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:20px 48px;align-items:end;padding-bottom:30px}
+#top .low::before{content:'';position:absolute;z-index:-1;inset:-70px calc(var(--side)*-1) 0;background:linear-gradient(#06181b00,#06181bd9 48%,#06181b)}
+#top .low>p{font-size:clamp(19px,1.75vw,27px);line-height:1.3;max-width:25em;font-weight:500;text-shadow:0 0 18px #0a2126,0 0 5px #0a2126}
+#top .low small{display:block;margin-top:10px;font-size:15px;text-shadow:0 0 12px #0a2126,0 0 4px #0a2126}
+
+/* 2. Time */
+#time{background:var(--mint);color:var(--ink);padding:0;--red:#ff5a3d}
+#time .pin{display:grid;grid-template-rows:minmax(0,1fr) clamp(210px,34svh,370px);padding:clamp(20px,3.6vh,48px) var(--side) 0}
+.flood{position:absolute;left:0;top:0;width:200px;height:200px;margin:-100px 0 0 -100px;border-radius:50%;transform:scale(0);will-change:transform}
+#wrong{background:var(--red)}#right{background:var(--green)}
+#lines{position:absolute;inset:0;overflow:hidden}
+#lines i{position:absolute;left:0;opacity:0;will-change:transform,opacity}
+.story{position:relative;z-index:1;grid-area:1/1}
+.story h2{font-size:min(11vw,25svh);line-height:.9;white-space:nowrap}
+.story p{margin-top:1.6em;font-size:clamp(19px,1.95vw,34px);line-height:1.28;max-width:17.5em;font-weight:500}
+.js .story li{position:absolute;left:0;top:0;width:100%;opacity:0;visibility:hidden;will-change:transform,opacity;transform-origin:0 100%}
+.work{position:relative;z-index:1;grid-area:1/1;justify-self:end;margin-top:calc(min(11vw,25svh)*.9 + 4svh);width:46vw;font-size:clamp(12px,min(1.86vw,3svh),36px)}
+.work pre{font-size:1em;line-height:1.42;white-space:pre;tab-size:4}
+.work .name{font-weight:700;font-size:.82em;margin-bottom:.7em;display:flex;justify-content:space-between;gap:20px}
+.work .ln{display:block;position:relative;padding-left:2em}
+.work .ln::before{content:attr(data-n);position:absolute;left:0;opacity:.62}
+.work .ln i{position:absolute;inset:0 -.4em 0 1.6em;background:#fff;opacity:0;transform-origin:0 50%;border-radius:2px}
+.work .ln b{position:relative;font-weight:400}
+.verdict{margin-top:.75em;font-weight:700;font-size:.92em;min-height:2.8em;line-height:1.4;white-space:pre-line}
+.tapeline{position:relative;z-index:1;margin:0 calc(var(--side)*-1)}
+#ruler{position:absolute;inset:0;width:100%;height:100%}
+#head{position:absolute;left:0;top:0;width:180px;margin-left:-90px;height:100%;touch-action:none;cursor:grab;will-change:transform}
+#head:active{cursor:grabbing}
+#head span{position:absolute;left:0;top:0;width:180px;will-change:transform}
+#head canvas{width:180px;height:132px;image-rendering:pixelated}
+#head em{position:absolute;left:172px;top:62px;white-space:nowrap;font-style:normal;font-weight:700;font-size:18px;transition:opacity .3s}
+
+/* 3. Race */
+#race{background:var(--gold);color:#241500;padding:0}
+#race .pin{display:flex;flex-direction:column;padding:clamp(24px,4.4vh,56px) 0 0}
+#race h2{padding:0 var(--side);font-size:clamp(50px,min(9.6vw,17svh),200px)}
+#race .about{padding:0 var(--side);margin-top:.8em;font-size:clamp(18px,1.55vw,25px);max-width:36em;font-weight:500;line-height:1.35}
+.lanes{position:relative;flex:1;display:grid;grid-template-rows:repeat(3,1fr);margin-top:2vh}
+.lane{position:relative;border-top:3px solid #241500}
+.lane:nth-child(even){background:#ffd25f}
+.lane{transition:background-color .35s}.js .lane.won{background:#1fbf74}
+.lane canvas{z-index:2;position:absolute;bottom:0;left:0;image-rendering:pixelated;will-change:transform;height:min(19svh,150px,28vw);aspect-ratio:30/22}
+.lane p{position:absolute;left:var(--side);top:12px;font-weight:600;font-size:clamp(14px,1.15vw,18px)}
+.lane strong{position:absolute;right:var(--side);top:50%;font-family:Flex;font-weight:900;font-size:clamp(22px,3.6vw,64px);letter-spacing:-.04em;line-height:.9;text-align:right}
+.js .lane strong{opacity:0;transform:translateY(-10%)}
+.js .lane strong.on{opacity:1;transform:translateY(-50%);transition:opacity .2s,transform .35s cubic-bezier(.2,.9,.3,1.3)}
+.flag{position:absolute;top:0;bottom:0;right:40vw;width:30px;z-index:1;background:conic-gradient(#241500 25%,#fff 0 50%,#241500 0 75%,#fff 0) 0 0/30px 30px}
+
+/* 4. Crew */
+#crew{background:var(--plum);color:#fbeefb;padding-top:clamp(70px,12vh,150px);overflow:hidden}
+#pets{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));margin:clamp(30px,8vh,90px) calc(var(--side)*-.5) 0;border-bottom:4px solid #fbeefb}
+#pets button{display:block;position:relative;text-align:center;-webkit-tap-highlight-color:transparent}
+#pets canvas{width:100%;aspect-ratio:30/22;image-rendering:pixelated;transition:transform .35s cubic-bezier(.2,.9,.3,1.4);transform-origin:50% 100%}
+#pets button:hover canvas,#pets button:focus-visible canvas,#pets [aria-pressed=true] canvas{transform:scale(1.22)}
+#pets button:focus-visible{outline-offset:-3px}
+#names{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));margin:14px calc(var(--side)*-.5) 0;text-align:center;font-weight:700;font-size:clamp(15px,1.5vw,24px)}
+#trick{font-family:Flex;font-weight:900;font-size:clamp(30px,5.2vw,96px);letter-spacing:-.04em;line-height:.95;min-height:2em;margin-top:clamp(28px,6vh,60px);font-stretch:85%}
+#lead{display:grid;grid-template-columns:minmax(0,.8fr) minmax(0,1.5fr);gap:40px 5vw;align-items:center;padding:clamp(60px,12vh,140px) 0}
+#lead h2{font-size:clamp(50px,8.4vw,160px)}
+#lead p{margin-top:1.1em;font-size:clamp(18px,1.4vw,23px);max-width:27em}
+#lead img{width:calc(100% + var(--side));max-width:none}
+.typed{display:block;margin-top:1.3em;font-size:clamp(15px,1.25vw,20px);color:#ffb7cb;overflow-wrap:anywhere;line-height:1.7}
+
+/* 5. Effort */
+#effort{background:var(--night);color:#f2f2f2;height:100vh;height:100svh;min-height:640px;overflow:hidden;display:flex;flex-direction:column;justify-content:space-between;padding-top:clamp(28px,5vh,60px);padding-bottom:0}
+#effort canvas{position:absolute;inset:0;width:100%;height:100%}
+#effort>*:not(canvas){position:relative;z-index:1}
+#effort .q{font-weight:600;font-size:clamp(20px,1.8vw,30px)}
+#level{font-family:Flex;font-weight:900;font-size:min(24vw,46svh);line-height:.8;letter-spacing:-.05em;margin-top:.12em;white-space:nowrap;}
+#effort.max .q,#effort.max #means{color:#efe9ff}#effort.max #level,#effort.max .q,#effort.max #means{text-shadow:0 0 .5em #1e1436,0 0 .12em #1e1436}#effort.max #level{color:#fff;text-shadow:0 0 .1em #1e1436aa}
+#means{font-size:clamp(19px,1.8vw,29px);font-weight:500;margin-top:1.1em}
+#dial{height:min(33svh,300px);margin:0 calc(var(--side)*-1);touch-action:pan-y;cursor:pointer}
+#dial:focus-visible{outline-offset:-8px}
+.list li{padding:14px 0;border-top:2px solid currentColor}
+
+/* 6. Freedom, the last word, the places */
+#modes{background:var(--foam);color:var(--ink);padding-top:clamp(70px,12vh,150px);padding-bottom:clamp(70px,12vh,150px)}
+#modes>p{font-size:clamp(20px,1.9vw,31px);font-weight:500;line-height:1.3;max-width:27em;margin-bottom:clamp(30px,6vh,70px)}
+.mode{display:grid;grid-template-columns:minmax(0,1fr) minmax(220px,23vw);gap:8px 3vw;align-items:end;border-top:4px solid var(--ink);padding:.9vw 0 2vw}
+.mode h3{font-family:Flex;font-weight:900;font-size:clamp(58px,10.6vw,214px);line-height:.92;letter-spacing:-.045em;white-space:nowrap}
+.mode p{font-size:clamp(17px,1.35vw,22px);line-height:1.35;font-weight:500;padding-bottom:1.1vw}
+#modes .never{margin:clamp(30px,6vh,70px) 0 0}
+#apply{background:var(--koi);color:#210700;padding-top:clamp(70px,12vh,150px);padding-bottom:0;overflow:hidden}
+#apply .two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.75fr);gap:36px 5vw;align-items:end;margin-top:clamp(30px,7vh,80px)}
+#apply p{font-size:clamp(18px,1.5vw,25px);font-weight:500;line-height:1.35;max-width:25em;padding-bottom:clamp(40px,8vh,90px)}
+#apply p+p{padding-bottom:0}
+#apply img{width:calc(100% + var(--side));max-width:none}
+#places{background:#03090b;padding-top:clamp(70px,12vh,150px);padding-bottom:clamp(60px,10vh,120px)}
+#places .top{display:flex;justify-content:space-between;align-items:end;gap:20px 30px;flex-wrap:wrap}#places h2{font-size:clamp(50px,7.9vw,164px)}
+#places .top div{display:flex;gap:10px}
+.go{width:66px;height:66px;border:3px solid currentColor;border-radius:50%;font:700 25px/1 Text}
+.go:hover{background:var(--foam);color:#03090b}
+#strip{display:flex;gap:3px;overflow-x:auto;scroll-snap-type:x proximity;margin:clamp(30px,6vh,70px) calc(var(--side)*-1) 0;scrollbar-width:none;cursor:grab}
+#strip::-webkit-scrollbar{display:none}
+#strip.drag{cursor:grabbing;scroll-snap-type:none}#strip.drag *{pointer-events:none;user-select:none}
+#strip figure{flex:0 0 min(74vw,1300px);scroll-snap-align:center;position:relative}
+#strip img{width:100%;aspect-ratio:16/9;object-fit:cover;background:#0a2126}
+#strip figcaption{font-family:Flex;font-weight:900;font-size:clamp(26px,4vw,72px);letter-spacing:-.04em;line-height:1;padding:.4em var(--side) 0}
+#strip figure:focus-visible{outline-offset:-4px}
+
+/* 7. The real thing */
+#film{background:#03090b;padding-bottom:clamp(70px,12vh,150px)}
+#film h2,#know h2,#fits h2{font-size:clamp(46px,7.4vw,150px)}
+#film>p{max-width:36em;margin-top:1.4em;color:#c3d3cf}
+#film video{width:100%;height:auto;margin-top:clamp(28px,5vh,60px);background:#101010}
+#parts{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));margin-top:16px}
+#parts button{text-align:left;padding:14px 14px 10px 0;border-top:4px solid #29423f;line-height:1.3;font-size:17px;color:#a9beb9}
+#parts b{display:block;color:var(--foam);font-size:20px}
+#parts button:hover{border-color:var(--foam)}#parts [aria-current=true]{border-color:var(--koi)}
+#fits{background:var(--mint);color:var(--ink);padding-top:clamp(70px,12vh,150px);padding-bottom:clamp(70px,12vh,150px)}
+#fits p{font-family:Flex;font-weight:700;font-size:clamp(25px,3.15vw,58px);line-height:1.14;letter-spacing:-.025em;margin-top:1em;max-width:27em;font-stretch:92%}
+#fits p code{font-size:.8em;font-weight:700;letter-spacing:-.02em}
+#know{background:var(--foam);color:var(--ink);padding-top:clamp(70px,12vh,150px);padding-bottom:clamp(70px,12vh,150px)}
+#know ul{margin-top:clamp(30px,6vh,70px);font-size:clamp(18px,1.5vw,24px);line-height:1.42}
+#know li{border-top:4px solid var(--ink);padding:20px 0 30px;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2.2fr);gap:6px 4vw}
+#know li b{font-family:Flex;font-weight:900;font-size:1.5em;line-height:1.05;letter-spacing:-.03em}
+#install{background:var(--koi);color:#210700;padding-top:clamp(70px,12vh,150px);overflow:hidden}
+#install h2{font-size:min(19.5vw,46svh);line-height:.8;letter-spacing:-.055em;font-stretch:80%}
+#install .cmd{margin-top:clamp(34px,7vh,80px)}#install .cmd button{background:var(--mint)}#install .cmd button:hover{background:#fff}
+#install ol{margin-top:34px;font-size:clamp(18px,1.5vw,24px);display:grid;gap:12px}
+#install ol code{font-weight:700}
+#install .note{margin-top:14px;font-size:17px;font-weight:500}
+#bye{display:flex;justify-content:space-between;align-items:end;margin-top:clamp(40px,9vh,110px)}
+#bye canvas{width:13.2%;aspect-ratio:30/22;image-rendering:pixelated}
+footer{background:#210700;color:#ffd9c9;padding:30px var(--side) 46px;font-size:16px}footer p+p{margin-top:8px}
+
+.js #time{height:640vh}.js #race{height:330vh}
+@media(max-width:820px){
+ body{font-size:18px}
+ #top h1{font-size:min(30vw,17.5svh);line-height:.82}#top h1 span{white-space:normal}#top h1 span+span{text-align:left}
+ #top .low{grid-template-columns:minmax(0,1fr)}nav .far{display:none}
+ #time .pin{grid-template-rows:minmax(0,1fr) 220px;padding-top:22px}
+ .story h2{font-size:min(19.5vw,11.5svh);white-space:normal;line-height:.86}.story p{font-size:18px;margin-top:.8em;max-width:19em}
+ .work{font-size:min(3.85vw,1.9svh);width:100%;align-self:end;margin:0}.work pre{line-height:1.4}.verdict{min-height:2.9em}
+ #pets,#names{grid-template-columns:repeat(4,minmax(0,1fr))}#names{display:none}#pets{border-bottom:0;row-gap:26px}
+ #lead,#apply .two{grid-template-columns:minmax(0,1fr)}#lead img,#apply img{width:calc(100% + var(--side)*2);margin:0 calc(var(--side)*-1)}
+ #apply p{padding-bottom:0}
+ .mode{grid-template-columns:minmax(0,1fr);padding:12px 0 24px}.mode h3{font-size:16vw}
+ #know li{grid-template-columns:minmax(0,1fr)}#strip figure{flex-basis:88vw}
+ #parts{grid-template-columns:repeat(2,minmax(0,1fr))}
+ #head,#head span{width:120px}#head{margin-left:-60px}#head canvas{width:120px;height:88px}#head em{left:112px;top:36px;font-size:16px}
+ h2{font-size:14.2vw}#level{font-size:22.5vw}.lane strong{font-size:22px;max-width:34vw}.lane p{max-width:44vw;line-height:1.2}.flag{right:46vw;width:18px;background-size:18px 18px}
+}
+.flat #time,.flat #race,.flat #race .pin,.flat #time .pin,html:not(.js) #time .pin,html:not(.js) #race .pin{height:auto;position:relative}
+.flat .story li,html:not(.js) .story li{position:static;opacity:1;visibility:visible;margin-bottom:9vh}
+.flat #time .pin,html:not(.js) #time .pin{grid-template-rows:auto auto;align-items:start;padding-bottom:20px}
+.flat .tapeline{height:300px}.flat .work,html:not(.js) .work{grid-area:auto;margin:0;justify-self:start;width:100%}
+.flat #time{background:var(--green)}html:not(.js) #effort{height:auto;padding-bottom:var(--side)}html:not(.js) #effort noscript{margin-top:30px}
+.flat .lanes,html:not(.js) .lanes{min-height:560px;flex:none}
+html:not(.js) .tapeline,html:not(.js) #pets,html:not(.js) #names,html:not(.js) #trick,html:not(.js) #dial,html:not(.js) .cmd button,html:not(.js) #places .top div,html:not(.js) #parts,html:not(.js) #bye{display:none}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
+<script>document.documentElement.classList.add('js');if(matchMedia('(prefers-reduced-motion:reduce)').matches)document.documentElement.classList.add('flat')</script>
 </head>
 <body>
-<header class="wrap"><strong>Rewind</strong><nav><a class="far" href="#film">Film</a><a class="far" href="#limits">Limits</a><a href="#install">Install</a><a href="https://github.com/lekhanpro/rewind">GitHub</a></nav></header>
 <main>
-<div class="wrap" id="top">
- <h1>The coding agent you can rewind.</h1>
- <div>
-  <p>It works on a copy of your project and keeps every step. Go back to any of them, files and conversation together. Your folder changes only when you say so.</p>
-  <div class="cmd"><code id="c1">curl -fsSL https://github.com/lekhanpro/rewind/releases/latest/download/install.sh | sh</code><button type="button" data-copy="c1">Copy</button></div>
-  <p class="small dim">Version 0.2.0. Linux on x86-64, with bubblewrap 0.11. Free, Apache-2.0.</p>
+<section id="top">
+ <canvas id="water" aria-hidden="true"></canvas>
+ <header><strong>Rewind</strong><nav aria-label="Page"><a class="far" href="#crew">Crew</a><a class="far" href="#film">Film</a><a class="far" href="#know">Limits</a><a href="#install">Install</a><a href="https://github.com/lekhanpro/rewind">GitHub</a></nav></header>
+ <h1><span>Let it try.</span> <span>Take it back.</span></h1>
+ <canvas id="fish" aria-hidden="true"></canvas>
+ <div class="low">
+  <p>A coding agent for the terminal that works on a copy of your project and keeps every step. Go back to any of them, files and conversation together.</p>
+  <div><div class="cmd"><code id="c1">curl -fsSL https://github.com/lekhanpro/rewind/releases/latest/download/install.sh | sh</code><button type="button" data-copy="c1">Copy</button></div>
+  <small>Version 0.3.0. Linux on x86-64, with bubblewrap 0.11. Free, Apache-2.0.</small></div>
  </div>
-</div>
-<div id="stage" role="img" aria-label="A home screen of Rewind, running live"></div>
-<div class="wrap">
- <div id="say"><span id="what"></span><span class="dim">Drag sideways to rewind the picture.</span></div>
- <div id="row" role="group" aria-label="The eleven home screens"></div>
-</div>
+</section>
 
-<section id="film"><div class="wrap">
- <h2>Wrong turn, back, and right</h2>
- <p class="dim" style="max-width:62ch;margin-top:14px">The real program in one real session, with waits sped up. The model is a scripted one that comes with it, so you can do the same with <code>rewind demo</code> and no key.</p>
- <video id="v" src="film.mp4" poster="film.webp" width="1440" height="816" controls muted playsinline preload="metadata"></video>
- <div id="tape" role="group" aria-label="Parts of the film"></div>
-</div></section>
+<section id="time" aria-label="How going back works">
+ <div class="pin">
+  <div class="flood" id="wrong"></div><div class="flood" id="right"></div><div id="lines" aria-hidden="true"></div>
+  <ol class="story">
+   <li><h2>It has an idea.</h2><p>You asked it to fix the failing tests. Every step it takes is kept on a tape.</p></li>
+   <li><h2>The idea was bad.</h2><p>One test fails now that passed before. It happens, also to good models.</p></li>
+   <li><h2>So turn back time.</h2><p>Files and conversation go back together, to exactly how they were.</p></li>
+   <li><h2>A better idea.</h2><p>Ask again from that same moment. The bad attempt stays on the tape, in case you want it.</p></li>
+   <li><h2>One character.</h2><p>With the sample receipt made anew, all tests pass. Your own folder was never touched.</p></li>
+  </ol>
+  <div class="work">
+   <div class="name"><span>cart.py</span><span id="now"></span></div>
+   <pre id="code"><span class="ln" data-n="1"><i></i><b>TIERS = [(5, 5), (10, 10), (25, 20)]</b></span><span class="ln" data-n="2"><i></i><b> </b></span><span class="ln" data-n="3"><i></i><b>def percent_off(quantity):</b></span><span class="ln" data-n="4"><i></i><b>    best = 0</b></span><span class="ln" data-n="5"><i></i><b>    for minimum, percent in TIERS:</b></span><span class="ln" data-n="6"><i></i><b>        if quantity &gt;= minimum:</b></span><span class="ln" data-n="7"><i></i><b>            best = percent</b></span><span class="ln" data-n="8"><i></i><b>    return best</b></span></pre>
+   <p class="verdict" id="verdict">python3 -m unittest
+OK</p>
+  </div>
+  <div class="tapeline"><canvas id="ruler" aria-hidden="true"></canvas><button type="button" id="head" role="slider" aria-label="Playhead on the tape" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span aria-hidden="true"><canvas width="30" height="22"></canvas><em>drag me</em></span></button></div>
+ </div>
+</section>
 
-<section><div class="wrap">
- <h2>What that gives you</h2>
- <div class="part"><div><h3>Going back is exact</h3><p>Every step is a layer of files. It makes no difference whether an edit tool, a formatter, <code>sed</code> or a build script changed them. Ignored files and permissions come back too.</p><p class="cmdline">left arrow, then enter</p></div><img src="shots/tape.webp" width="1000" height="562" loading="lazy" alt="The tape: a ruler with a mark for each step, standing at an earlier one"></div>
- <div class="part"><div><h3>Several attempts at once</h3><p>Three lanes try the same task, each on its own copy. A command of yours decides which of them passed.</p><p class="cmdline">/race 3 python3 -m unittest</p></div><img src="shots/race.webp" width="1000" height="562" loading="lazy" alt="Three lanes of a race with their progress"></div>
- <div class="part"><div><h3>One look at the end</h3><p>Commands run in a sandbox that cannot write to your folder, so it does not ask about each of them. You see every changed line once, then say yes. You can take that back as well.</p><p class="cmdline">/apply and /unapply</p></div><img src="shots/apply.webp" width="1000" height="562" loading="lazy" alt="The review of all changes before they are copied"></div>
+<section id="race" aria-label="Race">
+ <div class="pin">
+  <h2>Or send three.</h2>
+  <p class="about">A race gives the same prompt to several lanes, each on its own copy. Your command is the finish line, and the smallest change that passes it wins. <code class="say">/race 3 python3 -m unittest</code></p>
+  <div class="lanes"><div class="flag" aria-hidden="true"></div>
+   <div class="lane"><p>Lane 1 lowers the thresholds</p><canvas width="30" height="22" aria-hidden="true"></canvas><strong>one test fails</strong></div>
+   <div class="lane"><p>Lane 2 changes one character</p><canvas width="30" height="22" aria-hidden="true"></canvas><strong>passes, and wins</strong></div>
+   <div class="lane"><p>Lane 3 rewrites the file</p><canvas width="30" height="22" aria-hidden="true"></canvas><strong>passes too</strong></div>
+  </div>
+ </div>
+</section>
 
- <div class="part"><div><h3>It goes on when a limit is reached</h3><p>Free models stop you every few minutes. Name others that take over, in the middle of the work, with the same conversation. In one try on free plans, the same small task took 1 min 29 s instead of 3 min 51 s.</p><p class="cmdline">/fallback</p></div><div><h3>It keeps at it</h3><p>Give it a command that has to succeed. It works round after round, reads what failed, and stops with a reason when it cannot get there.</p><p class="cmdline">/goal check: make test</p></div></div>
-</div></section>
+<section id="crew">
+ <h2>You are not alone in there.</h2>
+ <div id="pets"></div>
+ <div id="names" aria-hidden="true"></div>
+ <p id="trick" aria-live="polite"></p>
+ <noscript><img src="shots/pets.webp" width="1536" height="576" alt="Hue the chameleon, Mochi the cat, Biscuit the dog, Pip the penguin, Tako the octopus, Axo the axolotl and Boo the ghost, each doing its trick"></noscript>
+ <div id="lead">
+  <div><h2>Now they lead.</h2>
+  <p>Give the work to a team. Each companion takes a part that touches its own files, starts helpers, and reports. Then somebody who wrote none of it checks the result.</p>
+  <code class="typed">/team add accounts with a login page<br>@Mochi keep the old names</code></div>
+  <img src="shots/team.webp" width="1320" height="500" loading="lazy" alt="Mochi, Biscuit and Tako side by side in the terminal, each leading helpers of its own, with the list of all agents below">
+ </div>
+</section>
 
-<section id="pets"><div class="wrap">
- <h2>Somebody to keep you company</h2>
- <p class="dim" style="max-width:62ch;margin-top:14px">Seven companions show what the agent is doing: reading with glasses, typing on a tiny laptop, throwing confetti when the tests pass. Each has a trick of its own.</p>
- <img src="shots/pets.webp" width="1536" height="576" loading="lazy" style="width:100%;margin-top:32px" alt="Hue the chameleon, Mochi the cat, Biscuit the dog, Pip the penguin, Tako the octopus, Axo the axolotl and Boo the ghost, each doing its trick">
- <p class="cmdline" style="font-family:var(--mono);font-size:14px;color:var(--water);margin-top:16px">/pets</p>
-</div></section>
+<section id="effort" aria-label="Effort">
+ <canvas id="wave" aria-hidden="true"></canvas>
+ <div><p class="q">How hard should it think? <code class="say">/effort</code></p>
+ <div id="level">max</div><p id="means">Everything it has. Slow, and it costs the most</p></div>
+ <div id="dial" role="slider" tabindex="0" aria-label="Effort" aria-valuemin="0" aria-valuemax="4" aria-valuenow="2" aria-valuetext="medium"></div>
+ <noscript><p>auto, low, medium, high, max.</p><img src="shots/effort.webp" width="1320" height="792" alt="The effort line in the terminal at max, with light running outwards through small violet pixels"></noscript>
+</section>
 
-<section><div class="wrap">
- <h2>It fits what you have</h2>
- <dl>
-  <div><dt>Workflows with many agents</dt><dd>A script directs them and shows its plan first. <code>alt+c</code> opens the crew: each agent with its time and tokens, to read along, steer, stop or start over.</dd></div>
-  <div><dt>Code it understands</dt><dd>Definitions, uses and types from your language servers, a map of the code without any, and web search with your own key.</dd></div>
-  <div><dt>Editors and scripts</dt><dd><code>rewind acp</code> works inside editors, and <code>rewind run</code> in scripts and CI, with JSON events and exit codes.</dd></div>
-  <div><dt>Models on your computer</dt><dd>Ollama, LM Studio, llama.cpp, vLLM and others are found by themselves.</dd></div>
-  <div><dt>An account or a key</dt><dd>Sign in with ChatGPT or OpenRouter, or use a key for Anthropic, OpenAI, Gemini, Groq, Mistral, DeepSeek and more.</dd></div>
-  <div><dt>Skills, plugins and MCP servers</dt><dd>Those written for Claude Code, Codex and OpenCode mostly work as they are. Each shows what it would run before you agree.</dd></div>
-  <div><dt>Your other agents, as guests</dt><dd>Claude Code, Codex and others can work inside the sandbox as their own programs, so their changes can be rewound too.</dd></div>
- </dl>
-</div></section>
+<section id="modes">
+ <h2>How wide do you open the door?</h2>
+ <p style="margin-top:1.2em">Shift+tab goes from one mode to the next. In every one of them it works on a copy, in a sandbox.</p>
+ <div class="mode"><h3 style="font-stretch:28%">Plan</h3><p>It reads, and writes a plan. Nothing changes until you say how to build it.</p></div>
+ <div class="mode"><h3 style="font-stretch:62%">Ask first</h3><p>The work waits on the copy. You look at it, then it goes into your folder.</p></div>
+ <div class="mode"><h3 style="font-stretch:88%">Accept edits</h3><p>Finished work arrives when a turn ends. The network is still a question.</p></div>
+ <div class="mode"><h3 style="font-stretch:151%">Auto</h3><p>A second look answers those questions too, and asks you when in doubt.</p></div>
+ <p class="never">What never arrives by itself: work whose last test failed, files you changed in the meantime, and anything that could start something by itself, such as a git hook.</p>
+</section>
 
-<section id="limits"><div class="wrap">
- <h2>What to know before you start</h2>
+<section id="apply">
+ <h2>You have the last word.</h2>
+ <div class="two"><div><p>You see every changed line once, then say yes. Commands run in a sandbox that cannot write to your folder, so it does not have to ask about each of them.</p><p style="padding-bottom:clamp(40px,8vh,90px)"><code class="say">/apply</code> brings it in.<br><code class="say">/unapply</code> takes that back, too.</p></div>
+ <img src="shots/apply.webp" width="1000" height="562" loading="lazy" alt="The review of all changes before they are copied"></div>
+</section>
+
+<section id="places">
+ <div class="top"><h2>Eleven places to work.</h2><div><button type="button" class="go" data-go="-1" aria-label="Previous picture">←</button><button type="button" class="go" data-go="1" aria-label="Next picture">→</button></div></div>
+ <div id="strip" tabindex="0" role="group" aria-label="The eleven home screens">
+  <figure><img src="art/blackhole.webp" width="1536" height="864" loading="lazy" alt=""><figcaption>Black hole</figcaption></figure>
+  <figure><img src="art/starry.webp" width="1536" height="864" loading="lazy" alt=""><figcaption>The Starry Night</figcaption></figure>
+  <figure><img src="art/koi.webp" width="1536" height="864" loading="lazy" alt=""><figcaption>Koi pond</figcaption></figure>
+  <figure><img src="art/nebula.webp" width="1536" height="864" loading="lazy" alt=""><figcaption>Cosmic Cliffs</figcaption></figure>
+  <figure><img src="art/neurons.webp" width="1536" height="864" loading="lazy" alt=""><figcaption>Brain cells</figcaption></figure>
+  <figure><img src="art/wave.webp" width="1536" height="864" loading="lazy" alt=""><figcaption>The Wave</figcaption></figure>
+  <figure><img src="art/leonardo.webp" width="1536" height="864" loading="lazy" alt=""><figcaption>Leonardo’s machines</figcaption></figure>
+  <figure><img src="art/collision.webp" width="1536" height="864" loading="lazy" alt=""><figcaption>Milky Way and Andromeda</figcaption></figure>
+  <figure><img src="art/almond.webp" width="1536" height="864" loading="lazy" alt=""><figcaption>Almond Blossom</figcaption></figure>
+  <figure><img src="art/monet.webp" width="1536" height="864" loading="lazy" alt=""><figcaption>Impression, Sunrise</figcaption></figure>
+  <figure><img src="art/glass.webp" width="1536" height="864" loading="lazy" alt=""><figcaption>Glass</figcaption></figure>
+ </div>
+</section>
+
+<section id="film">
+ <h2>The real thing.</h2>
+ <p>The real program in one real session, with waits sped up. The model is a scripted one that comes with it, so you can do the same with <code>rewind demo</code> and no key.</p>
+ <video id="v" src="film.mp4" poster="film.webp" width="1440" height="816" controls muted playsinline preload="none"></video>
+ <div id="parts" role="group" aria-label="Parts of the film"></div>
+</section>
+
+<section id="fits">
+ <h2>Bring what you have.</h2>
+ <p>Models on this machine, from Ollama, LM Studio, llama.cpp and vLLM. A sign-in with ChatGPT or OpenRouter. A key for Anthropic, OpenAI, Gemini, Groq, Mistral, DeepSeek and more. When one reaches its limit, <code>/fallback</code> hands the work to the next.</p>
+ <p>Skills, plugins and MCP servers written for Claude Code, Codex and OpenCode, which mostly work as they are. Those agents themselves, as guests in the sandbox. Your editor through <code>rewind acp</code>, your scripts through <code>rewind run</code>.</p>
+</section>
+
+<section id="know">
+ <h2>Before you start.</h2>
  <ul>
-  <li>This is a young program. It has over 1,500 tests and has done small tasks with real models of Groq and Z.ai. Other accounts and guests were only tried with stand-ins so far. If one misbehaves, <a href="https://github.com/lekhanpro/rewind/issues">please say so</a>.</li>
-  <li>Linux only, and inside WSL 2. The pictures need a terminal such as kitty or Ghostty; others get the same scenes in characters.</li>
-  <li>Going back restores files. A request that was sent or a commit that was pushed stays as it is.</li>
-  <li>The agent can read everything in the project, and what it reads goes to the provider you chose. Keys and passwords that it recognises are replaced first, which finds many and not all.</li>
+  <li><b>It is young.</b><span>It has over 1,500 tests and has done small tasks with real models of Groq and Z.ai. Other accounts and guests were only tried with stand-ins so far. If one misbehaves, <a href="https://github.com/lekhanpro/rewind/issues">please say so</a>.</span></li>
+  <li><b>It lives on Linux.</b><span>And inside WSL 2. The pictures need a terminal such as kitty or Ghostty; others get the same scenes in characters.</span></li>
+  <li><b>Not everything turns back.</b><span>Going back restores files. A request that was sent or a commit that was pushed stays as it is.</span></li>
+  <li><b>The provider reads along.</b><span>The agent can read everything in the project, and what it reads goes to the provider you chose. Keys and passwords that it recognises are replaced first, which finds many and not all.</span></li>
  </ul>
-</div></section>
+</section>
 
-<section id="install"><div class="wrap">
- <h2>Install</h2>
+<section id="install">
+ <h2>Go on, let it try.</h2>
  <div class="cmd"><code id="c2">curl -fsSL https://github.com/lekhanpro/rewind/releases/latest/download/install.sh | sh</code><button type="button" data-copy="c2">Copy</button></div>
- <p class="small dim">It compares checksums, writes only to your home folder and never asks for sudo. There is also a <a href="https://github.com/lekhanpro/rewind/releases">.deb and an archive</a>.</p>
+ <p class="note">It compares checksums, writes only to your home folder and never asks for sudo. There is also a <a href="https://github.com/lekhanpro/rewind/releases">.deb and an archive</a>.</p>
  <ol>
   <li><code>rewind demo</code> shows it on a small project, without a key.</li>
   <li><code>rewind setup</code> checks the sandbox and helps you choose a model.</li>
-  <li><code>cd my-project &amp;&amp; rewind</code></li>
+  <li><code>cd my-project &amp;&amp; rewind</code> and it is yours.</li>
  </ol>
-</div></section>
+ <div id="bye" aria-hidden="true"></div>
+</section>
 </main>
-<footer><div class="wrap"><p><a href="https://github.com/lekhanpro/rewind">Source</a>, <a href="https://github.com/lekhanpro/rewind/blob/main/SECURITY.md">security</a>, <a href="https://github.com/lekhanpro/rewind/blob/main/CHANGELOG.md">changes</a>. Apache-2.0.</p>
-<p>Cosmic Cliffs is adapted from an image by NASA, ESA, CSA and STScI (CC BY 4.0). The paintings and drawings are in the public domain. <a href="https://github.com/lekhanpro/rewind/blob/main/NOTICE">All credits</a>.</p></div></footer>
-<script>
-const $=i=>document.getElementById(i),still=matchMedia('(prefers-reduced-motion:reduce)').matches
-const P=[['koi','Koi pond','Click to feed them.'],['blackhole','Black hole','Click to drop sparks and watch them spiral in.'],['starry','The Starry Night','Click to paint a new star.'],['nebula','Cosmic Cliffs','Click to light a star.'],['neurons','Brain cells','Click to send a signal along the branches.'],['wave','The Wave','Click for spray.'],['leonardo','Leonardo’s machines','Click to send light along the ink.'],['collision','Milky Way and Andromeda','Click to make a small galaxy.'],['almond','Almond Blossom','Click to shake petals loose.'],['monet','Impression, Sunrise','Click to scatter light on the water.'],['glass','Glass','Click to blow bubbles.']]
-const st=$('stage');let frame
-const fit=()=>{if(!frame)return;const k=Math.max(st.clientWidth/1536,st.clientHeight/864);frame.style.transform=`translate(${(st.clientWidth-1536*k)/2}px,${(st.clientHeight-864*k)/2}px) scale(${k})`}
-const show=i=>{const p=P[i];st.style.backgroundImage=`url(art/${p[0]}.webp)`;frame=document.createElement('iframe');frame.title=p[1];frame.src=`art/${p[0]}.html`;if(still)frame.onload=()=>{frame.contentWindow.hold=2};st.replaceChildren(frame);fit();$('what').textContent=`${p[1]}. ${p[2]}`;[...$('row').children].forEach((b,n)=>b.setAttribute('aria-pressed',n==i))}
-$('row').innerHTML=P.map((p,i)=>`<button type="button" data-i="${i}" aria-label="${p[1]}" title="${p[1]}"><img src="art/${p[0]}.webp" alt="" loading="lazy"></button>`).join('')
-$('row').onclick=e=>{const b=e.target.closest('button');if(b)show(+b.dataset.i)}
-new ResizeObserver(fit).observe(st);show(0)
-// Out of sight it rests.
-new IntersectionObserver(([e])=>{if(frame)frame.style.display=e.isIntersecting?'':'none'}).observe(st)
-const C=[[0,'Ask','Fix the failing tests.'],[4.5,'It works','On layers above the folder.'],[10.9,'It went wrong','And it says so.'],[14,'Rewind','Back to the start, files too.'],[19.8,'Race','Three lanes, one check.'],[34.6,'Apply','Two files, after a look.']],v=$('v')
-$('tape').innerHTML=C.map((c,i)=>`<button type="button" data-i="${i}"><b>${c[1]}</b>${c[2]}</button>`).join('')
-$('tape').onclick=e=>{const b=e.target.closest('button');if(b){v.currentTime=C[b.dataset.i][0]+.05;v.play()}}
-v.ontimeupdate=()=>{let n=0;C.forEach((c,i)=>{if(v.currentTime>=c[0])n=i});[...$('tape').children].forEach((b,i)=>b.setAttribute('aria-current',i==n))}
-document.querySelectorAll('[data-copy]').forEach(b=>b.onclick=async()=>{const c=$(b.dataset.copy);try{await navigator.clipboard.writeText(c.textContent);b.textContent='Copied'}catch{getSelection().selectAllChildren(c);b.textContent='Selected'}setTimeout(()=>b.textContent='Copy',1600)})
-</script>
+<footer><p><a href="https://github.com/lekhanpro/rewind">Source</a>, <a href="https://github.com/lekhanpro/rewind/blob/main/SECURITY.md">security</a>, <a href="https://github.com/lekhanpro/rewind/blob/main/CHANGELOG.md">changes</a>. Apache-2.0.</p>
+<p>Cosmic Cliffs is adapted from an image by NASA, ESA, CSA and STScI (CC BY 4.0). The paintings and drawings are in the public domain. <a href="https://github.com/lekhanpro/rewind/blob/main/NOTICE">All credits</a>.</p></footer>
+<script src="page.js"></script>
 </body>
 </html>

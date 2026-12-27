@@ -2723,6 +2723,8 @@ impl App {
     }
 
     pub(crate) fn open_page(&mut self, page: Page) {
+        // What was said before would hide the keys of the page.
+        self.notice = None;
         self.leave_aside();
         self.stand_up();
         self.start_reading();

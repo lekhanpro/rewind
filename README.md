@@ -1,14 +1,15 @@
-<h1 align="center">Rewind</h1>
+<p align="center"><a href="https://lekhanpro.github.io/rewind/"><img src="docs/hero.webp" alt="Rewind: Let it try. Take it back. Koi swim behind the words" width="100%"></a></p>
 
-<p align="center"><b>The coding agent you can rewind.</b><br>
-It works on a copy of your project and keeps every step. Go back to any of them, files and conversation together.<br>
-Your folder changes only when you say so.</p>
+<p align="center"><b>Rewind is a coding agent for the Linux terminal that keeps every step.</b><br>
+It works on a copy of your project. Go back to any moment, files and conversation together,<br>
+and let the result into your folder when you like it.</p>
 
 <p align="center">
-<a href="https://lekhanpro.github.io/rewind/"><b>Live home screens</b></a> &nbsp;·&nbsp;
+<a href="https://lekhanpro.github.io/rewind/"><b>See the page</b></a> &nbsp;·&nbsp;
 <a href="#install">Install</a> &nbsp;·&nbsp;
 <a href="#two-minutes">Try it in two minutes</a> &nbsp;·&nbsp;
-<a href="CHANGELOG.md">What is new in 0.2</a>
+<a href="docs/modes.md">Modes and teams</a> &nbsp;·&nbsp;
+<a href="CHANGELOG.md">What is new in 0.3</a>
 </p>
 
 ![Rewind at work: a task goes wrong, the tape goes back to the start, three lanes race, and the winner is applied](docs/film.webp)
@@ -83,7 +84,19 @@ rewind            # the first time, it shows where a model can come from
 | **auto** | A second look also answers questions about the network, and asks you when in doubt |
 | **plan** | It reads and writes a plan. Enter builds it |
 
-`/team add accounts with a login page` lets your companions lead: each takes a part, starts helpers of its own, and reports. `alt+c` shows all of them at work, and `@Mochi keep the old names` speaks to one. [Modes and teams](docs/modes.md) says what is never done without you.
+[Modes and teams](docs/modes.md) says what is never done without you.
+
+## A team with characters
+
+![Mochi, Biscuit and Tako stand side by side, each leading helpers, with the list of all agents below](docs/team.webp)
+
+`/team add accounts with a login page` lets your companions lead. Each takes a part of the work with files of its own, starts helpers and reports, and somebody who wrote none of it checks the result. `alt+c` shows all of them at work, and `@Mochi keep the old names` speaks to one.
+
+## As much effort as you want
+
+![The effort bar goes from low to max, where rings of light run through a band of violet pixels](docs/effort.webp)
+
+`/effort` is a bar to slide along. `/model` shows what each model costs and how much it can hold, `/fallback` who goes on after a limit, and `/cost` and `/context` where the tokens went.
 
 ## Everything else
 
@@ -98,6 +111,8 @@ rewind            # the first time, it shows where a model can come from
 **Scripts and editors.** `rewind run "..." --race 3 --check "make test" --apply`, with JSON events, a spending limit and answers in a JSON schema, and `rewind acp` for [editors](docs/editors.md).
 
 **And it is nice to be in.** Eleven living home screens that answer the mouse (`/theme`), and seven companions with a trick each (`/pets`).
+
+![Hue the chameleon, Mochi the cat, Biscuit the dog, Pip the penguin, Tako the octopus, Axo the axolotl and Boo the ghost](docs/pets.webp)
 
 > [!NOTE]
 > This is a young program. It has over 1,500 tests, and has done small tasks with real models of Groq and Z.ai. Signing in with ChatGPT, guests, and most other providers were only tried with stand-ins so far. If something goes wrong for you, [please say so](https://github.com/lekhanpro/rewind/issues).

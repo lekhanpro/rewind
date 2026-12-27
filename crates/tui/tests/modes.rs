@@ -341,6 +341,34 @@ fn the_effort_is_a_bar() {
 }
 
 #[test]
+fn only_the_highest_effort_lights_up_and_only_for_a_while() {
+    let mut ui = Ui::new(120, 36, worked());
+    let violet = |ui: &Ui| {
+        let cells = ui.term.backend().buffer().content();
+        let lit = |c: &&ratatui::buffer::Cell| matches!(c.bg, ratatui::style::Color::Rgb(r, g, b) if b > r.max(g) + 20);
+        cells.iter().filter(lit).count()
+    };
+    ui.say("/effort");
+    ui.key(KeyCode::Right);
+    ui.rest();
+    assert_eq!(violet(&ui), 0);
+    ui.key(KeyCode::End);
+    ui.rest();
+    assert!(violet(&ui) > 600, "{}", violet(&ui));
+    // The letters stay.
+    ui.sees("Everything it has");
+    ui.key(KeyCode::Left);
+    ui.rest();
+    assert_eq!(violet(&ui), 0);
+    ui.key(KeyCode::Right);
+    ui.key(KeyCode::Enter);
+    (0..30).for_each(|_| ui.frame());
+    assert!(violet(&ui) > 100, "the prompt lights up");
+    (0..4).for_each(|_| ui.rest());
+    assert_eq!(violet(&ui), 0);
+}
+
+#[test]
 fn a_bar_fits_every_window() {
     for (w, h) in [(20, 8), (40, 12), (60, 16), (80, 24), (200, 60)] {
         for colors in [Colors::True, Colors::None] {

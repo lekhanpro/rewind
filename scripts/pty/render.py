@@ -53,18 +53,21 @@ class Renderer:
         image = self.draw_text(cells, cursor)
         if not pictures:
             return image
-        out, near = image.copy(), set()
+        out, near, front = image.copy(), set(), set()
         cols, rows = len(cells[0]), len(cells)
         for z, x, y, im in pictures:
             if z < 0:
                 out.paste(im, (x, y), im)
                 xs = range(max(x // self.w, 0), min((x + im.width - 1) // self.w + 1, cols))
-                near |= {(i, j) for j in range(max(y // self.h, 0), min((y + im.height - 1) // self.h + 1, rows)) for i in xs}
+                here = {(i, j) for j in range(max(y // self.h, 0), min((y + im.height - 1) // self.h + 1, rows)) for i in xs}
+                near |= here
+                # Those between the grounds and the letters.
+                front |= here if z >= UNDER_GROUNDS else set()
         for x, y in near:
             cell = self.last[y][x]
             at = (x * self.w, y * self.h)
             # The last picture under a cell decides, which is right as long as they do not overlap.
-            if cell[2] != ground or len(cell) > 7:
+            if (x, y) not in front and (cell[2] != ground or len(cell) > 7):
                 if any(z < UNDER_GROUNDS for z, *_ in pictures) and cell[0] != "":
                     out.paste(self.tile(*cell), at)
             elif cell[0].strip():

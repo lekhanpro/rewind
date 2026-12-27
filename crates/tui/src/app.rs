@@ -366,8 +366,6 @@ pub struct App {
     pub armed: Option<Armed>,
     /// How much it does by itself.
     pub work: crate::Work,
-    /// The command that was run last, for its motion, and when.
-    pub(crate) flash: Option<(String, Duration)>,
     /// A draft that was put aside.
     pub(crate) stash: Option<String>,
     /// Where a plan ended that nobody has answered yet.
@@ -425,6 +423,9 @@ pub struct App {
     pub(crate) pet: Pet,
     /// The bar to slide along, while it is open.
     pub(crate) dial: Option<crate::dial::Dial>,
+    /// The pixels of the highest effort, and how long they stay after it was chosen.
+    pub(crate) burst: Option<rw_buddy::Burst>,
+    pub(crate) burst_until: Option<Duration>,
     /// The slider, while its page is open.
     pub(crate) parade: Option<Parade>,
     pub(crate) welcome: bool,
@@ -529,6 +530,8 @@ pub(crate) struct Pictures {
     pub buddy: Option<Rect>,
     pub home: bool,
     pub parade: Option<Rect>,
+    /// Where the light comes from, and what is behind it.
+    pub burst: Option<(Rect, f64, [u8; 3])>,
     pub copies: Vec<(RunId, Rect)>,
     had: (bool, bool, Vec<RunId>),
 }
@@ -559,7 +562,6 @@ impl App {
             editor,
             armed: None,
             work: opts.work,
-            flash: None,
             stash: None,
             planned: None,
             landing: None,
@@ -605,6 +607,8 @@ impl App {
             old_look: None,
             pet: opts.pet,
             dial: None,
+            burst: None,
+            burst_until: None,
             parade: None,
             welcome: opts.welcome,
             bell: None,
@@ -1168,6 +1172,16 @@ impl App {
         if let Some(b) = &mut self.buddy {
             b.tick(dt);
         }
+        if self.burst_until.take_if(|t| *t <= self.now).is_some()
+            && let Some(b) = &mut self.burst
+        {
+            b.turn(false);
+        }
+        if let Some(b) = &mut self.burst {
+            b.tick(dt);
+            // The letters on it change with it.
+            self.dirty |= b.next_frame().is_some() || b.there() > 0.0;
+        }
         if self.parade.as_mut().is_some_and(|p| p.tick(dt)) {
             self.dirty = true;
         }
@@ -1231,6 +1245,7 @@ impl App {
             copies,
             self.crew_next(),
             self.parade.as_ref().and_then(Parade::next_frame),
+            self.burst.as_ref().and_then(rw_buddy::Burst::next_frame),
             // The light on the bar runs along.
             (self.dial.is_some() && !self.reduced).then_some(ms(33)),
             // As does what is below some lists.
@@ -2858,6 +2873,12 @@ impl App {
                 None => out.extend(parade.clear()),
             }
         }
+        if let Some(b) = &mut self.burst {
+            match p.burst {
+                Some((area, from, behind)) => out.extend(b.image(area, cell, from, behind)),
+                None => out.extend(b.clear()),
+            }
+        }
         if let Some(b) = &mut self.buddy {
             match p.buddy {
                 Some(area) => out.extend(b.image(area, cell)),
@@ -2890,6 +2911,9 @@ impl App {
             }
             if let Some(p) = &mut self.parade {
                 out.extend(p.clear());
+            }
+            if let Some(b) = &mut self.burst {
+                out.extend(b.clear());
             }
             let all = self
                 .buddy

@@ -75,9 +75,13 @@ pub(crate) fn draw(app: &mut App, buf: &mut Buffer, all: Rect) {
 
 /// The ground as numbers, also where the terminal did not say it.
 pub(crate) fn ground(app: &App) -> [u8; 3] {
-    match app.theme.solid(app.theme.ground) {
+    rgb(app.theme.solid(app.theme.ground), app.theme.light)
+}
+
+pub(crate) fn rgb(c: Color, light: bool) -> [u8; 3] {
+    match c {
         Color::Rgb(r, g, b) => [r, g, b],
-        _ if app.theme.light => [250, 250, 248],
+        _ if light => [250, 250, 248],
         _ => [16, 16, 16],
     }
 }

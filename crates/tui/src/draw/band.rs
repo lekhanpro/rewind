@@ -1175,7 +1175,7 @@ fn model_line(app: &App, buf: &mut Buffer, area: Rect, left: u16, right: u16) {
         let from = left + width(&app.model) as u16 + 1;
         for (i, at) in (from..from + width(effort.trim()) as u16).enumerate() {
             if at < x && at < area.right() {
-                let color = super::dial::spectrum(i as f32 / 7.0, t.light);
+                let color = super::dial::spectrum(i as f32 / 24.0, t.light);
                 buf[(at, area.y)].set_style(Style::new().fg(color));
             }
         }

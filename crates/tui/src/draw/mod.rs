@@ -8,8 +8,6 @@ mod home;
 pub mod hunks;
 pub mod page;
 pub(crate) mod pets;
-mod spark;
-pub(crate) use spark::PLAY as SPARK;
 mod race;
 pub mod talk;
 pub mod tape;
@@ -202,6 +200,7 @@ pub fn draw(app: &mut App, frame: &mut Frame) {
     (app.pictures.home, app.pictures.buddy) = (false, None);
     app.pictures.copies.clear();
     app.pictures.parade = None;
+    app.pictures.burst = None;
     let buf = frame.buffer_mut();
     if all.width < 20 || all.height < 6 {
         put(
@@ -250,7 +249,14 @@ pub fn draw(app: &mut App, frame: &mut Frame) {
     } else {
         conversation(app, buf, all)
     };
-    spark::play(app, buf, all);
+    // Just switched on: the composer lights up.
+    if let Some(area) = app
+        .hits
+        .band
+        .filter(|_| app.burst_until.is_some() && app.dial.is_none())
+    {
+        dial::pixels(app, buf, area, area.width as f64 * 0.82);
+    }
     t.reduce(buf);
     seal(buf);
     if let Some(c) = cursor.filter(|c| all.contains(*c)) {

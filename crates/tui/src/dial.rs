@@ -35,8 +35,6 @@ pub(crate) struct Dial {
     /// When the mark went elsewhere, if it ever did.
     pub turned: Duration,
     pub moved: bool,
-    /// How far the whole bar has turned, which it does at the far end.
-    pub flood: Ease,
 }
 
 const SLIDE: Duration = ms(340);
@@ -100,7 +98,6 @@ impl App {
     pub(crate) fn open_dial(&mut self, what: What, stops: Vec<Stop>, at: usize) {
         self.popup = None;
         self.notice = None;
-        let n = stops.len();
         self.dial = Some(Dial {
             what,
             at: at.min(stops.len().saturating_sub(1)),
@@ -109,10 +106,23 @@ impl App {
             since: self.now,
             turned: self.now,
             moved: false,
-            flood: Ease::at((at > 0 && at + 1 == n) as u8 as f32),
         });
         self.moving(ms(300));
         self.changed();
+        self.light_up();
+    }
+
+    /// The pixels are there for as long as the highest effort is marked.
+    fn light_up(&mut self) {
+        let top = |d: &Dial| d.what == What::Effort && d.at > 0 && d.at + 1 == d.stops.len();
+        let on = self.dial.as_ref().is_some_and(top);
+        if on && self.burst.is_none() && !self.theme.flat() {
+            self.burst = Some(rw_buddy::Burst::new(self.reduced));
+        }
+        if let Some(b) = &mut self.burst {
+            b.turn(on);
+        }
+        self.burst_until = None;
     }
 
     /// `/effort` without a word. False when the model has no levels.
@@ -177,11 +187,10 @@ impl App {
             (d.turned, d.moved) = (now, true);
         }
         d.at = at;
-        let end = (at > 0 && at + 1 == d.stops.len()) as u8 as f32;
-        d.flood.go(end, now, ms(700));
         d.x.go(d.at as f32, now, SLIDE);
         self.moving(SLIDE);
         self.changed();
+        self.light_up();
     }
 
     /// True when the key was for the bar.
@@ -207,6 +216,7 @@ impl App {
 
     pub(crate) fn dial_close(&mut self) {
         self.dial = None;
+        self.light_up();
         self.moving(ms(120));
         self.changed();
     }
@@ -215,6 +225,12 @@ impl App {
         let Some(d) = self.dial.take() else { return };
         let stop = d.stops[d.at].clone();
         self.changed();
+        if d.what == What::Effort && self.burst.as_ref().is_some_and(|b| b.there() > 0.0) {
+            // It was switched on, so the composer lights up for a moment.
+            self.burst_until = Some(self.now + ms(2300));
+        } else {
+            self.light_up();
+        }
         self.acts(Act::Wave, ms(1600));
         match d.what {
             What::Effort => {

@@ -14,9 +14,6 @@ use ratatui::{
     style::{Color, Style},
 };
 
-/// Rows of the wave.
-const WAVE: u16 = 3;
-
 /// What the bar is about, drawn over the composer like a list. Returns the ground it takes.
 pub(crate) fn draw(app: &mut App, buf: &mut Buffer, band: Rect, all: Rect) -> Option<Rect> {
     let t = app.theme;
@@ -38,12 +35,12 @@ pub(crate) fn draw(app: &mut App, buf: &mut Buffer, band: Rect, all: Rect) -> Op
     let pad = (all.height >= 20) as u16;
     let room = if down { below } else { above };
     // Title, then the companion or a line of air, the bar, its names, air, what it means.
-    // How hard it thinks shows as a wave that rises along the bar. Nobody walks there.
-    let waves = d.what == What::Effort;
-    let walks = pet.filter(|p| !waves && room >= p.1 + 5 + 2 * pad && all.width >= 60);
+    // Nobody walks on the one about effort. At its far end the whole band turns instead.
+    let effort = d.what == What::Effort;
+    let walks = pet.filter(|p| !effort && room >= p.1 + 5 + 2 * pad && all.width >= 60);
     let tall = match walks {
         Some(p) => p.1,
-        None if waves && room >= WAVE + 5 + 2 * pad => WAVE + 1,
+        None if effort && room >= 7 + 2 * pad => 2,
         None => 1,
     };
     let high = 1 + tall + 2 + 2;
@@ -103,81 +100,6 @@ pub(crate) fn draw(app: &mut App, buf: &mut Buffer, band: Rect, all: Rect) -> Op
     };
     // The bar grows out of its beginning when it opens.
     let open = if still { 1.0 } else { d.opened(now) };
-    // Every change sends a ripple out from the mark, both ways, that dies down on its way.
-    let age = now.saturating_sub(d.turned).as_secs_f32();
-    let ripple = |x: u16| {
-        if still || !d.moved || age > 0.9 {
-            return 0.0;
-        }
-        let (far, front) = ((x as f32 - mark as f32).abs(), age * 95.0);
-        let near = (far - front) / 3.6;
-        (-near * near).exp() * (1.0 - age / 0.9)
-    };
-    // At the far end the whole bar turns: the colours flood out from the mark until they reach both edges, and flow on.
-    let flood = if waves { d.flood.get(now) } else { 0.0 };
-    let (lo, hi) = (sheet.x + 2 * glass as u16, sheet.right() - 2 * glass as u16);
-    let longest = (mark - lo).max(hi - mark) as f32 + 8.0;
-    let turned = |x: u16| {
-        let far = (x as f32 - mark as f32).abs();
-        ((flood * longest - far) / 8.0).clamp(0.0, 1.0)
-    };
-    let flow = |x: u16| {
-        spectrum(
-            x as f32 * 0.011 - if still { 0.0 } else { secs * 0.28 },
-            t.light,
-        )
-    };
-    if waves && tall > WAVE {
-        for x in (lo + (x0 - lo) % 2..hi).step_by(2) {
-            let (all, on_bar) = (turned(x), (x0..x0 + span).contains(&x));
-            let f = if on_bar { part(x) } else { 0.0 };
-            if all == 0.0 && (!on_bar || f > open) {
-                continue;
-            }
-            // Three waves of different length never look the same twice.
-            let at = x as f32;
-            let sway = match still {
-                true => 0.55 + 0.45 * (at * 0.55).sin().abs(),
-                false => {
-                    let v = secs * (1.2 + 4.2 * level);
-                    let a = (at * 0.31 - v * 1.7).sin();
-                    let b = (at * 0.17 + v).sin();
-                    let c = (at * 0.73 - v * 2.6).sin();
-                    0.58 + 0.20 * a + 0.13 * b + 0.09 * c
-                }
-            };
-            // It rises towards the mark, and falls off steeply behind it.
-            let past = (at - mark as f32).max(0.0);
-            let rise = 0.12 + 0.88 * f.powf(1.1);
-            let high = match on_bar {
-                true => {
-                    rise * sway * (-past / 1.6).exp() * (0.55 + 0.45 * level) + 0.42 * ripple(x)
-                }
-                false => 0.0,
-            };
-            let high = high + (sway * 1.05 - high) * all;
-            let high = (high * WAVE as f32 * 8.0).clamp(0.0, WAVE as f32 * 8.0);
-            let eighths = high.round() as u16;
-            for row in 0..WAVE {
-                let here = eighths.saturating_sub(row * 8).min(8);
-                if here == 0 {
-                    break;
-                }
-                let up = (row as f32 + here as f32 / 8.0) / WAVE as f32;
-                let color = mix(glow((f + 0.18 * up).min(1.0)), flow(x + 3 * row), all);
-                let color = mix(t.fill, color, 0.42 + 0.58 * up);
-                let sign = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"][here as usize - 1];
-                put(buf, sheet, x, y - 1 - row, sign, Style::new().fg(color));
-            }
-        }
-        // The line reaches the edges as well.
-        for x in (lo..x0).chain(x0 + span..hi) {
-            let all = turned(x);
-            if all > 0.0 {
-                put(buf, sheet, x, y, "━", mix(t.fill, flow(x), all));
-            }
-        }
-    }
     for x in x0..x0 + span {
         let f = part(x);
         if f > open {
@@ -189,16 +111,14 @@ pub(crate) fn draw(app: &mut App, buf: &mut Buffer, band: Rect, all: Rect) -> Op
                 0.0
             } else {
                 (x as f32 * 0.42 - secs * (2.0 + 9.0 * level)).sin() * (0.08 + 0.26 * level)
-                    + 0.8 * ripple(x)
             };
             match wave >= 0.0 {
                 true => mix(glow(f), t.solid(t.ink), wave),
                 false => mix(glow(f), t.ground, -wave),
             }
         } else {
-            mix(t.rule, t.hot, ripple(x))
+            t.rule
         };
-        let color = mix(color, flow(x), turned(x));
         put(
             buf,
             sheet,
@@ -244,15 +164,9 @@ pub(crate) fn draw(app: &mut App, buf: &mut Buffer, band: Rect, all: Rect) -> Op
                 t.dim()
             };
             put(buf, sheet, lx, y + 1, &stop.name, style);
-            // A light passes over the word that was just chosen, and over the strongest one again and again.
-            let run = if flood > 0.5 { age % 1.8 } else { age };
-            if chosen && turned(x) > 0.0 {
-                for cx in lx..(lx + w).min(sheet.right()) {
-                    let color = mix(t.hot, flow(cx + (cx - lx) * 9), turned(x));
-                    buf[(cx, y + 1)].set_style(Style::new().fg(color));
-                }
-            }
-            if chosen && !still && run < 0.7 {
+            // A light passes over the word that was just chosen.
+            let run = now.saturating_sub(d.turned).as_secs_f32();
+            if chosen && d.moved && !still && run < 0.7 {
                 let front = lx as f32 - 3.0 + run / 0.7 * (w as f32 + 6.0);
                 for cx in lx..(lx + w).min(sheet.right()) {
                     let near = (cx as f32 - front) / 1.4;
@@ -270,31 +184,6 @@ pub(crate) fn draw(app: &mut App, buf: &mut Buffer, band: Rect, all: Rect) -> Op
         "◆",
         Style::new().fg(glow(level.max(0.5))).add_modifier(BOLD),
     );
-    // At the far end it throws sparks.
-    if !still && level > 0.7 && tall > 2 {
-        let step = (secs * 7.0) as u16;
-        let many = ((level - 0.7) / 0.3 * 9.0) as u16;
-        for i in 0..many {
-            let r = crate::anim::noise(i * 13 + 5, step / 3 + i);
-            let rise = (step + i * 2) % (tall + 1);
-            let sx = mark as i32 + ((r - 0.5) * 26.0) as i32;
-            let sy = y.saturating_sub(1 + rise);
-            let fade = rise as f32 / (tall + 1) as f32;
-            if sx > sheet.x as i32
-                && sx < sheet.right() as i32
-                && sy > top
-                && buf[(sx as u16, sy)].symbol() == " "
-            {
-                let sign = if (step + i).is_multiple_of(3) {
-                    "✦"
-                } else {
-                    "•"
-                };
-                let color: Color = mix(glow(1.0), t.fill, fade * 0.75);
-                put(buf, sheet, sx as u16, sy, sign, Style::new().fg(color));
-            }
-        }
-    }
     let about = &d.stops[d.at].about;
     let text = fit(about, line(top).width as usize);
     let ax = sheet.x + (sheet.width.saturating_sub(width(&text) as u16)) / 2;
@@ -312,7 +201,44 @@ pub(crate) fn draw(app: &mut App, buf: &mut Buffer, band: Rect, all: Rect) -> Op
         spots,
         stand,
     });
+    // The pixels keep away from the round corners of the glass.
+    let area = rect(
+        sheet.x + 2 * glass as u16,
+        sheet.y,
+        sheet.width - 4 * glass as u16,
+        sheet.height,
+    );
+    pixels(app, buf, area, (mark - area.x) as f64 + 0.5);
     Some(sheet)
+}
+
+/// The pixels of the highest effort, behind whatever stands in `area`. The light comes from the column `from`.
+pub(crate) fn pixels(app: &mut App, buf: &mut Buffer, area: Rect, from: f64) {
+    let Some(burst) = app.burst.as_ref().filter(|b| b.there() > 0.0) else {
+        return;
+    };
+    let t = app.theme;
+    let on = burst.there();
+    // Letters have to be read on violet, whatever the theme is.
+    for p in area.intersection(buf.area).positions() {
+        let cell = &mut buf[p];
+        if cell.symbol() == " " {
+            continue;
+        }
+        let bright = cell.modifier.contains(BOLD) || cell.fg == t.hot;
+        let to = if bright {
+            Color::Rgb(255, 255, 255)
+        } else {
+            Color::Rgb(214, 205, 240)
+        };
+        cell.fg = mix(t.solid(cell.fg), to, on);
+    }
+    let ground = super::pets::rgb(t.solid(t.fill), t.light);
+    if app.cell.is_some() {
+        app.pictures.burst = Some((area, from, ground));
+    } else {
+        burst.render(area, buf, from, ground, app.depth());
+    }
 }
 
 /// Colours that run into each other and end where they begin. `at` counts rounds.

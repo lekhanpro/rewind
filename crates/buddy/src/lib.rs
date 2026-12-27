@@ -4,6 +4,7 @@
 //! pixels, or None where the terminal has no graphics; `kitty::ask` finds out. With pixels leave the cells blank and write the bytes of
 //! `image` right after the frame.
 
+mod burst;
 pub mod gallery;
 mod glass;
 mod hue;
@@ -18,6 +19,7 @@ mod quick;
 mod scene;
 mod touch;
 
+pub use burst::Burst;
 pub use hue::{Act, Buddy};
 pub use kind::Pet;
 pub use panel::{Bell, Panel};

@@ -200,6 +200,9 @@ pub struct Screen {
     goal: Option<String>,
     /// Enter once more uses this one in spite of its warning.
     warned: Option<String>,
+    tuning: crate::draw::foot::Tuning,
+    /// Which model that is about.
+    tuned_for: String,
     /// Where the lines were drawn, for the mouse.
     rows: Vec<(Rect, usize)>,
 }
@@ -221,6 +224,8 @@ impl Screen {
             first: false,
             goal: None,
             warned: None,
+            tuning: Default::default(),
+            tuned_for: String::new(),
             rows: vec![],
         }
     }
@@ -566,6 +571,11 @@ impl App {
         self.touch();
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
+        match key.code {
+            KeyCode::Left if self.connect_tune(-1) => return,
+            KeyCode::Right if self.connect_tune(1) => return,
+            _ => {}
+        }
         let Some(s) = self.screen() else { return };
         s.warned = s.warned.take().filter(|_| key.code == KeyCode::Enter);
         let choosing = matches!(s.step, Step::List | Step::Account { .. });
@@ -620,6 +630,24 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    /// ← and → in the list of models: how hard the marked one is to think.
+    fn connect_tune(&mut self, by: isize) -> bool {
+        let host = self.host.clone();
+        let Some(s) = self.screen() else { return false };
+        if s.tab != Tab::Models || !matches!(s.step, Step::List) {
+            return false;
+        }
+        let Some(id) = s.marked_model().map(|m| m.id.clone()) else {
+            return false;
+        };
+        let n = host.map_or(0, |h| h.efforts(Some(&id)).len());
+        if n > 0 {
+            s.tuning.effort = s.tuning.effort.min(n).saturating_add_signed(by).min(n);
+            s.tuning.tuned = true;
+        }
+        n > 0
     }
 
     fn connect_move(&mut self, by: isize) {
@@ -785,6 +813,7 @@ impl App {
 
     /// From now on, in this session and the next ones. The conversation stays.
     fn use_model(&mut self, model: String) {
+        let tuning = self.screen().map(|s| s.tuning).filter(|t| t.tuned);
         self.close_page();
         // First, so that the name leads somewhere when the engine asks.
         self.effects.push(Effect::Connect(Ask::Use {
@@ -796,6 +825,12 @@ impl App {
             .map_or(vec![], |h| h.efforts(Some(&model)));
         let fits = |e: &String| levels.is_empty() || levels.contains(e);
         let effort = match &self.effort {
+            _ if let Some(t) = tuning => Some(
+                t.effort
+                    .checked_sub(1)
+                    .and_then(|i| levels.get(i).cloned())
+                    .unwrap_or("default".into()),
+            ),
             Some(e) if !fits(e) => Some("default".into()),
             _ => None,
         };
@@ -1060,6 +1095,8 @@ fn paint_list(app: &App, s: &mut Screen, buf: &mut Buffer, page: Rect) -> Positi
         14..20 => 3,
         // Two lines for each of two facts, which is what every account has.
         _ if s.tab == Tab::Accounts => 6,
+        // The bars, a free line and the facts.
+        26.. => 11,
         _ => 8,
     };
     let list = rect(
@@ -1173,6 +1210,28 @@ fn paint_list(app: &App, s: &mut Screen, buf: &mut Buffer, page: Rect) -> Positi
     if below > 0 {
         let gap = 1 + airy as u16;
         let area = rect(list.x, list.bottom() + gap, list.width, below - gap);
+        let marked = s
+            .marked_model()
+            .map(|m| (m.id.clone(), m.about.clone(), m.used));
+        let area = match marked.filter(|_| s.tab == Tab::Models && below > 8) {
+            Some((id, about, used)) => {
+                if s.tuned_for != id {
+                    let used = app.asked_model.as_ref().map_or(used, |a| *a == id);
+                    if !s.tuning.tuned {
+                        s.tuning.effort = crate::draw::foot::level_of(app, &id, used);
+                    }
+                    s.tuned_for.clone_from(&id);
+                }
+                crate::draw::foot::model(app, buf, area, (&id, &about), &mut s.tuning);
+                rect(
+                    area.x,
+                    area.y + 3,
+                    area.width,
+                    area.height.saturating_sub(3),
+                )
+            }
+            None => area,
+        };
         let facts = match s.marked() {
             Some(Line::Model(i, j)) => {
                 let m = &s.models[i].1[j];

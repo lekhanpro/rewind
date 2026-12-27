@@ -152,6 +152,8 @@ pub enum Page {
     Help,
     /// The companions, one after the other.
     Pets,
+    /// What fills the memory of the model, and what was used so far.
+    Usage,
     /// Models and accounts.
     Connect(Box<crate::connect::Screen>),
     /// Plugins and MCP servers.

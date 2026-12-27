@@ -32,14 +32,18 @@ pub(crate) fn lives(kind: Kind) -> bool {
 pub(crate) fn numbers(about: &str) -> [Option<f32>; 3] {
     let words: Vec<&str> = about.split_whitespace().collect();
     let before = |name: &str| {
-        let i = words.iter().position(|w| w.trim_matches(',') == name)?;
-        let w = words.get(i.checked_sub(1)?)?.trim_start_matches('$');
-        let (n, times) = match w.char_indices().last()? {
-            (i, 'm') => (&w[..i], 1e6),
-            (i, 'k') => (&w[..i], 1e3),
-            _ => (w, 1.0),
+        let value = |w: &str| {
+            let w = w.trim_start_matches('$');
+            let (n, times) = match w.char_indices().last()? {
+                (i, 'm') => (&w[..i], 1e6),
+                (i, 'k') => (&w[..i], 1e3),
+                _ => (w, 1.0),
+            };
+            n.parse::<f32>().ok().map(|n| n * times)
         };
-        n.parse::<f32>().ok().map(|n| n * times)
+        // "in use" is no price.
+        let pairs = words.windows(2).filter(|p| p[1].trim_matches(',') == name);
+        pairs.filter_map(|p| value(p[0])).next()
     };
     [before("in"), before("out"), before("context")]
 }
@@ -228,13 +232,13 @@ impl Draw<'_> {
         let shown = (n as f32 * out_cubic(self.turned)).ceil() as usize;
         for i in 0..shown {
             let last = i + 1 == shown;
-            // No two sessions look the same, and one always looks like itself.
-            let r = crate::anim::noise(i as u16 * 7 + 1, steps as u16);
-            let (sign, style) = match r {
-                _ if last => ("◆", t.hot()),
-                r if r < 0.22 => ("●", t.dim()),
-                r if r < 0.42 => ("•", Style::new().fg(t.pass)),
-                _ => ("·", t.faint()),
+            let (sign, style) = match last {
+                true => ("◆", t.hot()),
+                // The older, the paler.
+                false => {
+                    let k = 0.25 + 0.75 * i as f32 / n as f32;
+                    ("•", Style::new().fg(mix(t.fill, t.dim, k)))
+                }
             };
             put(self.buf, self.r, self.r.x + 2 * i as u16, y, sign, style);
         }
@@ -312,6 +316,50 @@ impl Draw<'_> {
     }
 }
 
+/// What a list of models keeps for the picture of the marked one.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Tuning {
+    pub bars: [crate::anim::Ease; 3],
+    /// 0 for what the model does itself, then its levels.
+    pub effort: usize,
+    /// The user has chosen the effort.
+    pub tuned: bool,
+}
+
+/// Price, context and effort of a model. Returns whether something is still on its way.
+pub(crate) fn model(
+    app: &App,
+    buf: &mut Buffer,
+    r: Rect,
+    (id, about): (&str, &str),
+    tuning: &mut Tuning,
+) -> bool {
+    let (now, still) = (app.now, app.reduced);
+    let n = numbers(about);
+    let all = [
+        n[0].map(|v| share(v, 0.05, 30.0)),
+        n[1].map(|v| share(v, 0.2, 120.0)),
+        n[2].map(|v| share(v, 8_000.0, 2_000_000.0)),
+    ];
+    let mut moves = false;
+    for (bar, v) in tuning.bars.iter_mut().zip(all) {
+        moves |= bar.go(v.unwrap_or(0.0), now, if still { ms(0) } else { ms(320) });
+    }
+    let host = app.host.as_ref();
+    let levels = host.map_or(vec![], |h| h.efforts(Some(id)));
+    let mut d = Draw {
+        buf,
+        t: app.theme,
+        r: rect(r.x, r.y, r.width, 2),
+        secs: now.as_secs_f32(),
+        turned: 1.0,
+        still,
+    };
+    let bars = tuning.bars.map(|b| b.get(now));
+    d.model(bars, about, &levels, tuning.effort.min(levels.len()));
+    moves
+}
+
 /// `r` is what is left for it, two rows high.
 pub(crate) fn draw(app: &mut App, buf: &mut Buffer, r: Rect) {
     let (now, still) = (app.now, app.reduced);
@@ -321,21 +369,14 @@ pub(crate) fn draw(app: &mut App, buf: &mut Buffer, r: Rect) {
     };
     let kind = p.kind;
     let age = now.saturating_sub(p.turned).as_secs_f32();
-    let mut bars = [0.0; 3];
     if kind == Kind::Model {
-        let n = numbers(&pick.about);
-        let all = [
-            n[0].map(|v| share(v, 0.05, 30.0)),
-            n[1].map(|v| share(v, 0.2, 120.0)),
-            n[2].map(|v| share(v, 8_000.0, 2_000_000.0)),
-        ];
-        for (i, v) in all.into_iter().enumerate() {
-            let dur = if still { ms(0) } else { ms(320) };
-            p.bars[i].go(v.unwrap_or(0.0), now, dur);
-            bars[i] = p.bars[i].get(now);
+        let mut tuning = p.tuning;
+        model(app, buf, r, (&pick.value, &pick.about), &mut tuning);
+        if let Some(p) = &mut app.popup {
+            p.tuning = tuning;
         }
+        return;
     }
-    let chosen = p.effort;
     let host = app.host.clone();
     let mut d = Draw {
         buf,
@@ -347,12 +388,6 @@ pub(crate) fn draw(app: &mut App, buf: &mut Buffer, r: Rect) {
     };
     let list = |f: fn(&dyn crate::Host) -> Vec<String>| host.as_deref().map_or(vec![], f);
     match kind {
-        Kind::Model => {
-            let levels = host
-                .as_ref()
-                .map_or(vec![], |h| h.efforts(Some(&pick.value)));
-            d.model(bars, &pick.about, &levels, chosen.min(levels.len()));
-        }
         Kind::Fallback => {
             let marked = if pick.value.contains('/') {
                 pick.value.as_str()
@@ -428,12 +463,17 @@ pub(crate) fn track(buf: &mut Buffer, t: &Theme, r: Rect, lane: usize, secs: f32
 
 /// The effort that a list of models begins with: the one in use for the model in use, else what the model does itself.
 pub(crate) fn effort_of(app: &App, pick: &Pick) -> usize {
+    level_of(
+        app,
+        &pick.value,
+        pick.about.starts_with(crate::popup::IN_USE),
+    )
+}
+
+pub(crate) fn level_of(app: &App, id: &str, used: bool) -> usize {
     let Some(host) = &app.host else { return 0 };
-    let now = app
-        .effort
-        .as_deref()
-        .filter(|_| pick.about.starts_with(crate::popup::IN_USE));
-    let levels = host.efforts(Some(&pick.value));
+    let now = app.effort.as_deref().filter(|_| used);
+    let levels = host.efforts(Some(id));
     now.and_then(|e| levels.iter().position(|l| l == e))
         .map_or(0, |i| i + 1)
 }

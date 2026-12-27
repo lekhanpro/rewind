@@ -53,6 +53,12 @@ impl Host for Shop {
     fn efforts(&self, _: Option<&str>) -> Vec<String> {
         ["low", "medium", "high", "max"].map(String::from).into()
     }
+    fn fallback(&self) -> Vec<String> {
+        vec!["openai/gpt-6.2-sol".into()]
+    }
+    fn helper(&self) -> Option<String> {
+        Some("anthropic/claude-haiku-5-5".into())
+    }
 }
 
 fn step(
@@ -522,7 +528,7 @@ async fn main() -> anyhow::Result<()> {
     let scene = std::env::args().nth(1).unwrap_or("talk".into());
     let opts = UiOptions {
         host: Some(Arc::new(Shop)),
-        can_switch: false,
+        can_switch: true,
         version: "0.1.0".into(),
         example: Some("Run cargo test and fix what fails".into()),
         ..Default::default()

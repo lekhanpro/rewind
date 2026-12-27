@@ -114,7 +114,7 @@ pub(crate) fn draw(app: &mut App, buf: &mut Buffer, band: Rect, all: Rect) -> Op
             t.light,
         )
     };
-    if tall > WAVE {
+    if waves && tall > WAVE {
         for x in (lo + (x0 - lo) % 2..hi).step_by(2) {
             let (all, on_bar) = (turned(x), (x0..x0 + span).contains(&x));
             let f = if on_bar { part(x) } else { 0.0 };

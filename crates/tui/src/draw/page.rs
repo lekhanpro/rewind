@@ -29,7 +29,8 @@ pub fn rows(app: &App, w: usize) -> Vec<Row> {
             step, plan, error, ..
         }) => review(app, *step, plan.as_ref(), error.as_deref(), w),
         // It draws itself.
-        Some(Page::Pets | Page::Connect(_) | Page::Shelf(_) | Page::Terminal(_)) | None => vec![],
+        Some(Page::Pets | Page::Usage | Page::Connect(_) | Page::Shelf(_) | Page::Terminal(_))
+        | None => vec![],
     }
 }
 

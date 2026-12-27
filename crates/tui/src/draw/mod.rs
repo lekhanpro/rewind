@@ -11,6 +11,7 @@ pub(crate) mod pets;
 mod race;
 pub mod talk;
 pub mod tape;
+mod usage;
 pub mod verbs;
 
 use crate::{
@@ -219,10 +220,14 @@ pub fn draw(app: &mut App, frame: &mut Frame) {
     } else if matches!(app.page, Some(Page::Pets)) && app.asks.is_empty() && app.confirm.is_none() {
         pets::draw(app, buf, all);
         None
+    } else if matches!(app.page, Some(Page::Usage)) && app.asks.is_empty() && app.confirm.is_none()
+    {
+        usage::draw(app, buf, all);
+        None
     } else if app.sits() {
         crate::seat::draw(app, buf, all)
     } else if app.page_shows()
-        && !matches!(app.page, Some(Page::Pets | Page::Terminal(_)))
+        && !matches!(app.page, Some(Page::Pets | Page::Usage | Page::Terminal(_)))
         && !app.on_connect()
         && !app.on_shelf()
     {
@@ -752,9 +757,12 @@ impl Page {
     /// What decides how it looks, apart from what the app knows.
     fn stage(&self) -> (u8, u32, bool, Option<&str>) {
         match self {
-            Page::Help | Page::Pets | Page::Connect(_) | Page::Shelf(_) | Page::Terminal(_) => {
-                (0, 0, false, None)
-            }
+            Page::Help
+            | Page::Pets
+            | Page::Usage
+            | Page::Connect(_)
+            | Page::Shelf(_)
+            | Page::Terminal(_) => (0, 0, false, None),
             Page::Diff { step } => (1, *step, false, None),
             Page::Report { title, .. } => (3, 0, false, Some(title)),
             Page::Aside(a) => (4, a.id, a.over, a.error.as_deref().or(waits(a))),

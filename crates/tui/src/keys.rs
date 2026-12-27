@@ -1086,11 +1086,15 @@ impl App {
             }
             Kind::Shell => self.editor.set(&format!("!{}", pick.value)),
             Kind::History => self.editor.set(&pick.value),
-            Kind::Model if p.tuned => {
+            Kind::Model if p.tuning.tuned => {
                 self.editor.set(p.draft.as_deref().unwrap_or(""));
                 let host = self.host.as_ref();
                 let levels = host.map_or(vec![], |h| h.efforts(Some(&pick.value)));
-                let level = p.effort.checked_sub(1).and_then(|i| levels.get(i).cloned());
+                let level = p
+                    .tuning
+                    .effort
+                    .checked_sub(1)
+                    .and_then(|i| levels.get(i).cloned());
                 self.wants_model = Some(pick.value.clone());
                 self.outbox.push(Command::SetModel {
                     model: Some(pick.value),
@@ -1458,8 +1462,9 @@ impl App {
             }
             "rewind" => self.say("There is nothing to go back to yet", Tone::Plain),
             "cost" => {
-                let text = self.about_cost();
-                self.report("Cost".into(), text);
+                self.open_page(Page::Usage);
+                // As long as its bars take to grow.
+                self.moving(ms(1600));
             }
             "btw" if args.is_empty() => {
                 self.say(
@@ -1874,7 +1879,7 @@ impl App {
     }
 
     /// The tokens of every branch, and what they cost where the prices are known.
-    fn about_cost(&self) -> String {
+    pub(crate) fn about_cost(&self) -> String {
         let mut used = rw_core::Usage::default();
         self.tree.steps.iter().for_each(|s| used += s.usage);
         used += self.asides.1;

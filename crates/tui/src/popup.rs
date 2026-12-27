@@ -69,7 +69,11 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
         "<question>",
         "Ask something on the side, also while it works",
     ),
-    ("cost", "", "Tokens and money so far"),
+    (
+        "cost",
+        "",
+        "Tokens and money so far, and what fills the memory",
+    ),
     ("status", "", "Model, project and what is switched on"),
     ("find", "[word]", "Find something in this conversation"),
     ("history", "", "Your earlier prompts, to send one again"),
@@ -115,6 +119,7 @@ pub(crate) const ALIASES: &[(&str, &str)] = &[
     ("exit", "quit"),
     ("login", "connect"),
     ("usage", "cost"),
+    ("context", "cost"),
     ("keys", "help"),
     ("commands", "help"),
     ("themes", "theme"),
@@ -174,11 +179,7 @@ pub struct Popup {
     pub glide: crate::anim::Ease,
     /// When another line was marked.
     pub turned: Duration,
-    /// Price and context of the marked model, on their way there.
-    pub bars: [crate::anim::Ease; 3],
-    /// The effort to take a model with: 0 for what it does itself, then its levels.
-    pub effort: usize,
-    pub tuned: bool,
+    pub(crate) tuning: crate::draw::foot::Tuning,
 }
 
 /// Before what is said about the model that works now.
@@ -359,9 +360,7 @@ impl App {
                     moved: false,
                     glide: Default::default(),
                     turned: self.now,
-                    bars: Default::default(),
-                    effort: 0,
-                    tuned: false,
+                    tuning: Default::default(),
                 });
                 self.moving(ms(120));
             }
@@ -401,9 +400,7 @@ impl App {
             moved: false,
             glide: Default::default(),
             turned: self.now,
-            bars: Default::default(),
-            effort: 0,
-            tuned: false,
+            tuning: Default::default(),
         });
         self.refresh_popup();
         self.moving(ms(120));
@@ -737,14 +734,14 @@ impl App {
     /// Another line is marked, and what is below the list is about that one now.
     fn mark_turned(&mut self) {
         let now = self.now;
-        let tuned = self.popup.as_ref().is_some_and(|p| p.tuned);
+        let tuned = self.popup.as_ref().is_some_and(|p| p.tuning.tuned);
         let pick = self.popup.as_ref().filter(|p| p.kind == Kind::Model);
         let pick = pick.and_then(|p| p.list.get(p.at)).filter(|_| !tuned);
         let effort = pick.map_or(0, |p| crate::draw::foot::effort_of(self, p));
         if let Some(p) = &mut self.popup {
             p.turned = now;
             if !tuned {
-                p.effort = effort;
+                p.tuning.effort = effort;
             }
         }
         self.moving(ms(600));
@@ -763,8 +760,8 @@ impl App {
             return false;
         }
         if let Some(p) = &mut self.popup {
-            p.effort = p.effort.min(n).saturating_add_signed(by).min(n);
-            p.tuned = true;
+            p.tuning.effort = p.tuning.effort.min(n).saturating_add_signed(by).min(n);
+            p.tuning.tuned = true;
         }
         self.changed();
         true

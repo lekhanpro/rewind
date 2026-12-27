@@ -409,6 +409,8 @@ pub struct App {
     unconnected: bool,
     pub(crate) old_look: Option<HomeLook>,
     pub(crate) pet: Pet,
+    /// The bar to slide along, while it is open.
+    pub(crate) dial: Option<crate::dial::Dial>,
     /// The slider, while its page is open.
     pub(crate) parade: Option<Parade>,
     pub(crate) welcome: bool,
@@ -584,6 +586,7 @@ impl App {
             unconnected: opts.unconnected,
             old_look: None,
             pet: opts.pet,
+            dial: None,
             parade: None,
             welcome: opts.welcome,
             bell: None,
@@ -1018,6 +1021,9 @@ impl App {
         if !self.asks.is_empty() || self.confirm.is_some() {
             return Act::Ask;
         }
+        if let Some(d) = &self.dial {
+            return d.act(self.now);
+        }
         if let Some((a, _)) = self.act {
             return a;
         }
@@ -1199,6 +1205,8 @@ impl App {
             copies,
             self.crew_next(),
             self.parade.as_ref().and_then(Parade::next_frame),
+            // The light on the bar runs along.
+            (self.dial.is_some() && !self.reduced).then_some(ms(50)),
         ];
         list.into_iter().flatten().min().map(|d| d.max(ms(1)))
     }

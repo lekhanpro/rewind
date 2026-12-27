@@ -1,0 +1,192 @@
+//! The choice behind the sliding bar: what there is, what is marked, and what happens when it is taken.
+
+use crate::{
+    anim::Ease,
+    app::{App, Tone, ms},
+};
+use crossterm::event::KeyCode;
+use rw_buddy::Act;
+use std::time::Duration;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum What {
+    Effort,
+    Mode,
+    Lanes,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Stop {
+    /// What is taken.
+    pub id: String,
+    pub name: String,
+    pub about: String,
+}
+
+#[derive(Debug)]
+pub(crate) struct Dial {
+    pub what: What,
+    pub stops: Vec<Stop>,
+    pub at: usize,
+    pub x: Ease,
+    since: Duration,
+}
+
+const SLIDE: Duration = ms(340);
+
+impl Dial {
+    pub fn title(&self) -> &'static str {
+        match self.what {
+            What::Effort => "How hard should it think?",
+            What::Mode => "How much may it do by itself?",
+            What::Lanes => "How many at once?",
+        }
+    }
+
+    /// 0 to 1, how far it has unrolled.
+    pub fn opened(&self, now: Duration) -> f32 {
+        crate::anim::out_cubic(crate::anim::progress(now, self.since, ms(260)))
+    }
+
+    /// What the companion does on the bar: it walks there, and then it shows what the place means.
+    pub fn act(&self, now: Duration) -> Act {
+        let left = self.at as f32 - self.x.get(now);
+        if left > 0.06 {
+            return Act::Walk;
+        }
+        if left < -0.06 {
+            return Act::Rewind;
+        }
+        let part = self.at as f32 / (self.stops.len() - 1).max(1) as f32;
+        match self.what {
+            What::Mode => match self.stops[self.at].id.as_str() {
+                "plan" => Act::Think,
+                "ask" => Act::Ask,
+                "edits" => Act::Type,
+                _ => Act::Run,
+            },
+            What::Lanes => Act::Run,
+            What::Effort if self.at == 0 => Act::Idle,
+            What::Effort => match part {
+                p if p < 0.35 => Act::Coffee,
+                p if p < 0.55 => Act::Read,
+                p if p < 0.99 => Act::Think,
+                _ => Act::Trick,
+            },
+        }
+    }
+}
+
+/// What a level means, for somebody who has not read the pages of the provider.
+fn effort_means(level: &str) -> &'static str {
+    match level {
+        "none" => "Answers at once, without thinking first",
+        "minimal" => "Hardly thinks, for the smallest things",
+        "low" => "Quick and cheap, for small changes",
+        "medium" => "A good balance for most work",
+        "high" => "Takes its time. For work with more than one step",
+        "xhigh" => "Thinks long. For what high did not solve",
+        "max" => "Everything it has. Slow, and it costs the most",
+        _ => "",
+    }
+}
+
+impl App {
+    fn open_dial(&mut self, what: What, stops: Vec<Stop>, at: usize) {
+        self.popup = None;
+        self.notice = None;
+        self.dial = Some(Dial {
+            what,
+            at: at.min(stops.len().saturating_sub(1)),
+            x: Ease::at(at as f32),
+            stops,
+            since: self.now,
+        });
+        self.moving(ms(300));
+        self.changed();
+    }
+
+    /// `/effort` without a word. False when the model has no levels.
+    pub(crate) fn dial_effort(&mut self) -> bool {
+        let model = self.asked_model.clone();
+        let levels = match &self.host {
+            Some(h) => h.efforts(model.as_deref()),
+            None => vec![],
+        };
+        if levels.is_empty() {
+            return false;
+        }
+        let first = Stop {
+            id: "default".into(),
+            name: "auto".into(),
+            about: "What the model does by itself".into(),
+        };
+        let stops: Vec<Stop> = std::iter::once(first)
+            .chain(levels.into_iter().map(|l| Stop {
+                about: effort_means(&l).into(),
+                name: l.clone(),
+                id: l,
+            }))
+            .collect();
+        let now = self.effort.as_deref().unwrap_or("default");
+        let at = stops.iter().position(|s| s.id == now).unwrap_or(0);
+        self.open_dial(What::Effort, stops, at);
+        true
+    }
+
+    /// The marks move, the companion follows.
+    pub(crate) fn dial_to(&mut self, at: usize) {
+        let now = self.now;
+        let Some(d) = &mut self.dial else { return };
+        d.at = at.min(d.stops.len() - 1);
+        d.x.go(d.at as f32, now, SLIDE);
+        self.moving(SLIDE);
+        self.changed();
+    }
+
+    /// True when the key was for the bar.
+    pub(crate) fn dial_key(&mut self, code: KeyCode, ctrl: bool) -> bool {
+        let Some(d) = &self.dial else { return false };
+        let (at, last) = (d.at, d.stops.len() - 1);
+        match code {
+            KeyCode::Left | KeyCode::Up | KeyCode::Char('h') if !ctrl => {
+                self.dial_to(at.saturating_sub(1))
+            }
+            KeyCode::Right | KeyCode::Down | KeyCode::Char('l') if !ctrl => self.dial_to(at + 1),
+            KeyCode::Tab => self.dial_to(if at == last { 0 } else { at + 1 }),
+            KeyCode::BackTab => self.dial_to(if at == 0 { last } else { at - 1 }),
+            KeyCode::Home => self.dial_to(0),
+            KeyCode::End => self.dial_to(last),
+            KeyCode::Char(c @ '1'..='9') if !ctrl => self.dial_to(c as usize - '1' as usize),
+            KeyCode::Enter => self.dial_take(),
+            KeyCode::Esc => self.dial_close(),
+            _ => return ctrl == false && matches!(code, KeyCode::Char(_)),
+        }
+        true
+    }
+
+    pub(crate) fn dial_close(&mut self) {
+        self.dial = None;
+        self.moving(ms(120));
+        self.changed();
+    }
+
+    pub(crate) fn dial_take(&mut self) {
+        let Some(d) = self.dial.take() else { return };
+        let stop = d.stops[d.at].clone();
+        self.changed();
+        self.acts(Act::Wave, ms(1600));
+        match d.what {
+            What::Effort => {
+                self.chosen(crate::popup::Kind::Effort, &stop.id);
+                let text = match stop.id.as_str() {
+                    "default" => "It thinks as much as it likes".to_string(),
+                    level => format!("It thinks with {level} effort now"),
+                };
+                self.say(text, Tone::Good);
+            }
+            What::Mode => {}
+            What::Lanes => {}
+        }
+    }
+}

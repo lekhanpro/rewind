@@ -2,6 +2,7 @@
 //! line of facts. The home screen and the pages take the same space for a while.
 
 mod band;
+pub(crate) mod dial;
 mod home;
 pub mod hunks;
 pub mod page;
@@ -44,6 +45,7 @@ pub struct Hits {
     pub(crate) dragging: bool,
     pub(crate) popup: Rect,
     pub(crate) parade: Rect,
+    pub(crate) dial: Option<DialAt>,
     /// The composer on the home screen.
     pub(crate) prompt: Rect,
     /// The rows of the conversation or page: which one is on top, and how many empty ones are above it.
@@ -248,6 +250,13 @@ struct Plan {
     foot: Rect,
 }
 
+/// Where the sliding bar is, for the mouse and for the companion on it.
+pub(crate) struct DialAt {
+    pub bar: Rect,
+    pub spots: Vec<u16>,
+    pub stand: Option<Rect>,
+}
+
 /// The size of the companion, and how wide the text may be beside it.
 fn room(app: &App, all: Rect) -> (Option<(u16, u16)>, u16) {
     if app.race_view.is_some() && app.columns && all.width >= 120 {
@@ -406,7 +415,8 @@ fn conversation(app: &mut App, buf: &mut Buffer, all: Rect) -> Option<Position> 
         && app.hits.copies.is_empty()
         && ground >= all.y + ph
     {
-        let at = rect(all.right() - pw - 2, ground - ph, pw, ph);
+        let bar = app.hits.dial.as_ref().and_then(|d| d.stand);
+        let at = bar.unwrap_or(rect(all.right() - pw - 2, ground - ph, pw, ph));
         app.hits.buddy = Some(at);
         if app.cell.is_some() {
             app.pictures.buddy = Some(at);

@@ -10,6 +10,7 @@ mod clip;
 mod commits;
 pub mod connect;
 mod crew;
+mod dial;
 mod diff;
 mod draw;
 mod editor;

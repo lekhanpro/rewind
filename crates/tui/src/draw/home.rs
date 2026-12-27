@@ -69,7 +69,8 @@ pub fn draw(app: &mut App, buf: &mut Buffer, all: Rect) -> Option<Position> {
 
 /// The companion stands on the composer while it is being chosen or patted.
 fn visit(app: &mut App, buf: &mut Buffer, all: Rect, place: Rect) {
-    let Some(b) = app.buddy.as_ref().filter(|_| app.visits()) else {
+    let bar = app.hits.dial.as_ref().and_then(|d| d.stand);
+    let Some(b) = app.buddy.as_ref().filter(|_| app.visits() || bar.is_some()) else {
         return;
     };
     let (w, h) = b.size(app.cell);
@@ -77,7 +78,8 @@ fn visit(app: &mut App, buf: &mut Buffer, all: Rect, place: Rect) {
         return;
     };
     // Before the end, which is round where the composer is glass.
-    let at = rect((place.right().saturating_sub(w + 5)).max(place.x), y, w, h);
+    let corner = rect((place.right().saturating_sub(w + 5)).max(place.x), y, w, h);
+    let at = bar.unwrap_or(corner);
     app.hits.buddy = Some(at);
     if app.cell.is_none() {
         b.render(at, buf, app.depth());

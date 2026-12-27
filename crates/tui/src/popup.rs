@@ -1,5 +1,7 @@
 //! Lists that open above the composer and filter while the user types.
 
+use std::time::Duration;
+
 use crate::{
     app::{App, ms},
     clean::{fit, one_line},
@@ -155,6 +157,8 @@ pub struct Popup {
     pub draft: Option<String>,
     /// An arrow key moved the mark.
     pub moved: bool,
+    /// Where the ground of the marked line is on its way.
+    pub glide: crate::anim::Ease,
 }
 
 /// Puts files that git ignores behind the others. See [`score`].
@@ -317,6 +321,7 @@ impl App {
                 p.at = 0;
                 p.top = 0;
                 p.moved = false;
+                p.glide = Default::default();
                 p.list = list;
                 self.look_at_find();
             }
@@ -328,6 +333,7 @@ impl App {
                     top: 0,
                     draft: None,
                     moved: false,
+                    glide: Default::default(),
                 });
                 self.moving(ms(120));
             }
@@ -365,6 +371,7 @@ impl App {
             top: 0,
             draft: Some(draft),
             moved: false,
+            glide: Default::default(),
         });
         self.refresh_popup();
         self.moving(ms(120));
@@ -676,13 +683,22 @@ impl App {
             } else {
                 p.at as isize
             };
+            let first = !p.moved && p.kind == Kind::Shell;
             p.at = (from + by).rem_euclid(n) as usize;
             p.moved = true;
+            // From one end to the other is no way to glide.
+            let far = (p.at as isize - from).abs() > 6 || first;
+            p.glide.go(
+                p.at as f32,
+                self.now,
+                if far { Duration::ZERO } else { ms(130) },
+            );
             if p.kind == Kind::Theme {
                 let id = p.list[p.at].value.clone();
                 self.try_theme(&id);
             }
         }
+        self.moving(ms(130));
         self.look_at_find();
     }
 

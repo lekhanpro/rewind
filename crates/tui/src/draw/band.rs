@@ -1065,12 +1065,19 @@ pub fn footer(app: &App, buf: &mut Buffer, area: Rect) {
         let keys = match racing(app) {
             _ if asked => ask_keys(app),
             true => race_keys(app),
+            false if app.dial.is_some() => {
+                vec![("← →", "slide"), ("enter", "take it"), ("esc", "leave it")]
+            }
             false if app.popup.is_some() => {
                 vec![("↑ ↓", "choose"), ("enter", "select"), ("esc", "close")]
             }
             false => travel_keys(app),
         };
-        if (app.travel.is_some() || racing(app) || asked || app.popup.is_some())
+        if (app.travel.is_some()
+            || racing(app)
+            || asked
+            || app.popup.is_some()
+            || app.dial.is_some())
             && keys
                 .iter()
                 .map(|(k, v)| width(k) + width(v) + 4)
@@ -1167,6 +1174,10 @@ fn model_line(app: &App, buf: &mut Buffer, area: Rect, left: u16, right: u16) {
 /// The list over the composer. On the home screen it opens below, so as not to cover the picture. Its text leaves the
 /// last `beside` columns to the companion, who stands in front of it.
 pub fn popup(app: &mut App, buf: &mut Buffer, band: Rect, all: Rect, beside: u16) -> Option<Rect> {
+    if app.dial.is_some() {
+        return super::dial::draw(app, buf, band, all);
+    }
+    let (now, still) = (app.now, app.reduced);
     let t = app.theme;
     let home = app.home.is_some();
     let glass = app.home.as_ref().is_some_and(|h| h.panel.is_some());
@@ -1365,8 +1376,31 @@ pub fn popup(app: &mut App, buf: &mut Buffer, band: Rect, all: Rect, beside: u16
     for (i, pick) in shown.iter().enumerate() {
         let y = inner.y + i as u16;
         let on = p.top + i == p.at && (p.kind != Kind::Shell || p.moved);
-        if on {
-            put(buf, area, area.x + inset, y, "▸", t.hot());
+        // The ground of the marked line glides from the last one to this one.
+        if p.kind != Kind::Shell || p.moved {
+            let away = (p.top as f32 + i as f32
+                - if still { p.at as f32 } else { p.glide.get(now) })
+            .abs();
+            if away < 1.0 {
+                let lit = mix(t.fill, t.solid(t.ink), 0.075 * (1.0 - away));
+                let whole = rect(
+                    area.x + inset.saturating_sub(1),
+                    y,
+                    area.width.saturating_sub(2 * inset.saturating_sub(1)),
+                    1,
+                );
+                if !glass {
+                    fill(buf, whole, lit);
+                }
+                put(
+                    buf,
+                    area,
+                    area.x + inset,
+                    y,
+                    "▸",
+                    mix(t.fill, t.hot, 1.0 - away),
+                );
+            }
         }
         let base = if on { t.text() } else { t.dim() };
         let base = if on && t.flat() {

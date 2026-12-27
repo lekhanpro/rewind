@@ -269,6 +269,9 @@ impl App {
         if self.travel.is_some() && self.travel_key(key.code, plain) {
             return;
         }
+        if self.dial_key(key.code, ctrl) {
+            return;
+        }
         if self.popup.is_some() && self.popup_key(key.code, ctrl) {
             return;
         }
@@ -1097,7 +1100,7 @@ impl App {
         }
     }
 
-    fn chosen(&mut self, kind: Kind, value: &str) {
+    pub(crate) fn chosen(&mut self, kind: Kind, value: &str) {
         match kind {
             Kind::Theme => {
                 self.old_look.get_or_insert(self.look.clone());
@@ -1410,7 +1413,10 @@ impl App {
             "mcp" if args.is_empty() && self.open_shelf(crate::shelf::Kind::Servers) => {}
             "connect" if self.open_connect(true) => {}
             "connect" => self.say(DEMO_ONLY, Tone::Plain),
-            "effort" if args.is_empty() => self.choose(Kind::Effort),
+            "effort" if args.is_empty() && self.dial_effort() => {}
+            "effort" if args.is_empty() => {
+                self.say("This model has no levels to choose from", Tone::Plain);
+            }
             "effort" => self.chosen(Kind::Effort, args),
             "theme" if args.is_empty() && self.theme.flat() => {
                 self.say("Themes need colours, and NO_COLOR is set", Tone::Plain);
@@ -1999,6 +2005,21 @@ impl App {
                 self.hits.dragging = contains(self.hits.tape, x, y);
                 if self.hits.dragging {
                     self.seek(x, y);
+                } else if let Some(spot) = self
+                    .hits
+                    .dial
+                    .as_ref()
+                    .filter(|d| contains(d.bar, x, y))
+                    .map(|d| {
+                        let near = |i: &usize| d.spots[*i].abs_diff(x);
+                        (0..d.spots.len()).min_by_key(near).unwrap_or(0)
+                    })
+                {
+                    // Once goes there, once more takes it.
+                    match self.dial.as_ref().is_some_and(|d| d.at == spot) {
+                        true => self.dial_take(),
+                        false => self.dial_to(spot),
+                    }
                 } else if contains(self.hits.popup, x, y) {
                     let row = (y - self.hits.popup.y) as usize;
                     if let Some(p) = &mut self.popup {

@@ -21,6 +21,15 @@ const DIR: &str = "rewind";
 /// What those of one session may take together. The oldest go when it is opened the next time.
 pub const MOST: u64 = if cfg!(test) { 1 << 20 } else { 256 << 20 };
 
+/// "output-12-3.txt", as the engine names them. The project may have a folder of the same name, with files of its own.
+fn is_ours(name: &str) -> bool {
+    let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    name.strip_prefix("output-")
+        .and_then(|n| n.strip_suffix(".txt"))
+        .and_then(|n| n.split_once('-'))
+        .is_some_and(|(a, b)| number(a) && number(b))
+}
+
 impl Inner {
     /// The temporary folder as the commands of a layer see it.
     fn tmp(&self, id: LayerId) -> Result<View> {
@@ -85,7 +94,7 @@ impl Inner {
             };
             for name in names {
                 let path = dir.join(DIR).join(&name);
-                let ours = name.to_string_lossy().starts_with("output-");
+                let ours = is_ours(&name.to_string_lossy());
                 if let Some(meta) = stat(&path)?.filter(|m| ours && m.is_file()) {
                     let one = found.entry((meta.dev(), meta.ino())).or_default();
                     (one.0, one.1) = (meta.mtime(), meta.len());
@@ -110,5 +119,20 @@ impl Inner {
         }
         self.outputs.store(total, Ordering::Relaxed);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn only_files_of_the_engine_are_cleaned_up() {
+    assert!(is_ours("output-12-3.txt"));
+    for theirs in [
+        "output-spec.txt",
+        "output-1.txt",
+        "output--1.txt",
+        "output-1-2.md",
+        "x-1-2.txt",
+    ] {
+        assert!(!is_ours(theirs), "{theirs}");
     }
 }

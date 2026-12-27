@@ -1522,11 +1522,15 @@ impl Run {
         let own_layer = self.agent.as_ref().is_none_or(|a| a.shared.is_none());
         // Hooks see what will really be done. The session keeps the call as the model made it.
         let engine = self.engine.clone();
-        let (call, hidden) = match &engine.secrets {
-            Some(secrets) => secrets.put_back(call)?,
-            None => (call.clone(), vec![]),
+        let call = match &engine.secrets {
+            Some(secrets) => secrets.put_back(call)?.0,
+            None => call.clone(),
         };
-        let (call, mut said, ran) = self.before(&call, Some(layer)).await?;
+        let (call, mut said, ran) = match (self.before(&call, Some(layer)).await, &engine.secrets) {
+            // It may repeat the command.
+            (Err(e), Some(secrets)) => return Err(anyhow!(secrets.without(format!("{e:#}")))),
+            (other, _) => other?,
+        };
         *touched |= own_layer && ran;
         let result = self.dispatch(layer, &call, truncated, touched).await;
         let ok = result.is_ok();
@@ -1546,7 +1550,7 @@ impl Run {
             output = self.with_more(output, from_hook(&said));
         }
         if let Some(secrets) = &engine.secrets {
-            output = secrets.without(output, &hidden);
+            output = secrets.without(output);
         }
         match ok {
             true => Ok(output),

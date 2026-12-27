@@ -142,11 +142,17 @@ impl Relay {
         self.settings.server_for(Some(name))?.provider(None, None)
     }
 
-    /// Whom to ask now. When all of them rest, the one that is ready first, if that is known.
-    fn next(&self, tokens: usize, failed: &HashMap<String, u8>) -> Option<String> {
+    /// Whom to ask now, `but` this one. When all of them rest, the one that is ready first, if that is known.
+    fn next(
+        &self,
+        tokens: usize,
+        failed: &HashMap<String, u8>,
+        but: Option<&str>,
+    ) -> Option<String> {
         let list = list();
         if list.is_empty() {
-            return (!failed.contains_key(&self.name)).then(|| self.name.clone());
+            let free = !failed.contains_key(&self.name) && but != Some(self.name.as_str());
+            return free.then(|| self.name.clone());
         }
         let known = crate::models::Catalog(self.settings.clone());
         let fits = |n: &String| {
@@ -160,7 +166,7 @@ impl Relay {
                 all.push(name);
             }
         }
-        all.retain(|n| failed.get(n).is_none_or(|n| *n < TRIES));
+        all.retain(|n| failed.get(n).is_none_or(|n| *n < TRIES) && but != Some(n.as_str()));
         if let Some(awake) = all.iter().find(|n| rests(n).is_none()) {
             return Some(awake.clone());
         }
@@ -181,8 +187,8 @@ impl Relay {
         let tokens = size(&req);
         // Looked at anew each time: the user may name somebody while this one waits, and the rest of another ends.
         let better = || {
-            self.next(tokens, failed)
-                .is_some_and(|n| n != name && rests(&n).is_none())
+            self.next(tokens, failed, Some(name))
+                .is_some_and(|n| rests(&n).is_none())
         };
         let own = cancel.child_token();
         let (tx, mut rx) = mpsc::channel(64);
@@ -293,7 +299,7 @@ impl Provider for Relay {
         // A new reply may begin with another one, as the chosen model still rests.
         let mut why = rests(&self.name).map_or(String::new(), |r| r.why);
         loop {
-            let Some(name) = self.next(tokens, &failed) else {
+            let Some(name) = self.next(tokens, &failed, None) else {
                 return Err(error.unwrap_or_else(|| {
                     let why = rests(&self.name).map(|r| r.why).unwrap_or_default();
                     anyhow::anyhow!("no model can answer now: {why}")

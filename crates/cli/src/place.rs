@@ -568,7 +568,8 @@ impl Store {
             // The lock is held until it is gone, so that nobody begins to use it.
             if nothing
                 && !holds_damaged(&dir)
-                && let Ok(Some(_lock)) = lock(&dir) {
+                && let Ok(Some(_lock)) = lock(&dir)
+            {
                 let _ = fs::remove_dir_all(&dir);
             }
         }
@@ -612,9 +613,11 @@ impl Store {
 /// Whether the steps of a session were damaged once, and a copy of all of them is kept in its folder.
 pub fn holds_damaged(session: &Path) -> bool {
     let names = fs::read_dir(session).into_iter().flatten().flatten();
-    names
-        .into_iter()
-        .any(|e| e.file_name().as_bytes().starts_with(b"steps.jsonl.damaged-"))
+    names.into_iter().any(|e| {
+        e.file_name()
+            .as_bytes()
+            .starts_with(b"steps.jsonl.damaged-")
+    })
 }
 
 /// All projects that ever had a session: where Rewind keeps them, and where they were.

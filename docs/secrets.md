@@ -34,6 +34,7 @@ Hashes, ids and lock files are left alone, and so are values that only stand in 
 ## Good to know
 
 - `fetch`, `web_search`, `remember` and the tools of MCP servers get no hidden values, because they would leave from there. The model is told so and can use a command, for which you are asked when it needs the network. A command that has the network can send away the real value.
+- Inside a command for another program that reads signs in its own way, such as `sed` or a second shell, a value with such signs is refused, and the model is told what to do instead. Else a `&` or `$` in a password would quietly change it.
 - When a placeholder comes back damaged, or stands for a value of which only a part was read, nothing is done and the model is told why.
 - If a random value is recognised only later in a conversation, it is hidden in the older part from then on. It has been sent by then.
 - The session on your disk keeps what was read, as it always did. The placeholders are made with a random number, which lies beside it in `steps.jsonl.salt` and says nothing about your secrets.

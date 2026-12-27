@@ -338,7 +338,7 @@ impl Ui {
                 let model = |n: usize| connect::Model {
                     id: format!("maker/{n}"),
                     name: format!("model {n}"),
-                    free: n % 2 == 0,
+                    free: n.is_multiple_of(2),
                     ..Default::default()
                 };
                 self.app.connected(connect::Answer::Models {

@@ -539,15 +539,22 @@ fn the_conversation_goes_to_nobody_who_was_not_named() {
 
 #[test]
 fn every_lane_says_who_answers() {
-    let w = World::new(vec![Turn::say("hello")], vec![Planned(1, Fault::Status(404))]);
+    let w = World::new(
+        vec![Turn::say("hello")],
+        vec![Planned(1, Fault::Status(404))],
+    );
     w.config("fallback = \"local/two\"\n");
     let (o, log) = w.run(&["run", "--model", "local/one", "--race", "3", "--json", "hi"]);
     assert!(o.status.success(), "{log}");
     let out = String::from_utf8_lossy(&o.stdout).into_owned();
-    let events = out.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok());
+    let events = out
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok());
     let by: Vec<Value> = events
         .filter(|e| e["event"] == "run_by" && e["name"] == "local/two")
         .map(|e| e["run"].clone())
         .collect();
-    assert_eq!(by.len(), 3, "{out}");
+    // Each that the other one answered, and no other.
+    let two = models(&w).iter().filter(|m| *m == "two").count();
+    assert!(two > 0 && by.len() == two, "{two} {out}");
 }

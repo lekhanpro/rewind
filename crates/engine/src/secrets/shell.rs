@@ -21,6 +21,41 @@ struct Heredoc {
     raw: bool,
 }
 
+/// Whether another program would read signs of the value as its own language, such as the `&` of `sed`, or a second shell a `$`. Not
+/// where the value stands by itself, as in `V=... sh -c '... "$V"'`.
+pub fn read_again(command: &str, places: &[(Range<usize>, String)]) -> bool {
+    const READERS: [&str; 16] = [
+        "sed", "awk", "gawk", "perl", "ruby", "python", "python3", "node", "php", "ssh", "sh",
+        "bash", "zsh", "eval", "psql", "mysql",
+    ];
+    let words = |c: char| c.is_whitespace() || "'\"`;|&()".contains(c);
+    let mut names = command
+        .split(words)
+        .map(|w| w.rsplit('/').next().unwrap_or(w));
+    if !names.any(|w| READERS.contains(&w)) {
+        return false;
+    }
+    let plain = |c: char| c.is_ascii_alphanumeric() || "_.+=:@%,-".contains(c);
+    let alone = |at: &Range<usize>| {
+        let before = command[..at.start]
+            .rsplit(char::is_whitespace)
+            .next()
+            .unwrap_or("");
+        let name = before.strip_suffix(['"', '\'']).unwrap_or(before);
+        let after = command[at.end..].chars().next();
+        let ends = after.is_none_or(|c| c.is_whitespace() || "'\";|&)".contains(c));
+        let sets = name.strip_suffix('=').is_some_and(|n| {
+            !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        });
+        // Quotes that are open before this word belong to a program for somebody else.
+        let open = |q: char| command[..at.start - before.len()].matches(q).count() % 2 == 1;
+        ends && sets && !open('\'') && !open('"')
+    };
+    places
+        .iter()
+        .any(|(at, value)| !value.chars().all(plain) && !alone(at))
+}
+
 /// `places` are in order and do not overlap.
 pub fn put(command: &str, places: &[(Range<usize>, String)]) -> String {
     let mut out = String::new();
@@ -205,5 +240,23 @@ mod tests {
         let two = "cat <<'E'\nit's @@\nE\necho \"@@\"";
         assert_eq!(run(two, "$x"), "it's $x\n$x\n");
         assert_eq!(run("echo é '@@' # @@", "a b"), "é a b\n");
+    }
+
+    #[test]
+    fn a_program_that_reads_the_value_again_is_noticed() {
+        let again = |command: &str, value: &str| {
+            let at = command.find("@@").unwrap();
+            read_again(command, &[(at..at + 2, value.to_string())])
+        };
+        assert!(again("sed -i 's|^P=.*|P=@@|' .env", "ab&cd"));
+        assert!(again("sh -c 'printf %s \"@@\" > out'", "p$w9"));
+        assert!(again("ssh host \"echo @@\"", "a b"));
+        // Nothing in it that means anything to anybody.
+        assert!(!again("sed -i 's|^P=.*|P=@@|' .env", "abcd-12.3"));
+        assert!(!again("V=@@ sh -c 'printf %s \"$V\" > out'", "p$w9&"));
+        assert!(!again("V='@@' sh -c 'printf %s \"$V\"'", "p$w9&"));
+        assert!(again("sh -c 'V=@@ run'", "p$w9&"));
+        assert!(!again("printf %s @@ > out", "p$w9&"));
+        assert!(!again("curl -u me:@@ https://x", "p$w9&"));
     }
 }

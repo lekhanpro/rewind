@@ -289,7 +289,26 @@ impl Backups {
         let id: u32 = id.parse().context("no such backup")?;
         let path = self.manifest(id);
         ensure!(path.exists(), "no such backup");
-        Ok((id, fsx::load(&path)?))
+        let mut manifest: Manifest = fsx::load(&path)?;
+        // The folder of the session moves along with the project, and the paths in here were those of the time.
+        let files = self.dir.parent().unwrap_or(&self.dir);
+        for e in &mut manifest.entries {
+            for source in [&mut e.before.source, &mut e.after.source] {
+                let Some(old) = source.as_ref().filter(|s| s.symlink_metadata().is_err()) else {
+                    continue;
+                };
+                let parts: Vec<_> = old.components().collect();
+                let ours = ["backups", "layers", "merged"];
+                let from = parts
+                    .iter()
+                    .rposition(|c| ours.iter().any(|o| c.as_os_str() == *o));
+                let here = from.map(|i| files.join(parts[i..].iter().collect::<PathBuf>()));
+                if let Some(here) = here.filter(|h| h.symlink_metadata().is_ok()) {
+                    *source = Some(here);
+                }
+            }
+        }
+        Ok((id, manifest))
     }
 
     pub fn unapply(&self, id: &str, real: &View) -> Result<()> {
@@ -749,6 +768,8 @@ fn write(dir: &OwnedFd, name: &str, side: &Side) -> Result<()> {
             let mut file = File::from(openat(dir, name, flags, Mode::from(0o600))?);
             io::copy(&mut fsx::open(source)?, &mut file)?;
             fchmod(&file, Mode::from(*mode))?;
+            // On the disk before it takes the name of the old one, or a power cut could leave an empty file there.
+            file.sync_data()?;
         }
         _ => bail!("not a file"),
     }

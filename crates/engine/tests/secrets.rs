@@ -448,11 +448,9 @@ async fn a_summary_from_before_is_hidden_too() {
     let files = FakeFiles::new(&[]);
     let mut o = opts(dir.path());
     o.hide_secrets = false;
-    let first = FakeModel::new(|r| {
-        match r.system.starts_with("You write handover notes") {
-            true => Act::Say(format!("They use {}.", token()).leak()),
-            false => Act::Say("Long. ".repeat(600).leak()),
-        }
+    let first = FakeModel::new(|r| match r.system.starts_with("You write handover notes") {
+        true => Act::Say(format!("They use {}.", token()).leak()),
+        false => Act::Say("Long. ".repeat(600).leak()),
     });
     let mut ui = Ui::start(&files, &first, o.clone()).await;
     let (_, step) = ui.turn(ROOT, &format!("the token is {}", token())).await;

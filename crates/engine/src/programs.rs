@@ -659,7 +659,7 @@ impl Engine {
             let mut news = vec![];
             for job in &calling {
                 lock(&job.now).wake = false;
-                news.extend(job.told().await);
+                news.extend(job.told().await.into_iter().map(|t| self.unspoken(t)));
             }
             let names = names(&calling);
             let text = format!(
@@ -1065,7 +1065,8 @@ impl Run {
         let Some(group) = &self.programs else { return };
         let mut notes = std::mem::take(&mut lock(&group.state).notes);
         for job in group.jobs() {
-            notes.extend(job.told().await);
+            let told = job.told().await.into_iter();
+            notes.extend(told.map(|t| self.engine.unspoken(t)));
         }
         let mut lost = lock(&self.engine.lost);
         lost.extend(notes.into_iter().map(|n| (self.tip, n)));

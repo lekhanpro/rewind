@@ -51,6 +51,8 @@ struct Hidden {
 
 #[derive(Default)]
 struct Known {
+    /// What was put into calls, the longest first when taken out again.
+    used: std::collections::BTreeSet<String>,
     /// By the last part of the placeholder.
     all: HashMap<String, Hidden>,
     /// Those that are hidden wherever they are, the longest first, with their placeholders.
@@ -108,6 +110,14 @@ fn texts(message: &mut Message, on: &mut dyn FnMut(&mut String, bool)) {
 }
 
 impl crate::Engine {
+    /// What a program said, without the values that it was given.
+    pub fn unspoken(&self, text: String) -> String {
+        match &self.secrets {
+            Some(secrets) => secrets.without(text),
+            None => text,
+        }
+    }
+
     /// A text for a model, without the secrets in it.
     pub fn hidden(&self, text: String) -> String {
         match &self.secrets {
@@ -345,7 +355,15 @@ impl Secrets {
             let places = self.places(text)?;
             used.extend(places.iter().map(|p| p.1.clone()));
             *text = match name.as_str() {
-                "command" => shell::put(text, &places),
+                "command" => {
+                    ensure!(
+                        !shell::read_again(text, &places),
+                        "Nothing was done: the value has signs that a program in this command, such as sed or a second shell, \
+                         would read as its own. Use the edit or write tool instead, or put it into a variable first: \
+                         V=HIDDEN_... sh -c 'printf %s \"$V\"'."
+                    );
+                    shell::put(text, &places)
+                }
                 // The regular expression of `grep`.
                 "pattern" if call.name == "grep" => put(text, &places, literal),
                 _ => put(text, &places, str::to_string),
@@ -353,6 +371,7 @@ impl Secrets {
         }
         used.sort();
         used.dedup();
+        lock(&self.known).used.extend(used.iter().cloned());
         Ok((call, used))
     }
 
@@ -402,9 +421,10 @@ impl Secrets {
 
     /// Takes the values that were put into a call out of what came back, also those that nobody would know for a secret
     /// there.
-    pub fn without(&self, mut output: String, used: &[String]) -> String {
+    /// Values of earlier calls as well: a list of programs shows their commands.
+    pub fn without(&self, mut output: String) -> String {
         let known = lock(&self.known);
-        for value in used.iter().filter(|v| v.len() >= MIN_ECHO) {
+        for value in known.used.iter().filter(|v| v.len() >= MIN_ECHO) {
             let id = self.id(value);
             if output.contains(value.as_str())
                 && let Some(hidden) = known.all.get(&id)

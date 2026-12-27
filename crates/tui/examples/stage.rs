@@ -1,6 +1,6 @@
 //! Plays states that the demo does not reach, with a made-up engine, to look at them:
 //!
-//!     cargo run -p rw-tui --example stage -- working|ask|review|talk|long|home|panic|approve
+//!     cargo run -p rw-tui --example stage -- working|ask|review|talk|long|home|panic|approve|team
 
 use rw_core::*;
 use rw_tui::{Approval, Host, ModelChoice, SessionInfo, Ui, UiOptions, run};
@@ -356,6 +356,104 @@ async fn engine(
             })
             .await
             .ok()?;
+        }
+    }
+    if scene == "team" {
+        send(Event::RunStarted {
+            run: 5,
+            from: last,
+            race: None,
+            lane: 0,
+        })
+        .await
+        .ok()?;
+        let task = |id: &str, title: &str| ToolCall {
+            id: id.into(),
+            name: "task".into(),
+            args: json!({"title": title, "agent": "lead", "prompt": title}),
+        };
+        let leads = [
+            (
+                "Mochi",
+                "Accounts and sessions",
+                vec!["Password hashing", "Session store", "Tests for both"],
+            ),
+            (
+                "Biscuit",
+                "The login page",
+                vec!["Form and errors", "Styles for small screens"],
+            ),
+            (
+                "Tako",
+                "The API",
+                vec!["Routes", "Rate limits", "Docs", "Migration"],
+            ),
+        ];
+        let mut run = 6;
+        send(start(5, RunState::Working)).await.ok()?;
+        for (i, (name, title, helpers)) in leads.iter().enumerate() {
+            let lead = run;
+            run += 1;
+            send(Event::ToolStarted {
+                run: 5,
+                call: task(name, title),
+            })
+            .await
+            .ok()?;
+            let from = last;
+            send(Event::Delegated {
+                parent: 5,
+                child: lead,
+                title: title.to_string(),
+            })
+            .await
+            .ok()?;
+            send(Event::Lead {
+                run: lead,
+                name: name.to_string(),
+            })
+            .await
+            .ok()?;
+            send(Event::RunStarted {
+                run: lead,
+                from,
+                race: None,
+                lane: 0,
+            })
+            .await
+            .ok()?;
+            send(start(lead, RunState::Working)).await.ok()?;
+            for (n, title) in helpers.iter().enumerate() {
+                let title = title.to_string();
+                send(Event::Delegated {
+                    parent: lead,
+                    child: run,
+                    title,
+                })
+                .await
+                .ok()?;
+                send(Event::RunStarted {
+                    run,
+                    from,
+                    race: None,
+                    lane: 0,
+                })
+                .await
+                .ok()?;
+                let line = ["cargo test accounts", "cargo check", "npm run lint"][n % 3];
+                let call = ToolCall {
+                    id: format!("h{run}"),
+                    name: "bash".into(),
+                    args: json!({"command": line}),
+                };
+                send(Event::ToolStarted { run, call }).await.ok()?;
+                let state = match n < i {
+                    true => RunState::Done { passed: None },
+                    false => RunState::Working,
+                };
+                send(start(run, state)).await.ok()?;
+                run += 1;
+            }
         }
     }
     if scene == "panic" {

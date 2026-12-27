@@ -1007,6 +1007,8 @@ impl App {
                 self.look.version = ALL[(now + if code == KeyCode::Left { 2 } else { 1 }) % 3];
                 self.apply_look();
             }
+            KeyCode::Left if self.tune(-1) => {}
+            KeyCode::Right if self.tune(1) => {}
             KeyCode::Delete if kind == Some(Kind::Jobs) => self.stop_job(),
             KeyCode::Char('x') if ctrl && kind == Some(Kind::Jobs) => self.stop_job(),
             KeyCode::Char('x') if ctrl && kind == Some(Kind::Session) => self.ask_delete(),
@@ -1084,6 +1086,17 @@ impl App {
             }
             Kind::Shell => self.editor.set(&format!("!{}", pick.value)),
             Kind::History => self.editor.set(&pick.value),
+            Kind::Model if p.tuned => {
+                self.editor.set(p.draft.as_deref().unwrap_or(""));
+                let host = self.host.as_ref();
+                let levels = host.map_or(vec![], |h| h.efforts(Some(&pick.value)));
+                let level = p.effort.checked_sub(1).and_then(|i| levels.get(i).cloned());
+                self.wants_model = Some(pick.value.clone());
+                self.outbox.push(Command::SetModel {
+                    model: Some(pick.value),
+                    effort: Some(level.unwrap_or("default".into())),
+                });
+            }
             kind => {
                 self.editor.set(p.draft.as_deref().unwrap_or(""));
                 self.chosen(kind, &pick.value);

@@ -1205,8 +1205,7 @@ pub fn popup(app: &mut App, buf: &mut Buffer, band: Rect, all: Rect, beside: u16
     let most = match p.kind {
         // Whoever looks for a picture wants to see them all, not that there might be more below.
         Kind::Theme => 15,
-        _ if all.height >= 40 => 10,
-        _ => 8,
+        k => (if all.height >= 40 { 10 } else { 8 }) + super::foot::rows(k) as u16,
     };
     // A race says above its lines what it is.
     let head = (race && room >= 5) as u16;
@@ -1221,10 +1220,15 @@ pub fn popup(app: &mut App, buf: &mut Buffer, band: Rect, all: Rect, beside: u16
         return None;
     }
     // The themes have a last line about where the marked one comes from.
+    let w_ok = band.width >= 56 && !p.list.is_empty();
+    let below_list = p.kind;
     let credit = match p.kind {
         // Two lines for it, or the end of the longest would be missing.
         Kind::Theme if room >= 9 => 3,
         Kind::Theme if room >= 8 => 2,
+        Kind::Theme => 0,
+        // What is below the others is a picture of the marked one.
+        k if w_ok && room >= super::foot::rows(k) + 4 => super::foot::rows(k),
         _ => 0,
     };
     // Whoever sees a full list has to know that it goes on.
@@ -1299,7 +1303,7 @@ pub fn popup(app: &mut App, buf: &mut Buffer, band: Rect, all: Rect, beside: u16
         let line = rect(area.x, area.bottom(), w.saturating_sub(edge), 1);
         put_right(buf, line, line.y, &text, t.faint());
     }
-    if credit > 0 {
+    if credit > 0 && p.kind == Kind::Theme {
         let about = p.list.get(p.at).map_or("", |i| &i.args);
         let line = rect(
             area.x + 2 + 2 * glass as u16,
@@ -1457,7 +1461,19 @@ pub fn popup(app: &mut App, buf: &mut Buffer, band: Rect, all: Rect, beside: u16
                     _ => t.faint(),
                 },
             );
+            if race && pick.value.parse::<usize>().is_ok() {
+                let from = x + width(&about) as u16 + 3;
+                let from = from.max(inner.x + inner.width / 2);
+                let to = inner.right().saturating_sub(1).min(from + 60);
+                let line = rect(from, y, to.saturating_sub(from), 1);
+                super::foot::track(buf, &t, line, i, now.as_secs_f32(), still);
+            }
         }
+    }
+    if credit > 0 && below_list != Kind::Theme {
+        // With an empty row before it, or it would look like one more to choose.
+        let foot = rect(inner.x, area.bottom() + 1, inner.width, credit as u16 - 1);
+        super::foot::draw(app, buf, foot);
     }
     Some(sheet)
 }

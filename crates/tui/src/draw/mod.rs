@@ -3,6 +3,7 @@
 
 mod band;
 pub(crate) mod dial;
+pub(crate) mod foot;
 mod home;
 pub mod hunks;
 pub mod page;

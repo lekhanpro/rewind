@@ -1222,7 +1222,12 @@ impl App {
             self.crew_next(),
             self.parade.as_ref().and_then(Parade::next_frame),
             // The light on the bar runs along.
-            (self.dial.is_some() && !self.reduced).then_some(ms(50)),
+            (self.dial.is_some() && !self.reduced).then_some(ms(33)),
+            // As does what is below some lists.
+            self.popup
+                .as_ref()
+                .filter(|p| crate::draw::foot::lives(p.kind) && !self.reduced)
+                .map(|_| ms(50)),
         ];
         list.into_iter().flatten().min().map(|d| d.max(ms(1)))
     }

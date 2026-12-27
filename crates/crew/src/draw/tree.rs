@@ -269,6 +269,17 @@ impl Paint<'_> {
             }
             State::Failed => (a.activity(), t.gone()),
             State::Done | State::Passed if a.kept => (format!("kept: {}", a.outcome()), t.pass()),
+            // A lead mostly waits, and then for whom says more than that it does.
+            _ if !a.lead.is_empty() && wait.is_none() && a.state.active() => {
+                let on = self.crew.of(a.job);
+                let on = on
+                    .filter(|c| c.parent == Some(a.id) && c.state.active())
+                    .count();
+                match on {
+                    0 => (a.activity(), t.dim()),
+                    n => (format!("leads {}", count(n, "helper", "helpers")), t.dim()),
+                }
+            }
             _ => match wait {
                 Some((until, why)) => (
                     format!("waits {}: {why}", clock(until - self.now + 999)),
@@ -292,7 +303,7 @@ impl Paint<'_> {
 }
 
 /// A lead by its name, everybody else by what they do.
-fn called(a: &Agent) -> String {
+pub(super) fn called(a: &Agent) -> String {
     match a.lead.as_str() {
         "" => a.title.clone(),
         lead => format!("{lead}, {}", a.title),

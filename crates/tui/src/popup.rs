@@ -172,7 +172,17 @@ pub struct Popup {
     pub moved: bool,
     /// Where the ground of the marked line is on its way.
     pub glide: crate::anim::Ease,
+    /// When another line was marked.
+    pub turned: Duration,
+    /// Price and context of the marked model, on their way there.
+    pub bars: [crate::anim::Ease; 3],
+    /// The effort to take a model with: 0 for what it does itself, then its levels.
+    pub effort: usize,
+    pub tuned: bool,
 }
+
+/// Before what is said about the model that works now.
+pub(crate) const IN_USE: &str = "in use  ";
 
 /// Puts files that git ignores behind the others. See [`score`].
 const LEFT_OUT: usize = 400;
@@ -336,6 +346,7 @@ impl App {
                 p.moved = false;
                 p.glide = Default::default();
                 p.list = list;
+                self.mark_turned();
                 self.look_at_find();
             }
             _ => {
@@ -347,6 +358,10 @@ impl App {
                     draft: None,
                     moved: false,
                     glide: Default::default(),
+                    turned: self.now,
+                    bars: Default::default(),
+                    effort: 0,
+                    tuned: false,
                 });
                 self.moving(ms(120));
             }
@@ -385,6 +400,10 @@ impl App {
             draft: Some(draft),
             moved: false,
             glide: Default::default(),
+            turned: self.now,
+            bars: Default::default(),
+            effort: 0,
+            tuned: false,
         });
         self.refresh_popup();
         self.moving(ms(120));
@@ -652,7 +671,7 @@ impl App {
                     |id: &str| id == self.model || id.rsplit('/').next() == Some(&self.model);
                 let mut all: Vec<Pick> = list
                     .map(|m| {
-                        let now = if ours(&m.id) { "in use  " } else { "" };
+                        let now = if ours(&m.id) { IN_USE } else { "" };
                         pick(&m.id, &format!("{now}{}", m.about))
                     })
                     .collect();
@@ -711,8 +730,44 @@ impl App {
                 self.try_theme(&id);
             }
         }
-        self.moving(ms(130));
+        self.mark_turned();
         self.look_at_find();
+    }
+
+    /// Another line is marked, and what is below the list is about that one now.
+    fn mark_turned(&mut self) {
+        let now = self.now;
+        let tuned = self.popup.as_ref().is_some_and(|p| p.tuned);
+        let pick = self.popup.as_ref().filter(|p| p.kind == Kind::Model);
+        let pick = pick.and_then(|p| p.list.get(p.at)).filter(|_| !tuned);
+        let effort = pick.map_or(0, |p| crate::draw::foot::effort_of(self, p));
+        if let Some(p) = &mut self.popup {
+            p.turned = now;
+            if !tuned {
+                p.effort = effort;
+            }
+        }
+        self.moving(ms(600));
+    }
+
+    /// ← and → in the list of models. False when there is nothing to tune, so that the keys move the cursor.
+    pub(crate) fn tune(&mut self, by: isize) -> bool {
+        let levels = |v: &str| self.host.as_ref().map_or(0, |h| h.efforts(Some(v)).len());
+        let Some(p) = self.popup.as_ref().filter(|p| p.kind == Kind::Model) else {
+            return false;
+        };
+        let Some(n) = p.list.get(p.at).map(|p| levels(&p.value)) else {
+            return false;
+        };
+        if n == 0 || !self.editor.is_empty() {
+            return false;
+        }
+        if let Some(p) = &mut self.popup {
+            p.effort = p.effort.min(n).saturating_add_signed(by).min(n);
+            p.tuned = true;
+        }
+        self.changed();
+        true
     }
 
     /// The conversation shows the row that is marked in the list of what was found.

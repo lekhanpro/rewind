@@ -113,12 +113,18 @@ pub(crate) fn rows<'a>(crew: &'a Crew, view: &View, now: u64) -> Vec<Row<'a>> {
         {
             groups[a.phase.map_or(0, |p| p + 1)].1.push(a);
         }
+        // Helpers stay below their lead for as long as they can all be seen.
+        let team = groups
+            .iter()
+            .any(|g| g.1.iter().any(|a| !a.lead.is_empty()));
         let crowd = groups.iter().map(|g| g.1.len()).sum::<usize>() > 2 * BIG;
         for (index, agents) in groups {
             if agents.is_empty() && (index == usize::MAX || find.is_some()) {
                 continue;
             }
-            let folds = (agents.len() > BIG || crowd && agents.len() > 3) && find.is_none();
+            let big = if team { 3 * BIG } else { BIG };
+            let folds =
+                (agents.len() > big || crowd && !team && agents.len() > 3) && find.is_none();
             if index != usize::MAX {
                 if out.last().is_some_and(|r| r.shown()) {
                     out.push(Row::Gap);

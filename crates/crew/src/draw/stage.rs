@@ -107,6 +107,7 @@ impl Paint<'_> {
                 },
                 t.faint(),
             ),
+            // Between two of its helpers.
             _ => (a.activity(), t.faint()),
         };
         put(self.buf, words, words.x, words.y + 2, &line(&text), style);

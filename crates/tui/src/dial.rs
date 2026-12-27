@@ -32,6 +32,11 @@ pub(crate) struct Dial {
     pub at: usize,
     pub x: Ease,
     since: Duration,
+    /// When the mark went elsewhere, if it ever did.
+    pub turned: Duration,
+    pub moved: bool,
+    /// How far the whole bar has turned, which it does at the far end.
+    pub flood: Ease,
 }
 
 const SLIDE: Duration = ms(340);
@@ -53,6 +58,9 @@ impl Dial {
 
     /// What the companion does on the bar: it walks there, and then it shows what the place means.
     pub fn act(&self, now: Duration) -> Act {
+        if self.what == What::Effort {
+            return Act::Idle;
+        }
         let left = self.at as f32 - self.x.get(now);
         if left > 0.06 {
             return Act::Walk;
@@ -60,7 +68,6 @@ impl Dial {
         if left < -0.06 {
             return Act::Rewind;
         }
-        let part = self.at as f32 / (self.stops.len() - 1).max(1) as f32;
         match self.what {
             What::Mode | What::Build => match self.stops[self.at].id.as_str() {
                 "plan" => Act::Think,
@@ -69,13 +76,8 @@ impl Dial {
                 _ => Act::Run,
             },
             What::Team => Act::Run,
-            What::Effort if self.at == 0 => Act::Idle,
-            What::Effort => match part {
-                p if p < 0.35 => Act::Coffee,
-                p if p < 0.55 => Act::Read,
-                p if p < 0.99 => Act::Think,
-                _ => Act::Trick,
-            },
+            // It is not on this bar.
+            What::Effort => Act::Idle,
         }
     }
 }
@@ -98,12 +100,16 @@ impl App {
     pub(crate) fn open_dial(&mut self, what: What, stops: Vec<Stop>, at: usize) {
         self.popup = None;
         self.notice = None;
+        let n = stops.len();
         self.dial = Some(Dial {
             what,
             at: at.min(stops.len().saturating_sub(1)),
             x: Ease::at(at as f32),
             stops,
             since: self.now,
+            turned: self.now,
+            moved: false,
+            flood: Ease::at((at > 0 && at + 1 == n) as u8 as f32),
         });
         self.moving(ms(300));
         self.changed();
@@ -166,7 +172,13 @@ impl App {
     pub(crate) fn dial_to(&mut self, at: usize) {
         let now = self.now;
         let Some(d) = &mut self.dial else { return };
-        d.at = at.min(d.stops.len() - 1);
+        let at = at.min(d.stops.len() - 1);
+        if at != d.at {
+            (d.turned, d.moved) = (now, true);
+        }
+        d.at = at;
+        let end = (at > 0 && at + 1 == d.stops.len()) as u8 as f32;
+        d.flood.go(end, now, ms(700));
         d.x.go(d.at as f32, now, SLIDE);
         self.moving(SLIDE);
         self.changed();

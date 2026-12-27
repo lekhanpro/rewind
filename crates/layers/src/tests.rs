@@ -1631,9 +1631,14 @@ async fn very_deep_folders_do_no_harm() {
     let mut b = bench();
     b.layers.begin(1, &[]).await.unwrap();
     let deep = "echo x > a.txt; python3 -c \"
-import os
+import os, errno
 for i in range(3000):
-    os.mkdir('some-folder'); os.chdir('some-folder')
+    try:
+        os.mkdir('some-folder'); os.chdir('some-folder')
+    except OSError as e:
+        # Some systems, such as Ubuntu with AppArmor, allow no path that long.
+        if e.errno != errno.ENAMETOOLONG or i < 300: raise
+        break
 open('end', 'w')
 os.chmod('.', 0)\"";
     b.slow(1, deep).await;

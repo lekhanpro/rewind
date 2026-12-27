@@ -2,6 +2,20 @@
 
 Notable changes for people who use Rewind. Versions follow [Semantic Versioning](https://semver.org); before 1.0 a new minor version may change settings and commands.
 
+## 0.3.0 (2026-12-27)
+
+It can do more by itself, with a team if you like, and choosing something is nicer.
+
+- Modes: shift+tab goes through ask first, accept edits, auto and plan, and `/mode` shows them. With accept edits, finished work is copied into your folder when a turn ends, unless a test failed, you changed the same files, or a file could start something by itself. In auto a check by your model also answers questions about the network and MCP tools, and asks you when in doubt. [What each does and what not](docs/modes.md).
+- After a plan, enter asks how it should be built.
+- Teams: `/team <work>` has your companions lead a part of the work each, with helpers of their own. `alt+c` shows them with what they do, and `@Mochi <text>` speaks to one of them.
+- `/effort` is a bar that answers every change, and turns whole at the far end.
+- Every command has a motion of its own that does what it does: `/undo` runs backwards, `/diff` parts in red and green, `/apply` lands. It plays when you run it, and for the marked one in the list of `/`. `reduced_motion` turns all of them off.
+- What is marked in a list is shown below it: prices and context of a model as bars, with left and right for the effort, the chain of `/fallback`, the length of a session, all of an earlier prompt, the pulse of a program that runs.
+- `/cost` and `/context` as pictures, with the same exact numbers.
+- ctrl+s puts a draft aside and brings it back. Several questions at once say how many there are.
+- The highest effort stands out in the status line, as it costs the most.
+
 ## 0.2.0 (2026-12-27)
 
 The first version that was used with real models, and what that taught us.

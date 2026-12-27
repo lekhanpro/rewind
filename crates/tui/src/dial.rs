@@ -200,7 +200,7 @@ impl App {
             KeyCode::Char(c @ '1'..='9') if !ctrl => self.dial_to(c as usize - '1' as usize),
             KeyCode::Enter => self.dial_take(),
             KeyCode::Esc => self.dial_close(),
-            _ => return ctrl == false && matches!(code, KeyCode::Char(_)),
+            _ => return !ctrl && matches!(code, KeyCode::Char(_)),
         }
         true
     }

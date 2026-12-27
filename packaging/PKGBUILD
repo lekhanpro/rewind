@@ -2,7 +2,7 @@
 # For the AUR, replace `source` and `_root` by a release archive and its checksum.
 
 pkgname=rewind
-pkgver=0.2.0
+pkgver=0.3.0
 pkgrel=1
 pkgdesc="A coding agent for the terminal whose every step can be taken back"
 arch=(x86_64 aarch64)

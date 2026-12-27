@@ -41,6 +41,15 @@ def reply(body):
     if ask.startswith("Write AGENTS.md"):
         return [("I will write down how this project works.", [("write", {"path": "AGENTS.md", "content": NOTES})]),
                 ("AGENTS.md is written.", [])][min(step, 1)]
+    if "Direct a team" in ask:
+        lead = lambda what: ("task", {"title": f"The {what}", "agent": "lead", "prompt": f"Lead the part about {what}. It owns {what}.txt."})
+        return [("Two parts, two leads.", [lead("flour"), lead("sugar")]), ("Both have reported. TEAM-DONE", [])][min(step, 1)]
+    if m := re.search(r"lead the part about (\w+)", low):
+        part = {"title": f"Weigh the {m[1]}", "agent": "worker", "prompt": f"Slowly write {m[1]}.txt"}
+        return [("I give this to a helper.", [("task", part)]), (f"The {m[1]} is ready.", [])][min(step, 1)]
+    if m := re.search(r"slowly write (\S+\.\w+)", low):
+        return [("First I look at the scales.", [("bash", {"command": "sleep 5; echo weighed"})]),
+                (f"I will write {m[1]}.", [("write", {"path": m[1], "content": f"{m[1]} by a helper\n"})]), (f"{m[1]} is written.", [])][min(step, 2)]
     if "delegate" in low and "task" in tools:
         return [("The reviewer should look at this.", [("task", {"title": "Review the cart", "prompt": "Review cart.py", "agent": "reviewer"})]),
                 ("The reviewer is back: " + REPORT, [])][min(step, 1)]

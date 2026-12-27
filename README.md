@@ -74,6 +74,17 @@ rewind            # the first time, it shows where a model can come from
 
 `/` lists all commands, `@` finds files, `!` runs a command of yours as a step. `rewind -c` goes on where you stopped.
 
+## As much freedom as you give it
+
+| shift+tab | What happens |
+|---|---|
+| **ask first** | It works on a copy, and `/apply` copies the result after you have seen it |
+| **accept edits** | Finished work arrives when a turn ends, unless a test failed or a file deserves a look |
+| **auto** | A second look also answers questions about the network, and asks you when in doubt |
+| **plan** | It reads and writes a plan. Enter builds it |
+
+`/team add accounts with a login page` lets your companions lead: each takes a part, starts helpers of its own, and reports. `alt+c` shows all of them at work, and `@Mochi keep the old names` speaks to one. [Modes and teams](docs/modes.md) says what is never done without you.
+
 ## Everything else
 
 **Work that runs by itself.** Helpers and [workflows](docs/teams.md) that direct many agents, with a plan first, and `alt+c` for the crew: each with its time and tokens, to read along, steer or stop. `/loop 10m check the build` repeats a prompt. Programs keep running in `/jobs`, and those that ask for input get a terminal that you can take over.

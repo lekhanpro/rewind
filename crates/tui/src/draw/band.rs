@@ -102,6 +102,7 @@ impl Band {
         let t = app.theme;
         wipe(buf, area);
         fill(buf, area, t.fill);
+        app.hits.band = Some(area);
         app.hits.ask_more = self.more;
         app.hits.ask_rows = self.shown;
         app.ask_scroll = app.ask_scroll.min(self.last);

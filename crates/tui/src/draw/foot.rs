@@ -15,6 +15,7 @@ use rw_core::now_ms;
 pub(crate) fn rows(kind: Kind) -> usize {
     match kind {
         Kind::Model => 4,
+        Kind::Command => 3,
         Kind::Fallback | Kind::Helpers | Kind::Session | Kind::History | Kind::Jobs => 3,
         _ => 0,
     }
@@ -24,7 +25,7 @@ pub(crate) fn rows(kind: Kind) -> usize {
 pub(crate) fn lives(kind: Kind) -> bool {
     matches!(
         kind,
-        Kind::Fallback | Kind::Helpers | Kind::Jobs | Kind::Race | Kind::Model
+        Kind::Fallback | Kind::Helpers | Kind::Jobs | Kind::Race | Kind::Model | Kind::Command
     )
 }
 
@@ -379,6 +380,9 @@ pub(crate) fn draw(app: &mut App, buf: &mut Buffer, r: Rect) {
         }
         return;
     }
+    if kind == Kind::Command {
+        return super::spark::preview(app, buf, rect(r.x, r.y, r.width, 2), &pick.value, age);
+    }
     let host = app.host.clone();
     let mut d = Draw {
         buf,
@@ -410,7 +414,7 @@ pub(crate) fn draw(app: &mut App, buf: &mut Buffer, r: Rect) {
             let s = app.sessions.iter().find(|s| s.id == pick.value);
             let last = s.and_then(|s| s.prompts.last().or(Some(&s.title)));
             let last = last.map_or(String::new(), |l| one_line(l));
-            d.tape(s.map_or(0, |s| s.steps as usize), &last);
+            d.tape(s.map_or(0, |s| s.steps), &last);
         }
         Kind::History => d.typed(&pick.value, age),
         Kind::Jobs => {

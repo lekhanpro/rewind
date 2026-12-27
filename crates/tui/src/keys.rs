@@ -1415,6 +1415,8 @@ impl App {
         let own = self.actions.iter().any(|a| a.name == name);
         let other = crate::popup::ALIASES.iter().find(|a| a.0 == name && !own);
         let name = other.map_or(name, |a| a.1);
+        self.flash = Some((name.to_string(), self.now));
+        self.moving(crate::draw::SPARK);
         match name {
             "help" => self.open_page(Page::Help),
             "quit" => {

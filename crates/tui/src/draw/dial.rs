@@ -285,7 +285,11 @@ pub(crate) fn draw(app: &mut App, buf: &mut Buffer, band: Rect, all: Rect) -> Op
                 && sy > top
                 && buf[(sx as u16, sy)].symbol() == " "
             {
-                let sign = if (step + i) % 3 == 0 { "✦" } else { "•" };
+                let sign = if (step + i).is_multiple_of(3) {
+                    "✦"
+                } else {
+                    "•"
+                };
                 let color: Color = mix(glow(1.0), t.fill, fade * 0.75);
                 put(buf, sheet, sx as u16, sy, sign, Style::new().fg(color));
             }

@@ -8,6 +8,8 @@ mod home;
 pub mod hunks;
 pub mod page;
 pub(crate) mod pets;
+mod spark;
+pub(crate) use spark::PLAY as SPARK;
 mod race;
 pub mod talk;
 pub mod tape;
@@ -48,6 +50,8 @@ pub struct Hits {
     pub(crate) popup: Rect,
     pub(crate) parade: Rect,
     pub(crate) dial: Option<DialAt>,
+    /// The composer.
+    pub(crate) band: Option<Rect>,
     /// The composer on the home screen.
     pub(crate) prompt: Rect,
     /// The rows of the conversation or page: which one is on top, and how many empty ones are above it.
@@ -246,6 +250,7 @@ pub fn draw(app: &mut App, frame: &mut Frame) {
     } else {
         conversation(app, buf, all)
     };
+    spark::play(app, buf, all);
     t.reduce(buf);
     seal(buf);
     if let Some(c) = cursor.filter(|c| all.contains(*c)) {

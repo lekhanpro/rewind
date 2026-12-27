@@ -366,6 +366,8 @@ pub struct App {
     pub armed: Option<Armed>,
     /// How much it does by itself.
     pub work: crate::Work,
+    /// The command that was run last, for its motion, and when.
+    pub(crate) flash: Option<(String, Duration)>,
     /// A draft that was put aside.
     pub(crate) stash: Option<String>,
     /// Where a plan ended that nobody has answered yet.
@@ -557,6 +559,7 @@ impl App {
             editor,
             armed: None,
             work: opts.work,
+            flash: None,
             stash: None,
             planned: None,
             landing: None,

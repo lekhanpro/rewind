@@ -2,6 +2,10 @@
 
 Notable changes for people who use Rewind. Versions follow [Semantic Versioning](https://semver.org); before 1.0 a new minor version may change settings and commands.
 
+## Unreleased
+
+- Reopening a session while a program is being started no longer says now and then that it is open in another Rewind.
+
 ## 0.3.0 (2026-12-27)
 
 It can do more by itself, with a team if you like, and choosing something is nicer.

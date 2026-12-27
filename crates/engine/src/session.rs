@@ -33,6 +33,20 @@ pub struct NewStep {
     pub typed: Option<String>,
 }
 
+/// A program that is being started has copies of all open files for some milliseconds, and with them the lock of a session that was
+/// just closed. That is not another Rewind, so it gets a moment.
+fn lock_soon(file: &File) -> Result<(), TryLockError> {
+    let start = std::time::Instant::now();
+    loop {
+        match file.try_lock() {
+            Err(TryLockError::WouldBlock) if start.elapsed().as_millis() < 500 => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            other => return other,
+        }
+    }
+}
+
 impl Session {
     /// With what to tell the user when a part of the file could not be read.
     pub fn open(path: &Path) -> anyhow::Result<(Self, Option<String>)> {
@@ -48,7 +62,7 @@ impl Session {
             .truncate(false)
             .open(path)
             .with_context(|| format!("cannot open session {shown}"))?;
-        match file.try_lock() {
+        match lock_soon(&file) {
             Ok(()) => {}
             Err(TryLockError::WouldBlock) => {
                 bail!("session {shown} is already open in another Rewind")
@@ -378,6 +392,20 @@ pub fn parse(bytes: &[u8]) -> anyhow::Result<Parsed> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lock_that_is_about_to_go_is_waited_for_and_one_that_stays_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.jsonl");
+        let first = Session::open(&path).unwrap();
+        assert!(Session::open(&path).is_err(), "it is open");
+        let gone = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            drop(first);
+        });
+        Session::open(&path).unwrap();
+        gone.join().unwrap();
+    }
     use serde_json::{Value, json};
     use std::os::unix::ffi::OsStringExt;
 

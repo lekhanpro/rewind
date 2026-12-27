@@ -324,7 +324,12 @@ fn a_script_does_not_run_inside_rewind() {
         std::thread::sleep(std::time::Duration::from_millis(1));
     };
     assert_eq!(child.wait().unwrap().code(), Some(1));
-    assert!(!Path::new(&format!("/proc/{player}")).exists());
+    // The system may take a moment to clear it away.
+    let end = std::time::Instant::now();
+    while Path::new(&format!("/proc/{player}")).exists() {
+        assert!(end.elapsed().as_secs() < 5, "it outlives Rewind");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
 }
 
 #[test]

@@ -25,6 +25,21 @@ pub enum Theme {
     Light,
 }
 
+/// How much it does by itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    /// Works on a copy, and asks before anything else.
+    #[default]
+    Ask,
+    /// Finished work goes into the folder without a question.
+    Edits,
+    /// That, and a check answers for you where it has no doubt.
+    Auto,
+    /// Looks around and writes a plan.
+    Plan,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Notify {
@@ -47,6 +62,8 @@ pub enum Layout {
 pub struct User {
     pub model: Option<String>,
     pub max_turns: Option<u32>,
+    /// The mode to begin in.
+    pub mode: Mode,
     pub allow_network: bool,
     /// Hosts that commands always reach, over HTTP and HTTPS alone.
     pub allow_hosts: Vec<String>,
@@ -220,6 +237,7 @@ pub struct Project {
 
 const USER_KEYS: &[&str] = &[
     "model",
+    "mode",
     "allow_network",
     "allow_hosts",
     "expose",
@@ -293,6 +311,7 @@ impl Settings {
         }
         let effort = args.effort.clone().or(user.effort);
         user.effort = effort.filter(|e| !e.trim().is_empty());
+        user.mode = args.mode.unwrap_or(user.mode);
         user.allow_network |= args.allow_network;
         user.reduced_motion |= args.reduced_motion;
         if args.headless {
@@ -639,6 +658,7 @@ mod tests {
     fn a_project_cannot_loosen_anything() {
         for text in [
             "allow_network = true",
+            "mode = \"auto\"",
             "allow_hosts = [\"a.example\"]",
             "expose = [\"/\"]",
             "model = \"x/y\"",

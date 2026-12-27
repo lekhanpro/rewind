@@ -925,6 +925,10 @@ pub enum Command {
     HandBackJob {
         id: u32,
     },
+    /// In the auto mode a check answers what it can answer without doubt, in place of the user.
+    Auto {
+        on: bool,
+    },
     Quit,
 }
 

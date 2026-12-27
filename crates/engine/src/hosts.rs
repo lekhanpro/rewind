@@ -61,7 +61,22 @@ impl Run {
             if engine.has_network() || engine.reachable().iter().any(|s| s.includes(&site)) {
                 continue;
             }
-            let question = format!("Let this command reach {site}?");
+            let name = site.to_string();
+            let doubt = match self
+                .passes(
+                    "Run a command that may reach one host",
+                    &format!("{name}\n{detail}"),
+                    &[&name],
+                )
+                .await
+            {
+                Ok(()) => {
+                    once.push(site);
+                    continue;
+                }
+                Err(why) => why,
+            };
+            let question = doubted(format!("Let this command reach {site}?"), &doubt);
             let always = format!("commands may reach {site} until I quit");
             match self.ask_always(&question, detail.into(), &always).await {
                 Some(Said::Yes) => once.push(site),
@@ -75,6 +90,14 @@ impl Run {
         }
         once.extend(engine.reachable());
         Ok(once)
+    }
+}
+
+/// The question, with what made the check of the auto mode unsure.
+pub fn doubted(question: String, why: &str) -> String {
+    match why.is_empty() {
+        true => question,
+        false => format!("{question} ({why})"),
     }
 }
 

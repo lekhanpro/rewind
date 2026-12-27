@@ -101,6 +101,12 @@ fn options(job: &Job, home: bool, servers: &Arc<mcp::Servers>) -> UiOptions {
         unconnected: home && !demo && job.model.name() == crate::models::NO_MODEL,
         welcome: home && user.home.is_none() && first_time(),
         reduced_motion: user.reduced_motion,
+        work: match user.mode {
+            config::Mode::Ask => rw_tui::Work::Ask,
+            config::Mode::Edits => rw_tui::Work::Edits,
+            config::Mode::Auto => rw_tui::Work::Auto,
+            config::Mode::Plan => rw_tui::Work::Plan,
+        },
         home,
         project: Some(job.project.clone()),
         model: job.model.name(),

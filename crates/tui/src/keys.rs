@@ -289,17 +289,7 @@ impl App {
         let empty = self.editor.is_empty();
         match key.code {
             KeyCode::Esc => return self.escape(),
-            KeyCode::BackTab => {
-                self.plan = !self.plan;
-                self.say(
-                    if self.plan {
-                        "Plans only, and changes nothing"
-                    } else {
-                        "Build mode"
-                    },
-                    Tone::Plain,
-                );
-            }
+            KeyCode::BackTab => self.next_work(),
             KeyCode::Tab if empty && self.tree.steps.len() <= 1 => {
                 if let Some(e) = self.example.clone() {
                     self.editor.set(&e);
@@ -314,6 +304,7 @@ impl App {
                 self.editor.replace_before(1, "\n");
             }
             KeyCode::Char('j') if ctrl => self.editor.insert("\n"),
+            KeyCode::Enter if empty && self.has_plan() => return self.dial_build(),
             KeyCode::Enter => return self.submit(),
             KeyCode::PageUp => return self.talk.page(-1, self.now),
             KeyCode::PageDown => return self.talk.page(1, self.now),
@@ -1299,10 +1290,10 @@ impl App {
         }
     }
 
-    fn prompt(&mut self, text: String) {
+    pub(crate) fn prompt(&mut self, text: String) {
         let at = self.anchor();
         let armed = self.armed.take();
-        let text = if self.plan && !text.starts_with('/') {
+        let text = if self.plan() && !text.starts_with('/') {
             format!("/plan {text}")
         } else {
             text
@@ -1511,13 +1502,15 @@ impl App {
                 Some(Err(e)) => self.say(one_line(&e), Tone::Bad),
                 None => self.say(DEMO_ONLY, Tone::Plain),
             },
-            "plan" if args.is_empty() => {
-                self.plan = !self.plan;
-                self.say(
-                    if self.plan { "Plan mode" } else { "Build mode" },
-                    Tone::Plain,
-                );
-            }
+            "plan" if args.is_empty() => match self.plan() {
+                true => self.take_mode("ask"),
+                false => self.take_mode("plan"),
+            },
+            "mode" if args.is_empty() => self.dial_mode(),
+            "mode" => match crate::Work::find(args) {
+                Some(w) => self.take_mode(w.id()),
+                None => self.say("The modes are plan, ask, edits and auto", Tone::Plain),
+            },
             "plan" if matches!(self.at, At::Step(_)) => self.prompt(format!("/plan {args}")),
             "diff" | "apply" => match self.layer_step() {
                 // The step the user is at is the one that counts and the one that is named, even when its files
@@ -1763,7 +1756,7 @@ impl App {
                     Some(name) => format!("work with {name}"),
                 },
             ),
-            ("Mode", if self.plan { "plan" } else { "build" }.into()),
+            ("Mode", self.work.name().into()),
             ("Project", self.project.clone()),
             ("Session", place),
             (

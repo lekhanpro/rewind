@@ -174,16 +174,7 @@ impl Engine {
             true => "cancelled",
             false => "The answer had no end, so it was stopped.",
         })??;
-        if reply.usage != Usage::default() {
-            self.emit(Event::AsideSpent {
-                model: by.clone(),
-                usage: reply.usage,
-            });
-            self.asides.keep(Spent {
-                model: by,
-                usage: reply.usage,
-            });
-        }
+        self.spent_beside(by, reply.usage);
         ensure!(
             !reply.text.trim().is_empty(),
             "The model sent an empty answer. Ask again."
@@ -195,9 +186,20 @@ impl Engine {
         Ok(())
     }
 
+    /// Keeps what a request beside the runs has used.
+    pub fn spent_beside(&self, model: Option<String>, usage: Usage) {
+        if usage != Usage::default() {
+            self.emit(Event::AsideSpent {
+                model: model.clone(),
+                usage,
+            });
+            self.asides.keep(Spent { model, usage });
+        }
+    }
+
     /// The model of the session for work beside its runs, and its name. One of its own, as the one of the runs keeps in mind
     /// who answered them last.
-    fn beside(&self) -> (Arc<dyn Provider>, Option<String>) {
+    pub fn beside(&self) -> (Arc<dyn Provider>, Option<String>) {
         let (model, asked, effort) = {
             let now = lock(&self.model);
             (now.model.clone(), now.asked.clone(), now.effort.clone())

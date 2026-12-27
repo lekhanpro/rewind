@@ -117,7 +117,7 @@ impl Band {
         } else {
             "▸"
         };
-        let color = if app.plan && !asks { t.warm } else { t.hot };
+        let color = if app.plan() && !asks { t.warm } else { t.hot };
         // The lines of a race are not filtered by what is written here, so the mark is theirs.
         let mark = if racing(app) { " " } else { mark };
         put(
@@ -211,7 +211,10 @@ fn placeholder(app: &App) -> String {
         }
         .into();
     }
-    if app.plan {
+    if app.has_plan() {
+        return "enter builds it, or say what to change in the plan".into();
+    }
+    if app.plan() {
         return "What should the plan be for?".into();
     }
     if app.blank() {
@@ -1037,8 +1040,8 @@ fn hint(app: &App) -> (&'static str, &'static str) {
 pub fn footer(app: &App, buf: &mut Buffer, area: Rect) {
     let t = &app.theme;
     let mut left = area.x;
-    if app.plan {
-        left = put(buf, area, left, area.y, "Plan", t.hot()) + 2;
+    if app.work != crate::Work::Ask {
+        left = put(buf, area, left, area.y, app.work.label(), t.hot()) + 2;
     }
     let right = if let Some((text, tone, until)) = &app.notice {
         let age = 5.0 - until.saturating_sub(app.now).as_secs_f32();

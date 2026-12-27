@@ -17,6 +17,10 @@
 #check = "make test"
 #check_timeout_secs = 600
 
+# How much it does by itself when it starts: "ask", "edits" (finished work goes into your folder), "auto" (that, and a
+# second look decides about the network, asking you when in doubt) or "plan". Shift+tab changes it.
+#mode = "ask"
+
 # Let commands use the network without asking first.
 #allow_network = false
 # Hosts that commands always reach, over HTTP and HTTPS and nothing else. You are asked for others. `*.` stands for

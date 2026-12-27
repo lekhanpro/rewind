@@ -358,7 +358,11 @@ pub struct App {
     pub asks: VecDeque<Question>,
     pub editor: Editor,
     pub armed: Option<Armed>,
-    pub plan: bool,
+    /// How much it does by itself.
+    pub work: crate::Work,
+    /// Where a plan ended that nobody has answered yet.
+    pub(crate) planned: Option<StepId>,
+    pub(crate) landing: Option<crate::work::Landing>,
     /// Prompts waiting for the run in view, kept here so that they can still be taken back.
     pub queued: Vec<String>,
     /// Messages passed into a run that has not read them yet.
@@ -544,7 +548,9 @@ impl App {
             asks: VecDeque::new(),
             editor,
             armed: None,
-            plan: false,
+            work: opts.work,
+            planned: None,
+            landing: None,
             queued: vec![],
             passed: vec![],
             applied: None,
@@ -1421,9 +1427,11 @@ impl App {
                     self.asked.insert((step, whole));
                 }
                 self.diffs.insert((step, whole), Rc::new(parse(&text)));
+                self.land();
                 self.changed();
             }
             Event::ApplyPlanned { step, plan } => {
+                self.landing_planned(step, &plan);
                 if let Some(Page::Review {
                     step: s, plan: p, ..
                 }) = &mut self.page
@@ -2187,6 +2195,10 @@ impl App {
             };
             let what = format!("{what}: {}", self.title(last));
             self.effects.push(Effect::Attention(what));
+        }
+        let well = matches!(state, RunState::Done { passed } if passed != Some(false));
+        if well && self.queued.is_empty() {
+            self.turn_ended(last);
         }
         if !self.queued.is_empty() && self.at == At::Step(last) {
             if matches!(state, RunState::Done { .. }) {

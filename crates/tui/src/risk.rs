@@ -14,7 +14,7 @@ pub fn risks(change: &Change, file: Option<&DiffFile>) -> Vec<&'static str> {
     out.extend(by_name(&change.path));
     if let Some(f) = file {
         if f.turns_executable() {
-            out.push("can be started as a program from now on");
+            out.push(EXECUTABLE);
         }
         if f.is_link() {
             let to = f
@@ -35,6 +35,17 @@ pub fn risks(change: &Change, file: Option<&DiffFile>) -> Vec<&'static str> {
     }
     out
 }
+
+/// Those of them that need nobody to start them, or that decide what other programs may do. A build file is not one: whoever runs a build
+/// means to.
+pub fn by_itself(change: &Change, file: Option<&DiffFile>) -> Vec<&'static str> {
+    let waits = |why: &str| why.starts_with("holds ") || why == EXECUTABLE;
+    let mut all = risks(change, file);
+    all.retain(|why| !waits(why));
+    all
+}
+
+const EXECUTABLE: &str = "can be started as a program from now on";
 
 fn by_name(path: &Path) -> Option<&'static str> {
     let whole = path.to_string_lossy().to_lowercase();

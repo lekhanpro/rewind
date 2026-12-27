@@ -33,6 +33,11 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
         "[model|off]",
         "A cheaper model for helpers, or the same as yours",
     ),
+    (
+        "mode",
+        "[plan|ask|edits|auto]",
+        "How much it may do by itself",
+    ),
     ("plan", "[what]", "Plan first, without changing anything"),
     ("unapply", "", "Reverse the last apply"),
     ("connect", "", "Accounts, keys and models on this machine"),
@@ -97,6 +102,7 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
 
 /// Names that people know from elsewhere, and what they are called here.
 pub(crate) const ALIASES: &[(&str, &str)] = &[
+    ("permissions", "mode"),
     ("clear", "new"),
     ("resume", "sessions"),
     ("exit", "quit"),

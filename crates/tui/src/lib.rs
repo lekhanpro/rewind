@@ -27,6 +27,7 @@ pub mod shelf;
 mod term;
 mod theme;
 mod verdict;
+mod work;
 
 pub use app::{App, At, Effect, Page};
 pub use approve::{Approval, Approve};
@@ -37,6 +38,7 @@ pub use crew::Open;
 pub use draw::draw;
 pub use term::{Ui, run};
 pub use theme::{Colors, Mode, Theme};
+pub use work::Work;
 
 use rw_core::Usage;
 use std::{fmt, future::Future, pin::Pin, sync::Arc};
@@ -178,6 +180,8 @@ pub struct UiOptions {
     pub colors: Colors,
     /// No motion at all. REWIND_REDUCED_MOTION turns it on too.
     pub reduced_motion: bool,
+    /// The mode to begin in.
+    pub work: Work,
     pub mouse: bool,
     /// Begin with the home screen when nothing has been said yet.
     pub home: bool,
@@ -225,6 +229,7 @@ impl Default for UiOptions {
             theme: Mode::Auto,
             colors: Colors::Auto,
             reduced_motion: false,
+            work: Work::Ask,
             mouse: true,
             home: true,
             look: HomeLook::default(),

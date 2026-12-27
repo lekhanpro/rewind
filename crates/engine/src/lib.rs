@@ -15,6 +15,7 @@ mod extra;
 mod facts;
 mod flows;
 mod goal;
+mod guard;
 mod guests;
 mod hosts;
 mod kept;
@@ -89,6 +90,8 @@ pub struct Options {
     pub extra_instructions: String,
     /// Give commands network access without asking.
     pub auto_network: bool,
+    /// A check answers for the user where it has no doubt.
+    pub auto: bool,
     /// Hosts that commands always reach over HTTP and HTTPS. For others the user is asked.
     pub hosts: Vec<Site>,
     /// The most tokens a request may have. Before it gets there, old tool outputs are shortened in it, and when that is
@@ -143,6 +146,7 @@ impl Options {
             max_turns: 100,
             extra_instructions: String::new(),
             auto_network: false,
+            auto: false,
             hosts: vec![],
             context_tokens: 150_000,
             compaction: Compaction::default(),
@@ -206,6 +210,8 @@ pub fn start(
         edits: Mutex::default(),
         lost: Mutex::default(),
         any_network: AtomicBool::new(false),
+        auto: AtomicBool::new(opts.auto),
+        given: Mutex::default(),
         sites: Mutex::default(),
         model: Mutex::new(Choice {
             model,
@@ -297,6 +303,10 @@ struct Engine {
     edits: Mutex<edits::Edits>,
     /// Told to the model after a step: work on top of it whose files could not be kept.
     lost: Mutex<Vec<(StepId, String)>>,
+    /// The auto mode is on.
+    auto: AtomicBool,
+    /// Prompts that an agent wrote for another one.
+    given: Mutex<HashSet<StepId>>,
     /// The user has allowed the network for all commands until the engine stops.
     any_network: AtomicBool,
     /// Hosts that they have allowed for that long.
@@ -705,6 +715,7 @@ impl Engine {
                 }
             }
             Command::HandBackJob { id } => self.hand_back(id),
+            Command::Auto { on } => self.set_mode(on),
             Command::ForgetGuest { id } => {
                 jobs.spawn(async move { engine.forget_guest(&id).await });
             }

@@ -12,6 +12,8 @@ use std::time::Duration;
 pub(crate) enum What {
     Effort,
     Mode,
+    /// How a plan is carried out.
+    Build,
     Lanes,
 }
 
@@ -39,6 +41,7 @@ impl Dial {
         match self.what {
             What::Effort => "How hard should it think?",
             What::Mode => "How much may it do by itself?",
+            What::Build => "The plan is there. How should it be built?",
             What::Lanes => "How many at once?",
         }
     }
@@ -59,7 +62,7 @@ impl Dial {
         }
         let part = self.at as f32 / (self.stops.len() - 1).max(1) as f32;
         match self.what {
-            What::Mode => match self.stops[self.at].id.as_str() {
+            What::Mode | What::Build => match self.stops[self.at].id.as_str() {
                 "plan" => Act::Think,
                 "ask" => Act::Ask,
                 "edits" => Act::Type,
@@ -92,7 +95,7 @@ fn effort_means(level: &str) -> &'static str {
 }
 
 impl App {
-    fn open_dial(&mut self, what: What, stops: Vec<Stop>, at: usize) {
+    pub(crate) fn open_dial(&mut self, what: What, stops: Vec<Stop>, at: usize) {
         self.popup = None;
         self.notice = None;
         self.dial = Some(Dial {
@@ -185,7 +188,8 @@ impl App {
                 };
                 self.say(text, Tone::Good);
             }
-            What::Mode => {}
+            What::Mode => self.take_mode(&stop.id),
+            What::Build => self.build_plan(&stop.id),
             What::Lanes => {}
         }
     }

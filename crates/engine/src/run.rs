@@ -8,6 +8,7 @@ use crate::code;
 use crate::compact::{self, Note, Part};
 use crate::goal;
 use crate::guests::Seat;
+use crate::hosts::doubted;
 use crate::kept;
 use crate::media::{self, Shown};
 use crate::notes::Key;
@@ -1745,7 +1746,7 @@ impl Run {
             .filter(|_| !self.is_granted(name, None))
         {
             let detail = format!("{name} {}", cut_middle(args.to_string(), 2000));
-            self.approve(approval.key, approval.question, detail)
+            self.consent(approval.key, approval.question, detail, true)
                 .await?;
         }
         let late = async {
@@ -1768,6 +1769,17 @@ impl Run {
         question: String,
         detail: String,
     ) -> anyhow::Result<()> {
+        self.consent(key, question, detail, false).await
+    }
+
+    /// The same, where `checked` lets the check of the auto mode answer.
+    async fn consent(
+        &mut self,
+        key: String,
+        question: String,
+        detail: String,
+        checked: bool,
+    ) -> anyhow::Result<()> {
         const NO: &str = "The user did not allow this, so nothing was done. Work without it, or explain why it is needed.";
         anyhow::ensure!(!self.refused.contains(&key), NO);
         let engine = self.engine.clone();
@@ -1778,6 +1790,14 @@ impl Run {
         if approved.contains(&key) {
             return Ok(());
         }
+        let question = match checked {
+            true => match self.passes(&question, &detail, &[]).await {
+                // Not kept: what a check says about this once says nothing about the next time.
+                Ok(()) => return Ok(()),
+                Err(why) => doubted(question, &why),
+            },
+            false => question,
+        };
         match self.ask(question, detail).await {
             Some(true) => approved.insert(key),
             Some(false) => {
@@ -1800,7 +1820,8 @@ impl Run {
                 && (!near || self.granted.iter().any(|r| r.contains(&host)));
             if (!self.engine.opts.auto_network || near) && !granted {
                 let question = format!("Read web pages from {host} in this session?");
-                self.approve(format!("host {host}"), question, url.to_string())
+                // What only this machine reaches is for the user to decide.
+                self.consent(format!("host {host}"), question, url.to_string(), !near)
                     .await?;
             }
             let page = tokio::select! {
@@ -1829,7 +1850,7 @@ impl Run {
         if !engine.opts.auto_network && !self.is_granted(web::TOOL, None) {
             let (name, host) = (web.service.name, web.host());
             let question = format!("Search the web with {name} ({host}) in this session?");
-            self.approve(format!("search {host}"), question, query.into())
+            self.consent(format!("search {host}"), question, query.into(), true)
                 .await?;
         }
         tokio::select! {
@@ -1878,10 +1899,18 @@ impl Run {
         {
             const QUESTION: &str = "Allow network access for this command?";
             const ALWAYS: &str = "network for all commands until I quit";
-            match self
-                .ask_always(QUESTION, bash.command.clone(), ALWAYS)
-                .await
-            {
+            let doubt = self
+                .passes("Run a command with the whole network", &bash.command, &[])
+                .await;
+            let said = match doubt {
+                Ok(()) => Some(Said::Yes),
+                Err(why) => {
+                    let question = doubted(QUESTION.into(), &why);
+                    self.ask_always(&question, bash.command.clone(), ALWAYS)
+                        .await
+                }
+            };
+            match said {
                 Some(Said::Yes) => {}
                 Some(Said::Always) => self.engine.any_network.store(true, Ordering::Relaxed),
                 Some(_) => anyhow::bail!(

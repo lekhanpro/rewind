@@ -33,6 +33,9 @@ pub struct Common {
     /// How hard the model thinks, in the words of its provider, such as low or high.
     #[arg(long, global = true, value_name = "LEVEL")]
     pub effort: Option<String>,
+    /// How much it does by itself. Shift+tab changes it later.
+    #[arg(long, global = true, value_name = "MODE")]
+    pub mode: Option<crate::config::Mode>,
     /// Let commands use the network without asking.
     #[arg(long, global = true)]
     pub allow_network: bool,

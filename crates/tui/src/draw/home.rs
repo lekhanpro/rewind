@@ -306,7 +306,7 @@ fn under(app: &App, w: usize, t: &Theme) -> Row {
     if app.popup.as_ref().is_some_and(|p| p.kind == Kind::Theme) {
         return versions(app, w, t);
     }
-    let mode = if app.plan { "Plan" } else { "Build" };
+    let mode = app.work.label();
     let effort = app
         .effort
         .as_ref()
@@ -361,11 +361,7 @@ fn under(app: &App, w: usize, t: &Theme) -> Row {
         Span::raw("  "),
         Span::styled(model, t.text()),
     ];
-    let hints = [
-        ("/", "commands"),
-        ("@", "files"),
-        ("shift+tab", if app.plan { "build" } else { "plan" }),
-    ];
+    let hints = [("/", "commands"), ("@", "files"), ("shift+tab", "mode")];
     let need = |n: usize| {
         hints[..n]
             .iter()

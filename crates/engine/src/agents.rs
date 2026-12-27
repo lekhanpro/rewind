@@ -246,6 +246,7 @@ impl Run {
             false => prompt.to_string(),
         };
         let from = engine.add_message(self.tip, prompt, id)?;
+        lock(&engine.given).insert(from);
         engine.emit(Event::Delegated {
             parent: self.id,
             child: id,

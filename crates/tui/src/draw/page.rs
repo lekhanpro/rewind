@@ -444,7 +444,7 @@ const KEYS: &[(&str, &[(&str, &str)])] = &[
             ("ctrl+v", "paste, pictures too"),
             ("ctrl+x ctrl+e", "write in your own editor"),
             ("ctrl+_", "undo typing"),
-            ("shift+tab", "plan first, or build"),
+            ("shift+tab", "mode: ask, accept edits, auto, plan"),
         ],
     ),
     (
@@ -513,7 +513,9 @@ const GROUPS: &[(&str, &[&str])] = &[
     ),
     (
         "Model",
-        &["model", "fallback", "effort", "plan", "connect", "helpers"],
+        &[
+            "model", "fallback", "effort", "mode", "plan", "connect", "helpers",
+        ],
     ),
     (
         "Session",

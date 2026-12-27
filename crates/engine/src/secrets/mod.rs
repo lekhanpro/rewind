@@ -107,6 +107,16 @@ fn texts(message: &mut Message, on: &mut dyn FnMut(&mut String, bool)) {
     }
 }
 
+impl crate::Engine {
+    /// A text for a model, without the secrets in it.
+    pub fn hidden(&self, text: String) -> String {
+        match &self.secrets {
+            Some(secrets) => secrets.in_text(text),
+            None => text,
+        }
+    }
+}
+
 impl Secrets {
     /// None when there is nothing to do.
     pub fn open(session: &Path, tree: &Tree, on: bool) -> Option<Self> {
@@ -219,14 +229,16 @@ impl Secrets {
 
     /// Hides what looks like a secret in a text by itself.
     pub fn in_text(&self, text: String) -> String {
-        if !self.on {
-            return text;
-        }
-        self.learn(&text, true);
-        match self.hide(&text) {
+        match self.on.then(|| self.hide(&text)).flatten() {
             Some(hidden) => format!("{hidden}\n\n{ABOUT}"),
             None => text,
         }
+    }
+
+    /// The same for a summary.
+    pub fn in_note(&self, text: String) -> String {
+        let hidden = self.on.then(|| self.hide(&text)).flatten();
+        hidden.unwrap_or(text)
     }
 
     /// The same for a conversation. All of it is searched first, so that a value is hidden from its first place on.

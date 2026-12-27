@@ -566,7 +566,9 @@ impl Store {
                 Err(e) => e.kind() == std::io::ErrorKind::NotFound && old(&dir),
             };
             // The lock is held until it is gone, so that nobody begins to use it.
-            if nothing && let Ok(Some(_lock)) = lock(&dir) {
+            if nothing
+                && !holds_damaged(&dir)
+                && let Ok(Some(_lock)) = lock(&dir) {
                 let _ = fs::remove_dir_all(&dir);
             }
         }
@@ -590,7 +592,11 @@ impl Store {
         };
         backups.into_iter().all(|b| {
             let read = || {
-                let text = fs::read(b.ok()?.path().join("manifest.json")).ok()?;
+                let text = match fs::read(b.ok()?.path().join("manifest.json")) {
+                    // It is written before the first change, so that one never began.
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(true),
+                    text => text.ok()?,
+                };
                 let note: serde_json::Value = serde_json::from_slice(&text).ok()?;
                 Some(matches!(note["state"].as_str()?, "Applied" | "Undone"))
             };
@@ -601,6 +607,14 @@ impl Store {
     pub fn is_open(&self, id: &str) -> bool {
         matches!(lock(&self.sessions.join(id)), Ok(None))
     }
+}
+
+/// Whether the steps of a session were damaged once, and a copy of all of them is kept in its folder.
+pub fn holds_damaged(session: &Path) -> bool {
+    let names = fs::read_dir(session).into_iter().flatten().flatten();
+    names
+        .into_iter()
+        .any(|e| e.file_name().as_bytes().starts_with(b"steps.jsonl.damaged-"))
 }
 
 /// All projects that ever had a session: where Rewind keeps them, and where they were.
@@ -678,7 +692,15 @@ mod tests {
                 }
             }
         }
+        // Cut back to nothing, as it was damaged.
+        let damaged = session(&store, project, ROOT);
+        let dir = store.sessions.join(&damaged);
+        fs::write(dir.join("steps.jsonl.damaged-17"), "all of it").unwrap();
+        let steps = File::open(dir.join("steps.jsonl")).unwrap();
+        steps.set_modified(long_ago).unwrap();
         store.sweep();
+        assert!(dir.exists());
+        fs::remove_dir_all(dir).unwrap();
         let mut left = store.ids();
         left.sort();
         let mut want = vec![work.clone(), none.id.clone()];
@@ -737,6 +759,9 @@ mod tests {
         }
         assert!(mine.join("letter").exists() && mine.join("steps.jsonl").exists());
         fs::write(backup.join("manifest.json"), "{\"state\":\"Applied\"}").unwrap();
+        // One that was cut off while the old files were copied has changed nothing.
+        fs::create_dir(backup.with_file_name("2")).unwrap();
+        fs::write(backup.with_file_name("2").join("0"), "old").unwrap();
         store.delete(&half).unwrap();
     }
 

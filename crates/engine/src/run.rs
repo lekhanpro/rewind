@@ -1112,10 +1112,7 @@ impl Run {
             Some(s) => s.clone(),
             None => {
                 let s = self.prepare(layer, parts).await;
-                let s = match &self.engine.secrets {
-                    Some(secrets) => secrets.in_text(s),
-                    None => s,
-                };
+                let s = self.engine.hidden(s);
                 self.system.insert(s).clone()
             }
         };
@@ -1319,13 +1316,16 @@ impl Run {
         (self.agent.as_ref().map_or(ROOT, |a| a.base), step)
     }
 
-    /// The newest summary there is for one of these steps.
+    /// The newest summary there is for one of these steps. It may be from before its secrets were known as such.
     pub fn known(&self, parts: &[Part], asked: bool) -> Option<Note> {
         let notes = &self.engine.notes;
         parts.iter().rev().find_map(|p| {
             Some(Note {
                 step: p.step,
-                text: notes.get(self.key(p.step), asked)?,
+                text: match (&self.engine.secrets, notes.get(self.key(p.step), asked)?) {
+                    (Some(secrets), text) => secrets.in_note(text),
+                    (None, text) => text,
+                },
             })
         })
     }
@@ -1390,6 +1390,8 @@ impl Run {
         }
         let cell = engine.notes.cell(key);
         let system = compact::system(&[&engine.opts.compaction.keep, wish, &self.cover]);
+        let system = engine.hidden(system);
+        self.tell_hidden();
         let mut spent = Usage::default();
         let write = cell.get_or_try_init(async || {
             let (mut model, mut limit) = self.writer();

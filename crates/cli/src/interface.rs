@@ -359,7 +359,8 @@ pub fn forget_empty(job: Job) {
     let steps = job.session.steps();
     let empty = std::fs::read(&steps).is_ok_and(|b| b.iter().filter(|&&c| c == b'\n').count() <= 1);
     let dir = job.session.dir.clone();
-    if empty {
+    // One whose file was cut back because it was damaged holds more than its steps say.
+    if empty && !crate::place::holds_damaged(&dir) {
         // Still locked by us, so nobody else can have begun to use it.
         let _ = std::fs::remove_dir_all(dir);
     }

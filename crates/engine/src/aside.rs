@@ -132,6 +132,8 @@ impl Engine {
         let note = run.known(&parts, true);
         let rest = &parts[compact::after(&parts, note.as_ref())..];
         let text = compact::transcript(note.as_ref(), rest, run.context_tokens * 2);
+        let question = self.hidden(question.into());
+        run.tell_hidden();
         let request = Request {
             system: SYSTEM.into(),
             messages: vec![Message::User {

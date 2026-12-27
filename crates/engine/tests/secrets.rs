@@ -417,3 +417,55 @@ async fn summaries_get_no_secrets_either() {
             .any(|s| s.0.starts_with("You write handover notes"))
     );
 }
+
+#[tokio::test]
+async fn side_questions_get_no_secrets_either() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = FakeModel::new(|r| {
+        assert_clean(r);
+        Act::Say("Done.")
+    });
+    let mut ui = Ui::start(&FakeFiles::new(&[]), &model, opts(dir.path())).await;
+    let (_, step) = ui.turn(ROOT, "hello").await;
+    let text = format!("is {} a classic token?", token());
+    let ask = Command::Aside {
+        id: 1,
+        at: step.id,
+        text,
+    };
+    ui.send(ask).await;
+    ui.until(|e| matches!(e, Event::AsideEnded { .. })).await;
+    let told = notices(&ui);
+    assert!(told[0].contains("a github token"), "{told:?}");
+    let seen = model.seen.lock().unwrap();
+    let asked = serde_json::to_string(&seen.last().unwrap().1).unwrap();
+    assert!(asked.contains("My side question: is HIDDEN_github_token_"));
+}
+
+#[tokio::test]
+async fn a_summary_from_before_is_hidden_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = FakeFiles::new(&[]);
+    let mut o = opts(dir.path());
+    o.hide_secrets = false;
+    let first = FakeModel::new(|r| {
+        match r.system.starts_with("You write handover notes") {
+            true => Act::Say(format!("They use {}.", token()).leak()),
+            false => Act::Say("Long. ".repeat(600).leak()),
+        }
+    });
+    let mut ui = Ui::start(&files, &first, o.clone()).await;
+    let (_, step) = ui.turn(ROOT, &format!("the token is {}", token())).await;
+    ui.send(Command::Compact { at: step.id }).await;
+    assert_eq!(ui.ended().await, DONE, "{}", ui.errors());
+    ui.quit().await;
+
+    o.hide_secrets = true;
+    let again = FakeModel::new(|r| {
+        assert_clean(r);
+        assert!(whole(r).contains("They use HIDDEN_github_token_"));
+        Act::Say("Done.")
+    });
+    let mut ui = Ui::start(&files, &again, o).await;
+    assert_eq!(ui.turn(step.id, "go on").await.0, DONE, "{}", ui.errors());
+}

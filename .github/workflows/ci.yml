@@ -1,6 +1,6 @@
 name: CI
 
-# One job on one machine: each job is billed by the started minute and would compile everything again.
+# One job on one machine, as each would compile everything again. The version of Rust is named, or a new linter breaks this by itself.
 on:
   push:
     branches: [main]
@@ -33,7 +33,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
+      - run: rustup toolchain install 1.100.1 --profile minimal --component clippy,rustfmt && rustup default 1.100.1
 
       # Cheapest first, so that a simple mistake costs one minute.
       - run: cargo fmt --all --check

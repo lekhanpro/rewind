@@ -1189,7 +1189,7 @@ impl Theme for Port {
             let alpha = cl((t - 0.55 * x / LW) / 0.4);
             // the dot of the i
             let i = y < -46.0 && x > LW * 0.55 && x < LW * 0.66;
-            (alpha > 0.0).then(|| LogoDot {
+            (alpha > 0.0).then_some( LogoDot {
                 x: (x - LW / 2.0) as f32,
                 y: y as f32,
                 r: r as f32,
